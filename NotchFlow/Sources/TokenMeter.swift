@@ -195,9 +195,10 @@ final class TokenMeter: @unchecked Sendable {
         let bounds = (now.addingTimeInterval(-span), now.addingTimeInterval(1))
         lock.lock(); defer { lock.unlock() }
         let source = provider.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let keys = pathKeys()
         let matching = events.filter { event in
             event.provider.lowercased() == source
-                && AIActivityProject.matches(eventProject: event.project, displayedProject: project)
+                && project.map { AIActivityProject.canonical(event.project, among: keys) == $0 } ?? true
                 && event.date >= bounds.0 && event.date < bounds.1
         }
         return UsageWindow(input: matching.reduce(0) { $0 + $1.input },
@@ -219,15 +220,25 @@ final class TokenMeter: @unchecked Sendable {
             end = calendar.date(byAdding: .day, value: 7, to: start) ?? now
         }
         lock.lock(); defer { lock.unlock() }
+        let keys = pathKeys()
         let matching = events.filter {
-            AIActivityProject.display($0.project) == project && $0.date >= start && $0.date < end
+            AIActivityProject.canonical($0.project, among: keys) == project && $0.date >= start && $0.date < end
         }
         return .init(input: matching.reduce(0) { $0 + $1.input }, output: matching.reduce(0) { $0 + $1.output }, startsAt: start, endsAt: end)
     }
 
+    /// Every project recorded as a full path. Called with `lock` held. Used to
+    /// fold entries recorded under a bare folder name (before OBS-04) into the
+    /// one path with that name (`AIActivityProject.canonical`).
+    private func pathKeys() -> Set<String> {
+        Set((events.map(\.project) + latestContextByProvider.values.map(\.project))
+            .compactMap { $0 }.filter { $0.contains("/") })
+    }
+
     func projectActivities() -> [ProjectActivity] {
         lock.lock(); defer { lock.unlock() }
-        let grouped = Dictionary(grouping: events) { AIActivityProject.display($0.project) }
+        let keys = pathKeys()
+        let grouped = Dictionary(grouping: events) { AIActivityProject.canonical($0.project, among: keys) }
         return grouped.map { project, entries in
             let sessions = Set(entries.compactMap { event -> String? in
                 guard let id = event.identifier else { return nil }
@@ -235,7 +246,7 @@ final class TokenMeter: @unchecked Sendable {
                 return parts.count >= 3 ? parts.dropFirst().dropLast().joined(separator: ":") : nil
             })
             let context = latestContextByProvider.values
-                .filter { AIActivityProject.display($0.project) == project }
+                .filter { AIActivityProject.canonical($0.project, among: keys) == project }
                 .max { $0.date < $1.date }
             return .init(id: project, project: project,
                          providers: Array(Set(entries.map(\.provider))).sorted(), sessionCount: sessions.count,

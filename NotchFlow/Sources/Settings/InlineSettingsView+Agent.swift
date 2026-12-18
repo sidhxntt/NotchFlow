@@ -161,11 +161,14 @@ extension InlineSettingsView {
     }
 
     /// How long an unresolved state-changing tool call waits before the notch
-    /// reads it as a permission prompt. Read-only work never raises a cue at any
-    /// setting — the eligible-tool list, not this timer, is what decides that.
+    /// treats it as possibly waiting on a terminal prompt. A slow tool (a long
+    /// test run, `npm install`) looks the same from the transcript, so this is
+    /// only a guess: the roster's "Needs you" comes solely from a real permission
+    /// request reaching an approval bridge (OBS-01), and the info text says so
+    /// rather than promising a cue this timer cannot back up.
     private var agentPermissionDelayRow: some View {
         settingRow(label: "Approval cue after",
-                   info: "How long a tool call that changes state may sit unresolved before the notch offers the terminal handoff.",
+                   info: "How long a tool call that changes state may run before NotchFlow guesses it may be waiting on a terminal prompt. Needs you is shown only for real permission requests, so a slow command never shows it.",
                    aligned: true,
                    forceStacked: true) {
             GlassMenu(title: Self.durationLabel(permissionDelay)) {

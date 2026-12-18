@@ -41,9 +41,14 @@ struct AIActivityMonitorView: View {
     private var projectEntries: [TokenMeter.ProjectActivity] {
         var entries = TokenMeter.shared.projectActivities()
         let live: [(project: String, provider: String, used: Int?, window: Int?)] =
-            sessions.sessions.map { (AIActivityProject.display($0.projectName), $0.source.displayName,
-                                     $0.contextUsed, $0.contextWindow) }
-            + tasks.tasks.map { ($0.folder.lastPathComponent, $0.engine.displayName, nil, nil) }
+            sessions.sessions.map {
+                (AIActivityProject.display(AgentSessionActivityStore.projectKey(for: $0.workingDirectory)),
+                 $0.source.displayName, $0.contextUsed, $0.contextWindow)
+            }
+            + tasks.tasks.map {
+                (AIActivityProject.display(AgentSessionActivityStore.projectKey(for: $0.folder.path)),
+                 $0.engine.displayName, nil, nil)
+            }
         for session in live {
             if let index = entries.firstIndex(where: { $0.project == session.project }) {
                 let current = entries[index]
@@ -57,7 +62,12 @@ struct AIActivityMonitorView: View {
                                      sessionCount: 1, contextUsed: session.used, contextWindow: session.window))
             }
         }
-        return entries.sorted { $0.project.localizedCaseInsensitiveCompare($1.project) == .orderedAscending }
+        return entries.sorted { label($0, among: entries).localizedCaseInsensitiveCompare(label($1, among: entries)) == .orderedAscending }
+    }
+
+    /// Projects are keyed by full path; this is the short name shown for one.
+    private func label(_ entry: TokenMeter.ProjectActivity, among entries: [TokenMeter.ProjectActivity]) -> String {
+        AIActivityProject.label(for: entry.project, among: entries.map(\.project))
     }
 
     private func projectList(entries: [TokenMeter.ProjectActivity], selected: TokenMeter.ProjectActivity?) -> some View {
@@ -85,7 +95,7 @@ struct AIActivityMonitorView: View {
                             Image(systemName: "folder.fill").font(.system(size: 11, weight: .semibold))
                                 .foregroundStyle(entry.id == selected?.id ? Tokens.accent : Tokens.text3).frame(width: 15)
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(entry.project).font(.sf(10.5, weight: .semibold)).lineLimit(1)
+                                Text(label(entry, among: entries)).font(.sf(10.5, weight: .semibold)).lineLimit(1)
                                 Text(entry.providers.joined(separator: " · ")).font(.sf(9.5, weight: .medium)).foregroundStyle(Tokens.text3).lineLimit(1)
                             }
                             Spacer(minLength: 4)
@@ -111,7 +121,7 @@ struct AIActivityMonitorView: View {
                             .background(Color.white.opacity(0.05), in: Circle())
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("Remove \(entry.project) from AI activity")
+                    .accessibilityLabel("Remove \(label(entry, among: entries)) from AI activity")
                     }
                 }
                 }
@@ -150,7 +160,7 @@ struct AIActivityMonitorView: View {
     private func detailContent(entry: TokenMeter.ProjectActivity?, selectedProvider: String) -> some View {
         Group {
             if let entry {
-                Text(entry.project).font(.sf(12, weight: .semibold)).foregroundStyle(Tokens.text1).lineLimit(1)
+                Text(label(entry, among: projectEntries)).font(.sf(12, weight: .semibold)).foregroundStyle(Tokens.text1).lineLimit(1).help(entry.project)
                 providerCarousel(selectedProvider)
                 statRow("Sessions", entry.sessionCount.formatted())
                 if entry.providers.map(Self.usageProvider).contains(selectedProvider), let used = entry.contextUsed {

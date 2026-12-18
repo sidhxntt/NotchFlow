@@ -249,7 +249,7 @@ final class ClaudeHookBridge: ObservableObject {
         guard let line = connection.readLine() else { return }
         if let marker = AgentSessionMarker.decode(line) {
             DispatchQueue.main.async {
-                MainActor.assumeIsolated { AgentSessionActivityStore.shared.record(marker: marker) }
+                MainActor.assumeIsolated { AgentSessionActivityStore.shared.recordExternal(marker: marker) }
             }
             return
         }

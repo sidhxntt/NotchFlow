@@ -23,6 +23,10 @@ final class AgentSessionActivityStore: ObservableObject {
         let discoveryMessage: String?
     }
     private var markers: [String: Marker] = [:]
+    /// Socket markers for a session nothing else has shown yet, held until a
+    /// transcript scan finds that session (see `recordExternal`).
+    private var heldMarkers: [String: Marker] = [:]
+    private static let heldMarkerLifetime: TimeInterval = 60
     /// Terminal rows explicitly cleared from the roster. The source transcript
     /// is never touched; a future active state for the same id can still return.
     private var dismissedCompletedSessionKeys = Set<String>()
@@ -68,6 +72,43 @@ final class AgentSessionActivityStore: ObservableObject {
         markers[markerKey] = Marker(value: normalized, receivedAt: Date())
         rebuild(from: scannedSessions, at: Date())
         refresh()
+    }
+
+    /// A marker that arrived on a hook socket.
+    ///
+    /// The sockets are protected only by file mode, so any process running as
+    /// this user can write to them (APR-17). A marker may therefore change the
+    /// state of a session NotchFlow already knows — one its transcript scan
+    /// found, or one with a pending approval — but it cannot invent a session:
+    /// a marker for an unknown id is held, and applied only if a scan finds
+    /// that session's transcript within a minute. A real CLI writes its
+    /// transcript as it starts, so a genuine first marker is only delayed to the
+    /// next scan; a forged "Goal completed" for a made-up session never shows.
+    func recordExternal(marker: AgentSessionMarker) {
+        guard let normalized = normalized(marker) else { return }
+        let markerKey = key(normalized.source, normalized.sessionID)
+        let known = markers[markerKey] != nil
+            || scannedSessions.contains { key($0.source, $0.id) == markerKey }
+        guard known else {
+            heldMarkers[markerKey] = Marker(value: marker, receivedAt: Date())
+            return
+        }
+        record(marker: marker)
+    }
+
+    /// Applies held markers whose session the latest scan found, and forgets
+    /// the ones that waited too long.
+    private func releaseHeldMarkers(at now: Date) {
+        guard !heldMarkers.isEmpty else { return }
+        let scannedKeys = Set(scannedSessions.map { key($0.source, $0.id) })
+        for (heldKey, held) in heldMarkers {
+            if scannedKeys.contains(heldKey) {
+                heldMarkers.removeValue(forKey: heldKey)
+                record(marker: held.value)
+            } else if now.timeIntervalSince(held.receivedAt) > Self.heldMarkerLifetime {
+                heldMarkers.removeValue(forKey: heldKey)
+            }
+        }
     }
 
     /// Remove only terminal session cards. Active Working, Planning, permission,
@@ -161,6 +202,7 @@ final class AgentSessionActivityStore: ObservableObject {
                 self.updateCodexHierarchy(snapshot.codexHierarchy)
                 self.discoveryMessage = snapshot.discoveryMessage
                 self.rebuild(from: snapshot.sessions, at: Date())
+                self.releaseHeldMarkers(at: Date())
             }
             // Initial session discovery is latency-sensitive; the token history
             // is not. Publish the small, current roster before starting the
@@ -343,7 +385,7 @@ final class AgentSessionActivityStore: ObservableObject {
                 let sessionID = url.deletingPathExtension().lastPathComponent
                 let project = lines(data).first(where: { $0["type"] as? String == "session_meta" })
                     .flatMap { $0["payload"] as? [String: Any] }
-                    .flatMap { projectName(for: string($0["cwd"])) }
+                    .flatMap { projectKey(for: string($0["cwd"])) }
                 if let context = CodexTranscriptContext.latest(in: data) {
                     TokenMeter.shared.recordContext(provider: "Codex", project: project, used: context.used,
                                                     window: context.window, at: file.modifiedAt)
@@ -389,7 +431,7 @@ final class AgentSessionActivityStore: ObservableObject {
             let entries = lines(data)
             let sessionID = entries.compactMap { string($0["sessionId"]) ?? string($0["session_id"]) }.first
                 ?? url.deletingPathExtension().lastPathComponent
-            let project = entries.compactMap { string($0["cwd"]) }.first.flatMap(projectName)
+            let project = projectKey(for: entries.compactMap { string($0["cwd"]) }.first)
             for event in ClaudeTranscriptUsage.events(in: data, identifierPrefix: "claude:\(sessionID)")
             where event.timestamp >= oldest && event.timestamp <= now {
                 TokenMeter.shared.record(input: event.input, output: event.output, provider: "Claude",
@@ -716,10 +758,29 @@ final class AgentSessionActivityStore: ObservableObject {
     }
     private nonisolated static func lines(_ data: Data) -> [[String: Any]] { String(decoding: data, as: UTF8.self).split(separator: "\n").compactMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any] } }
     private nonisolated static func string(_ value: Any?) -> String? { guard let value = value as? String else { return nil }; let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines); return trimmed.isEmpty ? nil : trimmed }
+    /// The roster's short project label: the folder name of the project key,
+    /// so a session in a git worktree reads as the repository it belongs to.
     private nonisolated static func projectName(for workingDirectory: String?) -> String? {
-        guard let workingDirectory else { return nil }
-        let name = (workingDirectory as NSString).lastPathComponent
+        guard let key = projectKey(for: workingDirectory) else { return nil }
+        let name = (key as NSString).lastPathComponent
         return name.isEmpty || name == "/" ? nil : name
+    }
+
+    /// What usage and the AI activity monitor group a session under: its full
+    /// working directory (OBS-04, two folders with one name stay apart), or the
+    /// main repository when that directory is a linked git worktree (OBS-05).
+    /// The worktree's own `.git` file names its repository; once the worktree
+    /// is deleted, `AIActivityProject.key` still recognises the usual layouts.
+    nonisolated static func projectKey(for workingDirectory: String?) -> String? {
+        guard let raw = workingDirectory?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty else { return nil }
+        let path = (raw as NSString).standardizingPath
+        guard path != "/" else { return nil }
+        if let contents = try? String(contentsOfFile: path + "/.git", encoding: .utf8),
+           let repository = AIActivityProject.repositoryRoot(fromGitFile: contents, worktree: path) {
+            return repository
+        }
+        return AIActivityProject.key(forWorkingDirectory: path)
     }
     private nonisolated static func number(_ value: Any?) -> Int? { if let value = value as? Int { return value }; return (value as? NSNumber)?.intValue }
 }
