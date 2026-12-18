@@ -41,6 +41,10 @@ jobs:
           node scripts/gen-releases.mjs --check
           bash Tests/verify_release_metadata.sh
           bash Tests/verify_next_release_version.sh
+          bash Tests/verify_release_tag_paths.sh
+          # Every installed copy reads manifests/models.json from main.
+          bash Tests/verify_model_manifest.sh
+          bash Tests/verify_site_urls.sh
 
       - name: Run app and packaging tests
         run: |

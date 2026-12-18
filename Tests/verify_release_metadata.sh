@@ -38,12 +38,14 @@ require_file .github/workflows/validate-pull-request.yml
 require_file Tests/verify_conventional_commit_messages.sh
 require_text '[Release Notes](CHANGELOG.md)' README.md
 
-# App-source pushes to main receive a version tag. Website-only commits remain
-# the responsibility of pages.yml and must never publish a macOS build.
+# Pushes to main that change the app receive a version tag. Website, docs,
+# tests and the model manifest never publish a macOS build
+# (verify_release_tag_paths.sh exercises the path list).
 auto_workflow=.github/workflows/auto-release-tag.yml
 require_text 'branches: [main]' "$auto_workflow"
-require_text 'paths-ignore:' "$auto_workflow"
-require_text "- 'web/**'" "$auto_workflow"
+require_text "- 'NotchFlow/**'" "$auto_workflow"
+bash Tests/verify_release_tag_paths.sh >/dev/null || fail 'auto-release-tag.yml release paths are wrong'
+require_file Tests/verify_release_tag_paths.sh
 require_text 'contents: write' "$auto_workflow"
 require_text 'actions: write' "$auto_workflow"
 require_text 'bash scripts/next-release-version.sh "$GITHUB_SHA"' "$auto_workflow"
@@ -60,6 +62,9 @@ require_text 'branches: [main]' "$pr_workflow"
 require_text 'name: app-verification' "$pr_workflow"
 require_text 'bash Tests/verify_release_metadata.sh' "$pr_workflow"
 require_text 'bash Tests/verify_next_release_version.sh' "$pr_workflow"
+require_text 'bash Tests/verify_release_tag_paths.sh' "$pr_workflow"
+require_text 'bash Tests/verify_model_manifest.sh' "$pr_workflow"
+require_text 'bash Tests/verify_site_urls.sh' "$pr_workflow"
 require_text 'name: commit-message' "$pr_workflow"
 require_text 'fetch-depth: 0' "$pr_workflow"
 require_text 'bash scripts/verify-conventional-commits.sh "$BASE_SHA" "$HEAD_SHA" "$PR_TITLE"' "$pr_workflow"
