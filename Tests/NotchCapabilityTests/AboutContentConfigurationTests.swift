@@ -13,6 +13,8 @@ final class AboutContentConfigurationTests: XCTestCase {
 
         XCTAssertEqual(configuration.name, "NotchFlow")
         XCTAssertEqual(configuration.tagline, "Your menu-bar AI workspace")
+        XCTAssertEqual(configuration.website, "https://notchflow.netlify.app/")
+        XCTAssertEqual(configuration.privacyURL, "https://sidhxntt.github.io/NotchFlow/privacy/")
         XCTAssertEqual(configuration.aboutMeURL, "https://sidhxntt.dev/")
         XCTAssertEqual(configuration.xURL, "https://x.com/sidhxntt")
         XCTAssertEqual(configuration.feedbackURL, "mailto:siddhantg2002@gmail.com")
@@ -27,10 +29,10 @@ final class AboutContentConfigurationTests: XCTestCase {
         {
           "name": "NotchFlow",
           "tagline": "Your menu-bar AI workspace",
-          "website": "https://www.notch.website",
-          "aboutMeURL": "https://www.notch.website/about",
+          "website": "https://notchflow.netlify.app/",
+          "aboutMeURL": "https://sidhxntt.dev/",
           "xURL": "https://x.com/notchflow",
-          "privacyURL": "https://www.notch.website/privacy",
+          "privacyURL": "https://sidhxntt.github.io/NotchFlow/privacy/",
           "feedbackURL": "https://github.com/sidhxntt/NotchFlow/issues"
         }
         """

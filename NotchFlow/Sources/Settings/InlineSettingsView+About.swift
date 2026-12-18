@@ -148,7 +148,7 @@ extension InlineSettingsView {
     /// one enum gives `updateArea` a single value to key the cross-fade on, so
     /// SwiftUI treats each face as a distinct view that fades in and out.
     private enum UpdateSlot: Hashable {
-        case rest, checking, upToDate, available(String), updating, failed
+        case rest, checking, upToDate, checkFailed, available(String), updating, manualInstall, failed
     }
 
     private var updateSlot: UpdateSlot {
@@ -158,11 +158,13 @@ extension InlineSettingsView {
         switch updater.phase {
         case .available(let v): return .available(v)
         case .updating:         return .updating
+        case .manualInstall:    return .manualInstall
         case .failed:           return .failed
         case .unknown, .upToDate:
             switch updater.manualCheck {
             case .checking: return .checking
             case .upToDate: return .upToDate
+            case .failed:   return .checkFailed
             case .idle:     return .rest
             }
         }
@@ -173,7 +175,7 @@ extension InlineSettingsView {
         switch updateSlot {
         case .available(let v):
             aboutLink(L("about.update.to", v), weight: .semibold) {
-                updater.update()
+                model.installUpdate()
             }
         case .updating:
             HStack(spacing: 7) {
@@ -208,6 +210,28 @@ extension InlineSettingsView {
             aboutLink(L("about.updateRetry")) {
                 updater.checkManually()
             }
+            }
+        case .manualInstall:
+            // This account cannot replace the app where it is installed, so the
+            // disk image opened instead. That is the next step, not an error.
+            HStack(spacing: 10) {
+                Text(L("about.updateManual"))
+                    .font(.sf(11.5, weight: .medium))
+                    .foregroundStyle(Tokens.text2)
+                aboutLink(L("about.updateManual.releases")) {
+                    NSWorkspace.shared.open(UpdaterService.releaseNotesPage)
+                }
+            }
+        case .checkFailed:
+            // An explicit check that could not reach GitHub. Nothing was
+            // installed or broken, so this reads as a note with a retry.
+            HStack(spacing: 10) {
+                Text(L("about.checkFailed"))
+                    .font(.sf(11.5, weight: .medium))
+                    .foregroundStyle(Tokens.text3)
+                aboutLink(L("about.updateRetry")) {
+                    updater.checkManually()
+                }
             }
         case .checking:
             HStack(spacing: 7) {

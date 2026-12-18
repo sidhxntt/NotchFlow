@@ -306,6 +306,18 @@ extension NotchModel {
         return alert.runModal() == .alertSecondButtonReturn
     }
 
+    /// The action behind every "Update to X" button. Installing relaunches the
+    /// app, so with agent runs, Ask rounds or approval cards in flight it asks
+    /// first, holding the island open under the alert the same way as above.
+    func installUpdate() {
+        if UpdaterService.workAnUpdateWouldInterrupt(askRoundsInFlight: roundsInFlight) {
+            isFolderPickerOpen = true
+            defer { isFolderPickerOpen = false }
+            guard UpdaterService.confirmUpdateInterruptingWork() else { return }
+        }
+        UpdaterService.shared.update()
+    }
+
     private func startAgentRun(folder: URL, prompt: String,
                                openDetail: Bool = false) {
         guard LicenseService.shared.state.allowsProductServices else { return }

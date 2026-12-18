@@ -245,6 +245,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
 
+        // Clear what an interrupted in-app update left beside this app: hidden
+        // staging folders and backups. File work only, so off the main thread.
+        let runningBundle = Bundle.main.bundleURL
+        Task.detached(priority: .utility) {
+            UpdateInstallPlanner.sweepLeftovers(besideRunningBundle: runningBundle)
+        }
+
         APIKeyStore.migrateLegacyKeys()
         // This is deliberately outside the entitlement boundary. The menu is
         // the one always-visible route back to Buy / Activate when product

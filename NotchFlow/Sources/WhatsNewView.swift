@@ -184,6 +184,10 @@ struct WhatsNewView: View {
         ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
+                    if !service.hasNotesForCurrentVersion {
+                        currentVersionNotice
+                            .padding(.bottom, 26)
+                    }
                     ForEach(Array(displayedEntries.enumerated()), id: \.element.id) { index, entry in
                         VStack(alignment: .leading, spacing: 0) {
                             if index > 0 {
@@ -431,6 +435,29 @@ struct WhatsNewView: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
+    }
+
+    // MARK: - Running build without bundled notes
+
+    /// Leads the notes when this build has no entry of its own, so older notes
+    /// below are not read as this version's. GitHub has generated notes for
+    /// every release.
+    private var currentVersionNotice: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(L("whatsnew.notesOnGitHub", UpdaterService.currentVersion))
+                .font(.sf(12.5))
+                .foregroundStyle(Tokens.text2)
+                .fixedSize(horizontal: false, vertical: true)
+
+            Button(L("whatsnew.viewReleases")) {
+                NSWorkspace.shared.open(UpdaterService.releaseNotesPage)
+            }
+            .buttonStyle(.plain)
+            .font(.sf(11.5, weight: .medium))
+            .foregroundStyle(Tokens.text2)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 4)
     }
 
     // MARK: - Empty fallback

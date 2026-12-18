@@ -11,6 +11,7 @@ public struct AboutContentConfiguration: Codable, Equatable, Sendable {
     public let privacyURL: String
     public let feedbackURL: String
 
+    /// Mirrors `input.json`; `Tests/verify_site_urls.sh` checks they agree.
     public static let `default` = AboutContentConfiguration(
         name: "NotchFlow",
         tagline: "Your menu-bar AI workspace",

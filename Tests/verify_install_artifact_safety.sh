@@ -58,6 +58,40 @@ if select_release_asset "$release" "v1.2.3" "$expected_name" >/dev/null 2>&1; th
   fail "accepted duplicate exact release assets"
 fi
 
+# Team IDs: only an exact listed team is accepted, and a transition list of two
+# accepts either of them.
+team_id_accepted "NQ55M2U74M" || fail "the shipped Team ID was rejected"
+for rejected_team in "" "ZZZZZ99999" "NQ55M2U74" "nq55m2u74m"; do
+  if team_id_accepted "$rejected_team"; then
+    fail "accepted an unexpected Team ID: '$rejected_team'"
+  fi
+done
+(
+  EXPECTED_TEAM_IDS="NQ55M2U74M ABCDE12345"
+  team_id_accepted "ABCDE12345" || fail "a transition list rejected its new team"
+  team_id_accepted "NQ55M2U74M" || fail "a transition list rejected its old team"
+)
+
+macos_supported "14.0" || fail "macOS 14 was rejected"
+macos_supported "26.1" || fail "macOS 26 was rejected"
+for old_macos in "13.6.1" "10.15" "" "unknown"; do
+  if macos_supported "$old_macos"; then
+    fail "accepted an unsupported macOS version: '$old_macos'"
+  fi
+done
+
+# A second copy in ~/Applications is reported; the installed copy itself is not.
+(
+  HOME="$TMP/home"
+  mkdir -p "$HOME/Applications/NotchFlow.app"
+  [ "$(other_installed_copies "/Applications/NotchFlow.app")" = "$HOME/Applications/NotchFlow.app" ] \
+    || fail "a development copy in ~/Applications was not reported"
+  [ -z "$(other_installed_copies "$HOME/Applications/NotchFlow.app")" ] \
+    || fail "the installed copy was reported as a duplicate of itself"
+)
+grep -Fq '/usr/bin/open -n "$destination"' "$ROOT/install.sh" \
+  || fail "the installer must start the new build even while an older copy runs"
+
 # Real macOS verification must reject an unsigned fixture, without changing an
 # existing destination. This exercises the actual codesign/Gatekeeper boundary.
 unsigned="$TMP/Unsigned.app"

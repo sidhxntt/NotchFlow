@@ -769,7 +769,8 @@ enum Provider: String, CaseIterable, Identifiable, Sendable {
     var extraHeaders: [String: String] {
         switch self {
         case .openrouter:
-            return ["HTTP-Referer": "https://www.notch.website",
+            // The site Settings → About links to (`input.json`'s `website`).
+            return ["HTTP-Referer": "https://notchflow.netlify.app",
                     "X-Title": "NotchFlow"]
         default:
             return [:]
@@ -1538,12 +1539,13 @@ struct AnthropicUsage: Decodable {
 
 // MARK: - Remote curated manifest (hot-updated shortlists + defaults, no app release needed)
 
-/// The curated per-provider model shortlist and default, maintained as a static
-/// JSON on the website (`https://notch.website/models.json`, deployed with the
-/// landing page) instead of baked into the binary. This is what lets the
-/// *recommended* lineup — and crucially the default model a fresh install uses —
-/// move without shipping an app release: edit the JSON, `vercel deploy --prod`,
-/// and every installed copy picks it up on its next refresh.
+/// The curated per-provider model shortlist and default, maintained as
+/// `manifests/models.json` in this repository and read from its `main` branch on
+/// raw.githubusercontent.com, instead of baked into the binary. This is what
+/// lets the *recommended* lineup — and crucially the default model a fresh
+/// install uses — move without shipping an app release: edit the JSON, merge it
+/// to `main`, and every installed copy picks it up on its next refresh. (A change
+/// under `manifests/` does not cut an app release; see auto-release-tag.yml.)
 ///
 /// Layering: this manifest overrides the bundled `ProviderSpec` lists;
 /// `ModelCatalog`'s live `/v1/models` fetch (the vendor's own, exhaustive
@@ -1564,15 +1566,23 @@ struct AnthropicUsage: Decodable {
 /// manifest for the same reason the shortlists do: the answer moves when a CLI
 /// ships a build, not when Notch ships one.
 enum RemoteModelManifest {
-    /// Baked into every shipped version — must never move. Schema evolution goes
-    /// through the JSON's `version` field, not a new URL.
-    private static let manifestURL = URL(string: "https://notch.website/models.json")!
-    private static let dataKey = "remoteModelManifest.json"
-    private static let fetchedAtKey = "remoteModelManifest.fetchedAt"
-    /// Which UTC day / month this copy last requested the manifest on. Purely
-    /// local — never sent anywhere; see `firstRequestPeriods()`.
-    private static let lastRequestDayKey = "remoteModelManifest.lastRequestDay"
-    private static let lastRequestMonthKey = "remoteModelManifest.lastRequestMonth"
+    /// Baked into every shipped version, so it must not move again: the file
+    /// stays at this path on `main`, and schema evolution goes through the
+    /// JSON's `version` field, not a new URL.
+    ///
+    /// Versions before this one fetched `models.json` from the notch.website
+    /// domain. That domain now serves an unrelated product, so the app reads
+    /// the manifest from this repository, which only its owner can change.
+    private static let manifestURL = URL(
+        string: "https://raw.githubusercontent.com/sidhxntt/NotchFlow/main/manifests/models.json")!
+    /// New storage keys: a copy fetched from the old domain is never trusted.
+    private static let dataKey = "remoteModelManifest.repository.json"
+    private static let fetchedAtKey = "remoteModelManifest.repository.fetchedAt"
+    /// What the earlier domain-based versions stored, removed on first load.
+    private static let retiredKeys = [
+        "remoteModelManifest.json", "remoteModelManifest.fetchedAt",
+        "remoteModelManifest.lastRequestDay", "remoteModelManifest.lastRequestMonth",
+    ]
     /// Re-fetch at most this often. Launch, panel-open and Settings-open all call
     /// `refreshIfDue`, so a shorter TTL just means more no-op wakeups.
     private static let ttl: TimeInterval = 6 * 60 * 60
@@ -1652,12 +1662,8 @@ enum RemoteModelManifest {
     static func refreshNow() async { await refresh(force: true) }
 
     private static func refresh(force: Bool) async {
-        // A day/month rollover counts as due even inside the TTL: it's what makes
-        // the server's `daily_requesters` an exact number rather than an estimate,
-        // and it costs at most one extra request per machine per day of use.
-        let periods = firstRequestPeriods()
         let due: Bool = withLock {
-            guard !fetching, force || cached == nil || isStale || !periods.isEmpty
+            guard !fetching, force || cached == nil || isStale
             else { return false }
             fetching = true
             return true
@@ -1665,25 +1671,10 @@ enum RemoteModelManifest {
         guard due else { return }
         defer { withLock { fetching = false } }
 
+        // A plain GET: GitHub serves a static file, so the request carries no
+        // counting or version headers (the old website-only ones are gone).
         var req = URLRequest(url: manifestURL)
         req.timeoutInterval = 10
-        // Which periods this manifest request is the first of, for this copy of the
-        // app — "day", "day,month", or absent. This is what lets the website count
-        // machines instead of requests, while storing nothing that identifies one:
-        // the whole computation happens locally against the two UserDefaults keys
-        // above, and all that leaves the Mac is "first request of the day".
-        if !periods.isEmpty {
-            req.setValue(periods.joined(separator: ","), forHTTPHeaderField: "X-NotchFlow-First-Request")
-        }
-        // Lets the server break these fetches down by release. CFNetwork's default
-        // User-Agent carries CFBundleVersion — a flat build number that doesn't move
-        // with `MARKETING_VERSION` — so without this header every install looks
-        // identical and "how many users are still on an old version" is unanswerable.
-        // Read from `Bundle` directly rather than via `UpdaterService.currentVersion`:
-        // that accessor is @MainActor and this runs off the main actor.
-        req.setValue(
-            Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0",
-            forHTTPHeaderField: "X-NotchFlow-Version")
         guard let (data, response) = try? await ProxyConfig.urlSession.data(for: req),
               let http = response as? HTTPURLResponse,
               (200..<300).contains(http.statusCode),
@@ -1691,37 +1682,6 @@ enum RemoteModelManifest {
         withLock { cached = payload }
         UserDefaults.standard.set(data, forKey: dataKey)
         UserDefaults.standard.set(Date(), forKey: fetchedAtKey)
-        // Marked only after the request actually landed. Marking on send would
-        // silently drop the day whenever the Mac happens to be offline at launch;
-        // the opposite error (server counted it, we never saw the reply) is far
-        // rarer and self-limits to a couple of requests a day.
-        markRequested()
-    }
-
-    /// Which calendar periods this request is the first of — `["day"]`,
-    /// `["day", "month"]`, or empty when this copy already requested the manifest
-    /// today. UTC so every install rolls over at the same instant, regardless of
-    /// where it is.
-    private static func firstRequestPeriods() -> [String] {
-        let (day, month) = utcPeriods()
-        guard UserDefaults.standard.string(forKey: lastRequestDayKey) != day else { return [] }
-        return UserDefaults.standard.string(forKey: lastRequestMonthKey) == month
-            ? ["day"] : ["day", "month"]
-    }
-
-    private static func markRequested() {
-        let (day, month) = utcPeriods()
-        UserDefaults.standard.set(day, forKey: lastRequestDayKey)
-        UserDefaults.standard.set(month, forKey: lastRequestMonthKey)
-    }
-
-    /// `("2026-08-07", "2026-08")` for now, in UTC.
-    private static func utcPeriods() -> (day: String, month: String) {
-        var cal = Calendar(identifier: .gregorian)
-        cal.timeZone = TimeZone(secondsFromGMT: 0)!
-        let c = cal.dateComponents([.year, .month, .day], from: Date())
-        let month = String(format: "%04d-%02d", c.year ?? 0, c.month ?? 0)
-        return ("\(month)-\(String(format: "%02d", c.day ?? 0))", month)
     }
 
     private static var isStale: Bool {
@@ -1731,6 +1691,7 @@ enum RemoteModelManifest {
     }
 
     private static func loadPersisted() -> Payload? {
+        retiredKeys.forEach { UserDefaults.standard.removeObject(forKey: $0) }
         guard let data = UserDefaults.standard.data(forKey: dataKey) else { return nil }
         return decode(data)
     }

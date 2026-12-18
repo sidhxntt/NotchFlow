@@ -443,6 +443,9 @@ enum Strings {
         "about.updating": "Updating…",
         "about.updateFailed": "Update failed — get it from the releases page",
         "about.updateRetry": "Try again",
+        "about.updateManual": "Install it from the downloaded disk image",
+        "about.updateManual.releases": "Releases",
+        "about.checkFailed": "Couldn't check for updates",
         "about.github": "GitHub",
         "about.starGithub": "Star",
         "about.followX": "Follow",
@@ -503,6 +506,7 @@ enum Strings {
         "whatsnew.section.others": "OTHERS",
         "whatsnew.empty": "Release notes aren't available right now.",
         "whatsnew.viewReleases": "View on Releases",
+        "whatsnew.notesOnGitHub": "The notes for version %@ are on GitHub. Earlier highlights follow.",
         "whatsnew.viewAllReleaseNotes": "View all release notes",
 
         // Idle / input
