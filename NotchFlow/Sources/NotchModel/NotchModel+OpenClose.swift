@@ -142,7 +142,12 @@ extension NotchModel {
     /// `velocity` is the cursor's approach vector (zero for non-hover opens);
     /// it must land before `open` so the island's animation reads it fresh.
     func openPanel(on display: CGDirectDisplayID?, velocity: CGVector = .zero) {
-        guard LicenseService.shared.state.allowsProductServices else {
+        // While rounds that were running at a license block finish, the panel
+        // still opens so their cards and approval prompts can be seen and
+        // answered. Nothing new starts from it: every submit path reads the
+        // license state itself (see `LicenseBlockGrace`).
+        guard LicenseService.shared.state.allowsProductServices
+                || LicenseBlockGraceStatus.shared.isActive else {
             openRestrictedLicenseSettings()
             return
         }
@@ -235,7 +240,8 @@ extension NotchModel {
     /// through `openPanel` (idle prompt, clipboard baseline preserved) on the open
     /// edge and a hard `fullClose` on the close edge — no hover required.
     func toggleSummon(on display: CGDirectDisplayID?) {
-        guard LicenseService.shared.state.allowsProductServices else {
+        guard LicenseService.shared.state.allowsProductServices
+                || LicenseBlockGraceStatus.shared.isActive else {
             openRestrictedLicenseSettings()
             return
         }
@@ -262,6 +268,15 @@ extension NotchModel {
     private func openRestrictedLicenseSettings() {
         settingsSection = InlineSettingsView.Section.about.rawValue
         NotificationCenter.default.post(name: .openSettingsRequested, object: nil)
+    }
+
+    /// A submit refused because the license is blocked while earlier rounds
+    /// finish: the panel is open, so a silent no-op would look like a broken
+    /// Return key. Settings → About carries the explanation and the way back.
+    /// The typed text stays in the field.
+    func explainLicenseBlockForNewWork() {
+        guard LicenseBlockGraceStatus.shared.isActive else { return }
+        openRestrictedLicenseSettings()
     }
 
     /// Open the panel straight into the "What's New" release notes — the path ⌘↵,

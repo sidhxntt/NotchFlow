@@ -12,11 +12,16 @@ import UserNotifications
 /// restricted after a trial expires.
 struct LicenseManagementView: View {
     @ObservedObject var service: LicenseService
+    @ObservedObject private var grace = LicenseBlockGraceStatus.shared
 
     @State private var licenseKey = ""
     @State private var email = ""
     @State private var isWorking = false
     @State private var errorMessage: String?
+    /// The last error asked the user to contact support (an email mismatch,
+    /// an unconfirmed activation, a seat limit), so the link sits right under it.
+    @State private var errorSuggestsSupport = false
+    @State private var confirmingDeactivation = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -42,6 +47,12 @@ struct LicenseManagementView: View {
                 }
             }
 
+            if grace.isActive {
+                noticeText(L("license.grace.body", Int64(grace.runningWork), Int64(grace.minutesRemaining)))
+            } else if grace.stoppedAtDeadline > 0, !service.state.allowsProductServices {
+                noticeText(L("license.grace.stopped", Int64(grace.stoppedAtDeadline)))
+            }
+
             switch service.state {
             case .checking:
                 ProgressView(L("license.checking"))
@@ -50,11 +61,26 @@ struct LicenseManagementView: View {
                 if service.hasActivatedLicense {
                     Button(isWorking ? L("license.deactivating") : L("license.deactivate"),
                            role: .destructive) {
-                        deactivate()
+                        confirmingDeactivation = true
                     }
                     .disabled(isWorking)
+                    // Deactivating after the trial has run out locks the app on
+                    // this Mac at once, so the confirmation says so first.
+                    .confirmationDialog(L("license.deactivate.confirm.title"),
+                                        isPresented: $confirmingDeactivation) {
+                        Button(L("license.deactivate.confirm.action"), role: .destructive) {
+                            deactivate()
+                        }
+                    } message: {
+                        Text(service.trialHasEnded
+                             ? L("license.deactivate.confirm.locked")
+                             : L("license.deactivate.confirm.trial"))
+                    }
                 }
             case .trial, .blocked:
+                if service.canRestoreTrialAfterClockError {
+                    clockRecovery
+                }
                 activationControls
             }
 
@@ -64,6 +90,13 @@ struct LicenseManagementView: View {
                     .foregroundStyle(.red)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityLabel("License error: \(errorMessage)")
+                if errorSuggestsSupport, let support = supportURL {
+                    Button(L("license.support"), systemImage: "envelope") {
+                        NSWorkspace.shared.open(support)
+                    }
+                    .buttonStyle(.link)
+                    .font(.footnote)
+                }
             }
         }
         .padding(14)
@@ -123,6 +156,34 @@ struct LicenseManagementView: View {
         }
     }
 
+    private func noticeText(_ text: String) -> some View {
+        Text(text)
+            .font(.footnote)
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    /// LIC-08: shown only while the trial is blocked, the clock now reads a
+    /// time inside the trial, and the one-time recovery is unused.
+    private var clockRecovery: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            noticeText(L("license.clock.body"))
+            Button(L("license.clock.restore"), systemImage: "clock.arrow.circlepath") {
+                errorMessage = nil
+                service.restoreTrialAfterClockError()
+            }
+        }
+    }
+
+    /// The feedback address from the bundled About content, with a subject so
+    /// a license request is easy to spot. Nil when the build carries none.
+    private var supportURL: URL? {
+        let feedback = AboutContentConfiguration.bundled().feedbackURL
+        guard feedback.lowercased().hasPrefix("mailto:") else { return URL(string: feedback) }
+        let separator = feedback.contains("?") ? "&" : "?"
+        return URL(string: feedback + separator + "subject=NotchFlow%20license")
+    }
+
     private var statusSymbol: String {
         switch service.state {
         case .checking: "clock"
@@ -168,6 +229,7 @@ struct LicenseManagementView: View {
         guard !isWorking else { return }
         isWorking = true
         errorMessage = nil
+        errorSuggestsSupport = false
         Task {
             defer { isWorking = false }
             do {
@@ -175,6 +237,7 @@ struct LicenseManagementView: View {
                 licenseKey = ""
             } catch {
                 errorMessage = error.localizedDescription
+                errorSuggestsSupport = (error as? LicenseServiceError)?.suggestsSupport ?? false
             }
         }
     }
@@ -183,6 +246,7 @@ struct LicenseManagementView: View {
         guard !isWorking else { return }
         isWorking = true
         errorMessage = nil
+        errorSuggestsSupport = false
         Task {
             defer { isWorking = false }
             do {

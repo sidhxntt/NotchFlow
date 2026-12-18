@@ -31,11 +31,44 @@ final class DodoLicenseClientTests: XCTestCase {
     }
 
     func testActivationRejectionsNameTheReason() async throws {
-        for (status, phrase) in [(403, "not active"), (404, "does not exist"), (422, "Deactivate it")] {
+        for (status, phrase) in [(403, "not active"), (404, "does not exist")] {
             StubURLProtocol.respond = { _ in (status, #"{"code":"X","message":"server text"}"#) }
             let result = try await client().activate(key: "KEY", instanceName: "i")
             guard case .rejected(let message) = result else { return XCTFail("\(status) should reject") }
             XCTAssertTrue(message.contains(phrase), "\(status): \(message)")
+        }
+        StubURLProtocol.respond = { _ in (422, #"{"code":"LIMIT","message":"limit reached"}"#) }
+        let limited = try await client().activate(key: "KEY", instanceName: "i")
+        XCTAssertEqual(limited, .limitReached)
+    }
+
+    /// LIC-05: the body shape Dodo's SDK documents for a 201, nulls included.
+    /// `customer.email` and `product.product_id` are required there; anything
+    /// else Dodo adds must not break decoding.
+    func testActivationDecodesTheFullDocumentedBodyWithNullOptionalFields() async throws {
+        StubURLProtocol.respond = { _ in (201, """
+            {"id":"lki_9f2","business_id":"bus_7","name":"A9D46187-9EF9-4A72-9B35-F199A4D39BE0",
+             "license_key_id":"lic_3","created_at":"2026-12-18T09:12:44.123456Z",
+             "product":{"product_id":"pdt_notchflow","name":null},
+             "customer":{"customer_id":"cus_4","name":"Jane","email":"jane@privaterelay.appleid.com",
+                         "phone_number":null,"metadata":{}}}
+            """) }
+
+        let result = try await client().activate(key: "KEY-1", instanceName: "install-id")
+
+        XCTAssertEqual(result, .success(instanceID: "lki_9f2",
+                                        identity: LicenseIdentity(productID: "pdt_notchflow",
+                                                                  customerEmail: "jane@privaterelay.appleid.com")))
+    }
+
+    func testAnActivationBodyWithoutACustomerEmailIsUnreadableNotAWrongKey() async {
+        StubURLProtocol.respond = { _ in (201, #"{"id":"lki_1","customer":{},"product":{"product_id":"pdt_notchflow"}}"#) }
+        do {
+            _ = try await client().activate(key: "KEY", instanceName: "i")
+            XCTFail("A body without the purchase email cannot be checked")
+        } catch LicenseClientError.invalidResponse {
+        } catch {
+            XCTFail("Unexpected error \(error)")
         }
     }
 

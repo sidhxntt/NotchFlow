@@ -92,6 +92,85 @@ public struct ProductRuntimeSuspension {
     }
 }
 
+/// What happens to work that is already running when the entitlement ends in a
+/// live session (the trial runs out, or Dodo refuses the key). Nothing new may
+/// start from that moment, but an agent round that is half way through editing
+/// a repository, or an answer that is half written, is allowed to finish: killing
+/// it would leave the user's files half edited. The grace is bounded, so an
+/// expired trial cannot keep a long agent run going indefinitely.
+public struct LicenseBlockGrace: Equatable, Sendable {
+    /// The longest a running round may continue after the block.
+    public static let limit: TimeInterval = 10 * 60
+
+    public enum Step: Equatable, Sendable {
+        /// Work is still running and the deadline has not passed.
+        case keepWaiting
+        /// Every round finished on its own; tear down without stopping anything.
+        case finished
+        /// The deadline passed; whatever still runs is stopped now.
+        case deadlineReached
+    }
+
+    public let startedAt: Date
+    public var deadline: Date { startedAt.addingTimeInterval(Self.limit) }
+
+    public init(startedAt: Date) {
+        self.startedAt = startedAt
+    }
+
+    public func step(runningWork: Int, now: Date) -> Step {
+        if runningWork <= 0 { return .finished }
+        return now >= deadline ? .deadlineReached : .keepWaiting
+    }
+
+    /// Whole minutes left, rounded up, for the notice shown while rounds finish.
+    public func minutesRemaining(now: Date) -> Int {
+        max(0, Int(ceil(deadline.timeIntervalSince(now) / 60)))
+    }
+}
+
+/// What the license card and the menu show about a `LicenseBlockGrace`. The
+/// app delegate drives it; views only read it.
+@MainActor
+public final class LicenseBlockGraceStatus: ObservableObject {
+    public static let shared = LicenseBlockGraceStatus()
+
+    /// Set while running work is allowed to finish after a block.
+    @Published public private(set) var grace: LicenseBlockGrace?
+    @Published public private(set) var runningWork = 0
+    @Published public private(set) var minutesRemaining = 0
+    /// How many rounds were still running at the deadline and were stopped.
+    /// Kept after the grace ends so the license card can say so.
+    @Published public private(set) var stoppedAtDeadline = 0
+
+    public init() {}
+
+    public var isActive: Bool { grace != nil }
+
+    public func begin(_ grace: LicenseBlockGrace, runningWork: Int, now: Date) {
+        self.grace = grace
+        stoppedAtDeadline = 0
+        update(runningWork: runningWork, now: now)
+    }
+
+    public func update(runningWork: Int, now: Date) {
+        self.runningWork = runningWork
+        minutesRemaining = grace?.minutesRemaining(now: now) ?? 0
+    }
+
+    public func end(stopped: Int) {
+        grace = nil
+        runningWork = 0
+        minutesRemaining = 0
+        stoppedAtDeadline = stopped
+    }
+
+    /// The entitlement is back: nothing about the block is worth showing.
+    public func clear() {
+        end(stopped: 0)
+    }
+}
+
 public enum LicenseStorageKey: String, CaseIterable, Sendable {
     case trialStart = "license.trial-start"
     case trialLastSeen = "license.trial-last-seen"
@@ -103,6 +182,23 @@ public enum LicenseStorageKey: String, CaseIterable, Sendable {
     case lastValidation = "license.last-validation"
     /// Seats of replaced keys that Dodo has not yet confirmed released.
     case pendingSeatReleases = "license.pending-seat-releases"
+    /// An activation request that left this Mac but whose answer never came
+    /// back (timeout, dropped connection, unreadable body). Dodo may have
+    /// created the instance and counted a seat; see `PendingActivation`.
+    case pendingActivation = "license.pending-activation"
+    /// Set once the one-time "my clock was wrong" trial recovery has been used.
+    case trialClockRecoveryUsed = "license.trial-clock-recovery-used"
+}
+
+/// An activation whose outcome this Mac does not know. Written before the
+/// request and cleared once Dodo answers, so a lost response leaves a record.
+/// Dodo has no public call that lists a key's instances, so the app cannot find
+/// and release an orphaned instance by itself. What it can do is keep the
+/// instance name deterministic (this install's ID, sent on every attempt) so
+/// support can recognise the orphan in the Dodo dashboard, and tell the user so.
+struct PendingActivation: Codable, Equatable, Sendable {
+    let key: String
+    let instanceName: String
 }
 
 /// A seat this Mac gave up but could not release at Dodo yet (offline when the
@@ -128,6 +224,9 @@ public struct LicenseIdentity: Equatable, Sendable {
 public enum LicenseActivationResult: Equatable, Sendable {
     case success(instanceID: String, identity: LicenseIdentity)
     case rejected(error: String)
+    /// Dodo's 422: every activation the key allows is taken. Kept apart from
+    /// other refusals because the recovery advice depends on this Mac's history.
+    case limitReached
 }
 
 public enum LicenseValidationResult: Equatable, Sendable {
@@ -187,7 +286,7 @@ public struct DodoLicenseClient: LicenseClient, Sendable {
             )
         case 403: return .rejected(error: "This license key is not active.")
         case 404: return .rejected(error: "That license key does not exist.")
-        case 422: return .rejected(error: "This license is already in use on as many Macs as it allows. Deactivate it on one of them first.")
+        case 422: return .limitReached
         default: return .rejected(error: Self.message(in: data) ?? "The license could not be activated.")
         }
     }
@@ -272,9 +371,18 @@ public enum LicenseServiceError: LocalizedError, Equatable {
     case activationRejected(String)
     case deactivationRejected(String)
     case wrongProduct
-    case emailMismatch
+    /// `expectedHint` is the purchase email with most of it hidden: enough for
+    /// the buyer to recognise which address they used (a Hide My Email relay, a
+    /// work address) without handing the full address to anyone holding the key.
+    case emailMismatch(expectedHint: String)
     case noActivatedLicense
     case secureStorage
+    /// The activation request left this Mac but no readable answer came back.
+    /// `activationName` is the instance name Dodo would have recorded.
+    case activationUnconfirmed(activationName: String)
+    /// Dodo's 422. `unconfirmedActivationName` is set when an earlier attempt
+    /// from this Mac with the same key was never confirmed and may hold a seat.
+    case activationLimitReached(unconfirmedActivationName: String?)
 
     public var errorDescription: String? {
         switch self {
@@ -283,10 +391,38 @@ public enum LicenseServiceError: LocalizedError, Equatable {
         case .activationRejected(let message): message
         case .deactivationRejected(let message): message
         case .wrongProduct: "That key is not a NotchFlow license."
-        case .emailMismatch: "The email does not match the license purchase."
+        case .emailMismatch(let hint):
+            "This key was bought with a different email (\(hint)). Enter the address on your Dodo Payments receipt; if you paid with Hide My Email, that is the relay address. If it still does not match, contact support."
         case .noActivatedLicense: "No license is active on this Mac."
         case .secureStorage: "NotchFlow could not securely save the license."
+        case .activationUnconfirmed(let name):
+            "NotchFlow could not confirm the activation with Dodo Payments, so it may already count this Mac. Try again when you are online. If Dodo then says the key is in use on too many Macs, contact support with this Mac's activation name, \(name), to free that seat."
+        case .activationLimitReached(let name?):
+            "This license is already in use on as many Macs as it allows. An earlier activation from this Mac was never confirmed and may be holding a seat. Contact support with this Mac's activation name, \(name), to free it."
+        case .activationLimitReached(nil):
+            "This license is already in use on as many Macs as it allows. Deactivate it on one of them in Settings → About first. If that Mac is gone (sold, erased or replaced), contact support to free its seat."
         }
+    }
+
+    /// Whether the message asks the user to contact support, so the license card
+    /// can offer the support link right under it.
+    public var suggestsSupport: Bool {
+        switch self {
+        case .emailMismatch, .activationUnconfirmed, .activationLimitReached: true
+        default: false
+        }
+    }
+
+    /// `jane.doe@icloud.com` becomes `j•••@icloud.com`. The domain stays whole:
+    /// it is what tells a relay address or a work address apart, and alone it
+    /// does not identify the buyer.
+    public static func maskedEmail(_ email: String) -> String {
+        let trimmed = email.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let at = trimmed.lastIndex(of: "@") else { return "•••" }
+        let local = trimmed[..<at]
+        let domain = trimmed[trimmed.index(after: at)...]
+        guard let first = local.first, !domain.isEmpty else { return "•••" }
+        return "\(first)•••@\(domain)"
     }
 }
 
@@ -476,6 +612,39 @@ public final class LicenseService: ObservableObject {
         }
     }
 
+    func pendingActivation() -> PendingActivation? {
+        guard let data = try? store.data(forKey: LicenseStorageKey.pendingActivation.rawValue) else { return nil }
+        return try? JSONDecoder().decode(PendingActivation.self, from: data)
+    }
+
+    private func storePendingActivation(_ activation: PendingActivation?) {
+        let key = LicenseStorageKey.pendingActivation.rawValue
+        if let activation, let data = try? JSONEncoder().encode(activation) {
+            try? store.set(data, forKey: key)
+        } else {
+            try? store.removeValue(forKey: key)
+        }
+    }
+
+    /// Errors raised before a single byte reached Dodo: no connection, no DNS,
+    /// no TLS session, or Dodo's rate limit. Anything else (a timeout, a dropped
+    /// connection, a 5xx, an unreadable 2xx body) may have followed an
+    /// activation Dodo already recorded.
+    nonisolated static func requestCertainlyNeverArrived(_ error: Error) -> Bool {
+        if case LicenseClientError.serverUnavailable(429) = error { return true }
+        guard let urlError = error as? URLError else { return false }
+        switch urlError.code {
+        case .notConnectedToInternet, .cannotFindHost, .cannotConnectToHost,
+             .dnsLookupFailed, .internationalRoamingOff, .dataNotAllowed,
+             .secureConnectionFailed, .serverCertificateUntrusted,
+             .serverCertificateHasBadDate, .serverCertificateNotYetValid,
+             .serverCertificateHasUnknownRoot, .appTransportSecurityRequiresSecureConnection:
+            return true
+        default:
+            return false
+        }
+    }
+
     public func activate(key: String, email: String) async throws {
         guard let configuration else {
             throw LicenseServiceError.activationRejected(
@@ -518,18 +687,42 @@ public final class LicenseService: ObservableObject {
                 replacedActivation = (heldKey, heldInstance)
             }
         }
-        let result = try await client.activate(key: key, instanceName: installID)
+        // A lost answer must not lose the fact that Dodo may have counted a seat.
+        // The record is written before the request; the instance name is this
+        // install's ID on every attempt, so a duplicate is recognisable by name.
+        let earlierUnconfirmed = pendingActivation()?.key == key
+        storePendingActivation(PendingActivation(key: key, instanceName: installID))
+        let result: LicenseActivationResult
+        do {
+            result = try await client.activate(key: key, instanceName: installID)
+        } catch {
+            if Self.requestCertainlyNeverArrived(error) {
+                if !earlierUnconfirmed { storePendingActivation(nil) }
+                throw error
+            }
+            throw LicenseServiceError.activationUnconfirmed(activationName: installID)
+        }
         switch result {
         case .rejected(let error):
+            if !earlierUnconfirmed { storePendingActivation(nil) }
             throw LicenseServiceError.activationRejected(error)
+        case .limitReached:
+            // Kept while an earlier unconfirmed attempt may hold the seat, so the
+            // advice to quote the activation name survives another retry.
+            if !earlierUnconfirmed { storePendingActivation(nil) }
+            throw LicenseServiceError.activationLimitReached(
+                unconfirmedActivationName: earlierUnconfirmed ? installID : nil)
         case .success(let instanceID, let identity):
+            storePendingActivation(nil)
             guard configuration.accepts(identity) else {
                 _ = try? await client.deactivate(key: key, instanceID: instanceID)
                 throw LicenseServiceError.wrongProduct
             }
-            guard identity.customerEmail.compare(email, options: [.caseInsensitive]) == .orderedSame else {
+            guard identity.customerEmail.trimmingCharacters(in: .whitespacesAndNewlines)
+                .compare(email, options: [.caseInsensitive]) == .orderedSame else {
                 _ = try? await client.deactivate(key: key, instanceID: instanceID)
-                throw LicenseServiceError.emailMismatch
+                throw LicenseServiceError.emailMismatch(
+                    expectedHint: LicenseServiceError.maskedEmail(identity.customerEmail))
             }
             do {
                 try storeString(instanceID, for: .instanceID)
@@ -587,6 +780,63 @@ public final class LicenseService: ObservableObject {
             }
             setState(trialState())
         }
+    }
+
+    /// Whether the free trial is over, read without changing anything. The
+    /// deactivate confirmation uses it: with the trial spent, removing the
+    /// license locks the app on this Mac at once, and the user must know that
+    /// before they confirm.
+    public var trialHasEnded: Bool {
+        guard let start = try? storedDate(for: .trialStart) else {
+            return (try? storedString(for: .trialExpired)) == "true"
+        }
+        if (try? storedString(for: .trialExpired)) == "true" { return true }
+        let lastSeen = (try? storedDate(for: .trialLastSeen)) ?? start
+        return Self.trialState(start: start, now: max(now(), lastSeen)) == .blocked(reason: .trialExpired)
+    }
+
+    /// True when the trial ended only because this Mac's clock ran ahead: the
+    /// furthest time ever seen is past the trial's end, but the clock now reads
+    /// a time inside the trial. A forward jump (a manual date change, a bad
+    /// time server) would otherwise end the trial for good, because the furthest
+    /// time seen is kept so that winding the clock back cannot buy more days.
+    /// The two cases look the same from here, so the recovery is offered once
+    /// per Mac and never after a license was activated.
+    public var canRestoreTrialAfterClockError: Bool {
+        guard state == .blocked(reason: .trialExpired), !hasActivatedLicense,
+              (try? storedString(for: .trialClockRecoveryUsed)) != "true",
+              let start = try? storedDate(for: .trialStart),
+              let lastSeen = try? storedDate(for: .trialLastSeen) else { return false }
+        let current = now()
+        let trialEnd = start.addingTimeInterval(Self.trialDuration)
+        return current >= start && current < trialEnd && lastSeen >= trialEnd
+    }
+
+    /// Restore the trial after a clock error (see `canRestoreTrialAfterClockError`).
+    /// Returns false when the recovery does not apply or was already used.
+    @discardableResult
+    public func restoreTrialAfterClockError() -> Bool {
+        guard canRestoreTrialAfterClockError else { return false }
+        do {
+            try storeString("true", for: .trialClockRecoveryUsed)
+            try storeDate(now(), for: .trialLastSeen)
+            try store.removeValue(forKey: LicenseStorageKey.trialExpired.rawValue)
+        } catch {
+            return false
+        }
+        setState(trialState())
+        return true
+    }
+
+    /// Re-read the trial clock now. Called when the Mac wakes: the expiry timer
+    /// is a sleeping task, and a trial that ran out while the lid was shut must
+    /// be blocked before the first request after wake, not whenever that task
+    /// happens to be scheduled. Only a running trial is re-read, so a wake never
+    /// costs a licensed Mac a network request.
+    public func reevaluateTrial() {
+        guard case .trial = state else { return }
+        let current = trialState()
+        if current != state { setState(current) }
     }
 
     public func beginCheckout() -> URL? { configuration?.checkoutURL }

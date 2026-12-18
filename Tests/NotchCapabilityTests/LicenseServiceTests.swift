@@ -172,6 +172,242 @@ final class LicenseServiceTests: XCTestCase {
                        "A rejected activation must free the activation slot it consumed.")
     }
 
+    // MARK: LIC-04: a lost activation answer
+
+    func testALostActivationAnswerIsRecordedAndNamesThisMacsActivation() async {
+        let store = MemorySecureStore()
+        let client = StubLicenseClient()
+        client.activationError = URLError(.timedOut)
+        let service = makeService(store: store, client: client)
+        await service.resolveInitialState()
+
+        do {
+            try await service.activate(key: licenseKey, email: "owner@example.com")
+            XCTFail("A lost answer must not look like success")
+        } catch let error as LicenseServiceError {
+            XCTAssertEqual(error, .activationUnconfirmed(activationName: installID.uuidString))
+            XCTAssertTrue(error.suggestsSupport)
+        } catch {
+            XCTFail("Unexpected error \(error)")
+        }
+        XCTAssertEqual(service.pendingActivation()?.key, licenseKey)
+        XCTAssertEqual(service.pendingActivation()?.instanceName, installID.uuidString)
+        XCTAssertEqual(service.state, .trial(remaining: 7))
+    }
+
+    func testARetryAfterALostAnswerUsesTheSameInstanceNameAndClearsTheRecord() async throws {
+        let store = MemorySecureStore()
+        let client = StubLicenseClient()
+        client.activationError = URLError(.networkConnectionLost)
+        let service = makeService(store: store, client: client)
+        await service.resolveInitialState()
+        try? await service.activate(key: licenseKey, email: "owner@example.com")
+
+        client.activationError = nil
+        client.activation = .success(instanceID: instanceID, identity: expectedIdentity())
+        try await service.activate(key: licenseKey, email: "owner@example.com")
+
+        XCTAssertEqual(service.state, .licensed)
+        XCTAssertEqual(client.activationNames, [installID.uuidString, installID.uuidString],
+                       "Every attempt carries this install's name, so a duplicate seat is recognisable.")
+        XCTAssertNil(service.pendingActivation())
+    }
+
+    func testTheSeatLimitAfterALostAnswerPointsToSupportWithTheActivationName() async {
+        let store = MemorySecureStore()
+        let client = StubLicenseClient()
+        client.activationError = URLError(.timedOut)
+        let service = makeService(store: store, client: client)
+        await service.resolveInitialState()
+        try? await service.activate(key: licenseKey, email: "owner@example.com")
+
+        client.activationError = nil
+        client.activation = .limitReached
+        do {
+            try await service.activate(key: licenseKey, email: "owner@example.com")
+            XCTFail("422 must refuse")
+        } catch let error as LicenseServiceError {
+            XCTAssertEqual(error, .activationLimitReached(unconfirmedActivationName: installID.uuidString))
+            XCTAssertTrue(error.localizedDescription.contains(installID.uuidString))
+        } catch {
+            XCTFail("Unexpected error \(error)")
+        }
+        XCTAssertNotNil(service.pendingActivation(), "The hint must survive another retry.")
+    }
+
+    func testAnOfflineAttemptThatNeverReachedDodoLeavesNoRecord() async {
+        let store = MemorySecureStore()
+        let client = StubLicenseClient()
+        client.activationError = URLError(.notConnectedToInternet)
+        let service = makeService(store: store, client: client)
+        await service.resolveInitialState()
+
+        do {
+            try await service.activate(key: licenseKey, email: "owner@example.com")
+            XCTFail("Offline must fail")
+        } catch let error as URLError {
+            XCTAssertEqual(error.code, .notConnectedToInternet)
+        } catch {
+            XCTFail("Unexpected error \(error)")
+        }
+        XCTAssertNil(service.pendingActivation())
+    }
+
+    func testAPlainSeatLimitSaysWhatToDoWhenTheOtherMacIsGone() async {
+        let client = StubLicenseClient()
+        client.activation = .limitReached
+        let service = makeService(store: MemorySecureStore(), client: client)
+        await service.resolveInitialState()
+
+        do {
+            try await service.activate(key: licenseKey, email: "owner@example.com")
+            XCTFail("422 must refuse")
+        } catch let error as LicenseServiceError {
+            XCTAssertEqual(error, .activationLimitReached(unconfirmedActivationName: nil))
+            XCTAssertTrue(error.localizedDescription.contains("contact support"))
+        } catch {
+            XCTFail("Unexpected error \(error)")
+        }
+        XCTAssertNil(service.pendingActivation())
+    }
+
+    // MARK: LIC-06: email mismatch
+
+    func testAnEmailMismatchNamesAMaskedExpectedAddressAndFreesTheSeat() async {
+        let client = StubLicenseClient()
+        client.activation = .success(instanceID: instanceID,
+                                     identity: expectedIdentity(email: "jane.doe@privaterelay.appleid.com"))
+        let service = makeService(store: MemorySecureStore(), client: client)
+        await service.resolveInitialState()
+
+        do {
+            try await service.activate(key: licenseKey, email: "jane@gmail.com")
+            XCTFail("A different email must refuse")
+        } catch let error as LicenseServiceError {
+            XCTAssertEqual(error, .emailMismatch(expectedHint: "j•••@privaterelay.appleid.com"))
+            XCTAssertFalse(error.localizedDescription.contains("jane.doe"),
+                           "The full purchase address is never shown to whoever holds the key.")
+            XCTAssertTrue(error.suggestsSupport)
+        } catch {
+            XCTFail("Unexpected error \(error)")
+        }
+        XCTAssertEqual(client.deactivationRequests.count, 1)
+    }
+
+    func testMaskedEmailKeepsTheFirstLetterAndTheDomain() {
+        XCTAssertEqual(LicenseServiceError.maskedEmail("Owner@Example.com"), "O•••@Example.com")
+        XCTAssertEqual(LicenseServiceError.maskedEmail("no-at-sign"), "•••")
+        XCTAssertEqual(LicenseServiceError.maskedEmail("@example.com"), "•••")
+    }
+
+    // MARK: LIC-08: a clock that ran ahead
+
+    func testATrialEndedByAClockThatRanAheadCanBeRestoredOnce() async throws {
+        let start = Date(timeIntervalSince1970: 2_000_000_000)
+        let clock = MutableClock(start)
+        let store = MemorySecureStore()
+        let service = makeService(store: store, client: StubLicenseClient(), clock: clock)
+        await service.resolveInitialState()
+
+        clock.now = start.addingTimeInterval(400 * 86_400)   // set a year ahead by mistake
+        await service.refreshIfPossible()
+        XCTAssertEqual(service.state, .blocked(reason: .trialExpired))
+
+        clock.now = start.addingTimeInterval(2 * 86_400)     // corrected: day three
+        await service.refreshIfPossible()
+        XCTAssertEqual(service.state, .blocked(reason: .trialExpired),
+                       "Correcting the clock alone does not reopen the trial.")
+        XCTAssertTrue(service.canRestoreTrialAfterClockError)
+
+        XCTAssertTrue(service.restoreTrialAfterClockError())
+        XCTAssertEqual(service.state, .trial(remaining: 5))
+
+        clock.now = start.addingTimeInterval(400 * 86_400)
+        await service.refreshIfPossible()
+        clock.now = start.addingTimeInterval(3 * 86_400)
+        await service.refreshIfPossible()
+        XCTAssertFalse(service.canRestoreTrialAfterClockError, "The recovery is offered once per Mac.")
+        XCTAssertFalse(service.restoreTrialAfterClockError())
+        XCTAssertEqual(service.state, .blocked(reason: .trialExpired))
+    }
+
+    func testATrialThatReallyRanOutOffersNoClockRecovery() async {
+        let start = Date(timeIntervalSince1970: 2_000_000_000)
+        let clock = MutableClock(start)
+        let service = makeService(store: MemorySecureStore(), client: StubLicenseClient(), clock: clock)
+        await service.resolveInitialState()
+
+        clock.now = start.addingTimeInterval(8 * 86_400)
+        await service.refreshIfPossible()
+
+        XCTAssertEqual(service.state, .blocked(reason: .trialExpired))
+        XCTAssertFalse(service.canRestoreTrialAfterClockError,
+                       "The clock still reads past the trial's end, so there is no clock error to fix.")
+    }
+
+    // MARK: LIC-12 and LIC-17
+
+    func testTrialHasEndedIsReadWithoutChangingState() async throws {
+        let oldTrial = Date(timeIntervalSince1970: 1_000_000_000)
+        let store = try activatedStore(trialStart: oldTrial)
+        let client = StubLicenseClient()
+        client.validation = .valid
+        let service = makeService(store: store, client: client)
+        await service.resolveInitialState()
+
+        XCTAssertTrue(service.trialHasEnded)
+        XCTAssertEqual(service.state, .licensed)
+        XCTAssertNil(store.string(for: .trialExpired), "Reading must not write the expiry flag.")
+
+        let fresh = makeService(store: MemorySecureStore(), client: StubLicenseClient())
+        await fresh.resolveInitialState()
+        XCTAssertFalse(fresh.trialHasEnded)
+    }
+
+    func testReevaluatingAfterWakeBlocksATrialThatRanOutDuringSleep() async {
+        let start = Date(timeIntervalSince1970: 2_000_000_000)
+        let clock = MutableClock(start.addingTimeInterval(6 * 86_400 + 23 * 3_600))
+        let store = MemorySecureStore(values: [
+            LicenseStorageKey.trialStart.rawValue: try! JSONEncoder().encode(start)
+        ])
+        let service = makeService(store: store, client: StubLicenseClient(), clock: clock)
+        await service.resolveInitialState()
+        XCTAssertEqual(service.state, .trial(remaining: 1))
+
+        clock.now = start.addingTimeInterval(7 * 86_400 + 60)   // the lid opens past the end
+        service.reevaluateTrial()
+
+        XCTAssertEqual(service.state, .blocked(reason: .trialExpired))
+    }
+
+    func testReevaluatingNeverTouchesALicensedMac() async throws {
+        let store = try activatedStore(trialStart: Date(timeIntervalSince1970: 1_000_000_000))
+        let client = StubLicenseClient()
+        client.validation = .valid
+        let service = makeService(store: store, client: client)
+        await service.resolveInitialState()
+
+        service.reevaluateTrial()
+
+        XCTAssertEqual(service.state, .licensed)
+    }
+
+    // MARK: LIC-02: grace for running work
+
+    func testRunningWorkGetsTenMinutesAfterABlockAndNoMore() {
+        let start = Date(timeIntervalSince1970: 2_000_000_000)
+        let grace = LicenseBlockGrace(startedAt: start)
+
+        XCTAssertEqual(grace.step(runningWork: 2, now: start), .keepWaiting)
+        XCTAssertEqual(grace.minutesRemaining(now: start), 10)
+        XCTAssertEqual(grace.step(runningWork: 1, now: start.addingTimeInterval(599)), .keepWaiting)
+        XCTAssertEqual(grace.minutesRemaining(now: start.addingTimeInterval(599)), 1)
+        XCTAssertEqual(grace.step(runningWork: 1, now: start.addingTimeInterval(600)), .deadlineReached)
+        XCTAssertEqual(grace.step(runningWork: 0, now: start.addingTimeInterval(30)), .finished)
+        XCTAssertEqual(grace.step(runningWork: 0, now: start.addingTimeInterval(900)), .finished,
+                       "Work that ended on its own is never reported as stopped.")
+    }
+
     func testInvalidStoredLicenseIsBlockedAfterAuthoritativeValidation() async throws {
         let store = try activatedStore(trialStart: Date(timeIntervalSince1970: 1_000_000_000))
         let client = StubLicenseClient()
@@ -503,9 +739,13 @@ private final class StubLicenseClient: LicenseClient, @unchecked Sendable {
     var validationError: Error?
     var deactivationError: Error?
     var deactivationRequests: [DeactivationRequest] = []
+    var activationError: Error?
+    var activationNames: [String] = []
 
     func activate(key: String, instanceName: String) async throws -> LicenseActivationResult {
-        activation
+        activationNames.append(instanceName)
+        if let activationError { throw activationError }
+        return activation
     }
 
     func validate(key: String, instanceID: String) async throws -> LicenseValidationResult {
