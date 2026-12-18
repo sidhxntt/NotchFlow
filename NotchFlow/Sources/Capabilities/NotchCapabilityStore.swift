@@ -73,12 +73,39 @@ public struct MediaState: Equatable, Sendable {
         self.artist = artist
         self.album = album
         self.isPlaying = isPlaying
-        self.position = position
-        self.duration = duration
-        self.volume = volume
+        let timeline = Self.sanitizedTimeline(position: position, duration: duration)
+        self.position = timeline.position
+        self.duration = timeline.duration
+        self.volume = volume.isFinite ? min(max(volume, 0), 1) : 0.5
         self.artworkData = artworkData
         self.lastAudibleAt = lastAudibleAt
         self.originatingApplicationBundleIdentifier = originatingApplicationBundleIdentifier
+    }
+
+    /// Longest position kept for a stream with no duration: about 115 days. A
+    /// live stream can report hours of elapsed time, but nothing real reaches
+    /// this, and a bogus huge value would otherwise trap the `Int` conversion
+    /// that formats the time label.
+    public static let maximumUnboundedPosition: TimeInterval = 10_000_000
+
+    /// Player times as the UI can safely use them. A live stream reports a
+    /// zero or unknown duration, a browser can send a negative or non-finite
+    /// value, and a scrub past the end or a fast playback rate can put the
+    /// position beyond the duration. Duration becomes 0 (unknown) unless it is
+    /// a positive finite number; position becomes finite, non-negative, and no
+    /// later than a known duration, so progress always stays within 0…1.
+    public static func sanitizedTimeline(position: TimeInterval,
+                                         duration: TimeInterval) -> (position: TimeInterval, duration: TimeInterval) {
+        let safeDuration = duration.isFinite && duration > 0 ? min(duration, maximumUnboundedPosition) : 0
+        var safePosition = position.isFinite && position > 0 ? position : 0
+        safePosition = min(safePosition, safeDuration > 0 ? safeDuration : maximumUnboundedPosition)
+        return (safePosition, safeDuration)
+    }
+
+    /// Fraction played, or nil when the duration is unknown (a live stream).
+    public var progress: Double? {
+        guard duration > 0 else { return nil }
+        return min(max(position / duration, 0), 1)
     }
 
     public static let inactive = MediaState(source: .nowPlaying)
@@ -556,7 +583,7 @@ public final class NotchCapabilityStore: ObservableObject {
 
     public var primaryActivity: NotchActivity? {
         if media.isActive {
-            return NotchActivity(kind: .media, title: media.title, detail: media.artist, progress: media.duration > 0 ? media.position / media.duration : nil)
+            return NotchActivity(kind: .media, title: media.title, detail: media.artist, progress: media.progress)
         }
         guard let systemActivity else { return nil }
         return NotchActivity(kind: systemActivity.kind, title: systemActivity.title, detail: systemActivity.detail, progress: systemActivity.progress)
