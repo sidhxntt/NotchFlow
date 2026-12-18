@@ -487,7 +487,7 @@ struct ManageAppSettingsTool: NotchTool {
     - launch_at_login / live_activity / copy_sense: true or false
     - display_placement: all or built_in
     - hover_sensitivity: low, balanced, or instant
-    - note_destination: apple_notes or markdown_folder; notes_folder: absolute path
+    - note_destination: apple_notes or markdown_folder
     - summon_shortcut: disabled, default, double_option, double_command, double_control, double_shift, or a chord such as command+shift+k
     - action_shortcut: a chord such as command+shift+c, or default to restore the shipped one. \
     scope is required: copy_answer, regenerate, pin, new_chat, filter, picker, or detach
@@ -496,13 +496,15 @@ struct ManageAppSettingsTool: NotchTool {
     or keep to edit only its text. `prompt` carries the instruction and is required when \
     creating one. `scope` picks an existing binding by its current chord (option+s) or by a \
     distinctive part of its prompt; omit scope to create a new binding.
-    - custom_instructions: text (empty clears it); proxy: URL/host, or auto to clear the manual proxy
+    - custom_instructions: text (empty clears it)
     - ai_provider: openrouter, vercel, openai, codex, claude_code, grok_code, pi_code, anthropic, gemini, deepseek, qwen, glm, kimi, minimax, mimo, custom
     - ai_model: model id or default; optional scope is a provider (defaults to the active provider)
-    - api_key: key text or empty to remove; scope is the provider (defaults to active). Never read keys back.
     - search_backend: native, keenable, exa, or anysearch
-    - search_api_key: key text or empty to remove; scope must be keenable, exa, or anysearch. Never read keys back.
-    - custom_provider_name / custom_provider_url / custom_provider_model: text (empty clears it)
+    - custom_provider_name / custom_provider_model: text (empty clears it)
+
+    API keys, search keys, the custom endpoint URL, the proxy, the Markdown notes \
+    folder, and Agentic mode are never changed from chat: the user sets them in \
+    Settings. When asked to change one, use action=open on its page instead.
 
     action=list returns every current value (keys only report configured/not configured). \
     action=shortcuts returns the complete localized keyboard-shortcut reference, including \
@@ -1539,7 +1541,9 @@ extension APIKeyStore.SearchBackend {
 /// Refuses any redirect `ReadPageTool` would not have fetched directly: a
 /// non-http(s) scheme, a local or private host, or a name that resolves to one.
 /// Returning nil stops at the 3xx response, which the tool reports as an error.
-private final class ReadPageRedirectGuard: NSObject, URLSessionTaskDelegate, Sendable {
+/// Also guards the answer-media fetches (`AnswerMediaLoader`), which follow the
+/// same rule for the same reason.
+final class ReadPageRedirectGuard: NSObject, URLSessionTaskDelegate, Sendable {
     func urlSession(_ session: URLSession, task: URLSessionTask,
                     willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest) async -> URLRequest? {
