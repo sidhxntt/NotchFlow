@@ -80,8 +80,20 @@ enum RemindersService {
     /// The first *future* moment named in `text`, or `nil` when there isn't one.
     /// Past references ("met john last tuesday") return dates behind now and are
     /// filtered out — remembering the past is a note, not a reminder.
+    ///
+    /// Hindi and Hinglish time words ("kal subah 9 baje") are read through their
+    /// English phrasing first (`HinglishDatePhrase`); the detector is English
+    /// only and would otherwise find no date, or a bare number, in them.
     static func futureDate(in text: String) -> Date? {
         guard !text.isEmpty else { return nil }
+        if let english = HinglishDatePhrase.normalize(text),
+           let date = detectedFutureDate(in: english) {
+            return date
+        }
+        return detectedFutureDate(in: text)
+    }
+
+    private static func detectedFutureDate(in text: String) -> Date? {
         let now = Date()
         guard let detector else { return nil }
         return detector

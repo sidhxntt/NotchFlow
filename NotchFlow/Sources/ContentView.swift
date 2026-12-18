@@ -2117,6 +2117,10 @@ struct KeyEventCatcher: NSViewRepresentable {
                     // actually holds the keyboard may act, or N panels would each
                     // consume/act on the same Esc.
                     guard let self, self.window?.isKeyWindow == true else { return event }
+                    // This monitor runs before the input method sees the key.
+                    // Mid-composition, Return must commit the candidate and Esc
+                    // cancel it, never submit, stop a run or close the panel.
+                    if PromptField.keyWindowHasMarkedText { return event }
                     if self.handler?(event) == true { return nil }
                     return event
                 }
