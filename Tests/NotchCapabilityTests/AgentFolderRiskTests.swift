@@ -78,4 +78,58 @@ final class AgentFolderRiskTests: XCTestCase {
                            .none, path)
         }
     }
+
+    func testOverlappingFoldersAreTheSameOrNested() {
+        let repo = URL(fileURLWithPath: "/Users/tester/Code/app")
+        XCTAssertTrue(AgentFolderRisk.overlaps(repo, URL(fileURLWithPath: "/Users/tester/Code/app/")))
+        XCTAssertTrue(AgentFolderRisk.overlaps(repo, URL(fileURLWithPath: "/Users/tester/Code/app/web")))
+        XCTAssertTrue(AgentFolderRisk.overlaps(URL(fileURLWithPath: "/Users/tester/Code"), repo))
+        XCTAssertFalse(AgentFolderRisk.overlaps(repo, URL(fileURLWithPath: "/Users/tester/Code/app-two")))
+        XCTAssertFalse(AgentFolderRisk.overlaps(repo, URL(fileURLWithPath: "/Users/tester/Code/other")))
+        XCTAssertTrue(AgentFolderRisk.overlaps(URL(fileURLWithPath: "/"), repo))
+    }
+
+    func testPrivacyHintOnlyForProtectedFolders() {
+        let denied = "Error: EPERM: operation not permitted, scandir '/Users/tester/Desktop/app'"
+        XCTAssertNotNil(AgentFailureHint.privacyHint(
+            reason: denied, folder: URL(fileURLWithPath: "/Users/tester/Desktop/app"), home: home))
+        XCTAssertNotNil(AgentFailureHint.privacyHint(
+            reason: "ls: .: Operation not permitted",
+            folder: URL(fileURLWithPath: "/Volumes/Work/repo"), home: home))
+        XCTAssertNotNil(AgentFailureHint.privacyHint(
+            reason: "Operation not permitted",
+            folder: URL(fileURLWithPath: "/Users/tester/Library/Mobile Documents/com~apple~CloudDocs/x"),
+            home: home))
+        // Same words from an engine sandbox in an ordinary folder: no hint.
+        XCTAssertNil(AgentFailureHint.privacyHint(
+            reason: "Operation not permitted",
+            folder: URL(fileURLWithPath: "/Users/tester/Code/app"), home: home))
+        // A protected folder failing for another reason: no hint.
+        XCTAssertNil(AgentFailureHint.privacyHint(
+            reason: "Model not found",
+            folder: URL(fileURLWithPath: "/Users/tester/Documents/app"), home: home))
+        // A lookalike name is not the protected folder.
+        XCTAssertFalse(AgentFailureHint.isPrivacyProtected(
+            URL(fileURLWithPath: "/Users/tester/Desktops/app"), home: home))
+    }
+
+    func testStderrReasonSkipsArgumentParserBoilerplate() {
+        let clap = """
+        error: unexpected argument '--no-memory' found
+
+          tip: to pass '--no-memory' as a value, use '-- --no-memory'
+
+        Usage: grok [OPTIONS]
+
+        For more information, try '--help'.
+        """
+        XCTAssertEqual(AgentFailureHint.stderrReason(clap),
+                       "error: unexpected argument '--no-memory' found")
+        XCTAssertEqual(AgentFailureHint.stderrReason("error: unknown option '--yolo'\n"),
+                       "error: unknown option '--yolo'")
+        XCTAssertEqual(AgentFailureHint.stderrReason("warming up\nAuthentication required"),
+                       "Authentication required")
+        XCTAssertEqual(AgentFailureHint.stderrReason("\n  \n"), "")
+        XCTAssertEqual(AgentFailureHint.stderrReason("Usage: pi [options]"), "Usage: pi [options]")
+    }
 }

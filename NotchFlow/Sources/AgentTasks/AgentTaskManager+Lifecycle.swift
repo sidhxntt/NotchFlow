@@ -51,6 +51,10 @@ extension AgentTaskManager {
     private func launchCodexAppServer(taskID: UUID, folder: URL, prompt: String,
                                       model: String?, effort: AgentEffort?) {
         beginAppServerRound(taskID: taskID, prompt: prompt, promptMarkerID: nil)
+        if let missing = Self.missingFolderReason(folder) {
+            finishAppServerRound(taskID: taskID, outcome: .failure, reason: missing)
+            return
+        }
         CodexAppServerBridge.shared.startTurn(
             folder: folder, prompt: prompt, model: model, effort: effort,
             onThreadStarted: { [weak self] threadID in
@@ -101,6 +105,7 @@ extension AgentTaskManager {
                                    reason: Self.timeoutReason)
         }
         if let task = tasks.first(where: { $0.id == taskID }) { refreshInFlight(task) }
+        ensureStallWatch()
     }
 
     /// One message delta. Deltas of separate agent messages are joined with a
@@ -109,6 +114,7 @@ extension AgentTaskManager {
         guard let round = appServerRounds[taskID], let i = taskIndex(taskID),
               tasks[i].isRunning else { return }
         round.text.append(delta, itemID: itemID)
+        round.lastOutputAt = Date()
         tasks[i].result = round.text.text
         tasks[i].activity = "Responding"
     }
@@ -212,7 +218,9 @@ extension AgentTaskManager {
         task.activePermissionStartedAt = nil
         task.pendingPermissionTool = nil
         task.failureReason = outcome == .failure
-            ? (reason ?? "Codex ended before completing this turn.") : nil
+            ? Self.withPrivacyHint(reason ?? "Codex ended before completing this turn.",
+                                   stderr: "", folder: task.folder)
+            : nil
         let body = task.result.trimmingCharacters(in: .whitespacesAndNewlines)
         let answer: String
         switch outcome {
@@ -361,6 +369,11 @@ extension AgentTaskManager {
                                                    prompt: String, effort: AgentEffort?,
                                                    promptMarkerID: UUID?) {
         beginAppServerRound(taskID: taskID, prompt: prompt, promptMarkerID: promptMarkerID)
+        if let folder = tasks.first(where: { $0.id == taskID })?.folder,
+           let missing = Self.missingFolderReason(folder) {
+            finishAppServerRound(taskID: taskID, outcome: .failure, reason: missing)
+            return
+        }
         CodexAppServerBridge.shared.continueTurn(
             threadID: threadID, prompt: prompt, effort: effort,
             onText: { [weak self] delta, itemID in
@@ -604,25 +617,57 @@ extension AgentTaskManager {
     /// immediately discoverable without changing the run's approval state.
     func openTerminalForPermission(taskID: UUID) {
         guard let task = tasks.first(where: { $0.id == taskID }) else { return }
-        let source = Self.terminalCdScript(for: task.folder.path)
-        var error: NSDictionary?
-        NSAppleScript(source: source)?.executeAndReturnError(&error)
-        if error != nil, let terminal = NSWorkspace.shared.urlForApplication(
-            withBundleIdentifier: "com.apple.Terminal") {
-            NSWorkspace.shared.open(terminal)
-        }
+        openTerminal(in: task.folder)
     }
 
-    /// Focus the user-owned Terminal process that is waiting for this external
-    /// session's answer. If Terminal is not open, start it in the session's
-    /// working folder; no approval is ever sent by NotchFlow.
+    /// Focus the terminal that is waiting for this external session's answer:
+    /// the user's own terminal app when one is running (iTerm2, Ghostty, Warp
+    /// or Terminal). If none is open, start one in the session's working
+    /// folder. No approval is ever sent by NotchFlow.
     func openTerminalForExternalApproval(_ approval: ExternalApproval) {
-        if let terminal = NSRunningApplication.runningApplications(
-            withBundleIdentifier: "com.apple.Terminal").first {
-            terminal.activate(options: [.activateIgnoringOtherApps])
+        for bundleID in Self.knownTerminals {
+            if let running = NSRunningApplication.runningApplications(
+                withBundleIdentifier: bundleID).first {
+                running.activate(options: [.activateIgnoringOtherApps])
+                return
+            }
+        }
+        openTerminal(in: approval.folder)
+    }
+
+    /// Terminal apps that open a new window in a folder handed to them (the
+    /// `open -a <app> <folder>` behaviour), in the order they are preferred.
+    /// A user who runs iTerm2, Ghostty or Warp gets that app, not Terminal.app.
+    /// Editor-integrated terminals cannot be targeted from outside the editor.
+    static let knownTerminals = [
+        "com.googlecode.iterm2", "com.mitchellh.ghostty", "dev.warp.Warp-Stable",
+        "com.apple.Terminal"
+    ]
+
+    /// Open a terminal window in `folder`: in a third-party terminal that is
+    /// running (the clearest sign it is the one the user works in), else in
+    /// Terminal.app via its scripting interface. Falls back to Terminal.app if
+    /// the chosen app refuses the folder.
+    func openTerminal(in folder: URL) {
+        let preferred = Self.knownTerminals.dropLast().first { bundleID in
+            !NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).isEmpty
+        }
+        if let preferred,
+           let appURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: preferred) {
+            let configuration = NSWorkspace.OpenConfiguration()
+            configuration.activates = true
+            NSWorkspace.shared.open([folder], withApplicationAt: appURL,
+                                    configuration: configuration) { _, error in
+                guard error != nil else { return }
+                Task { @MainActor in Self.openTerminalApp(in: folder) }
+            }
             return
         }
-        let source = Self.terminalCdScript(for: approval.folder.path)
+        Self.openTerminalApp(in: folder)
+    }
+
+    private static func openTerminalApp(in folder: URL) {
+        let source = terminalCdScript(for: folder.path)
         var error: NSDictionary?
         NSAppleScript(source: source)?.executeAndReturnError(&error)
         if error != nil, let terminal = NSWorkspace.shared.urlForApplication(

@@ -85,11 +85,17 @@ final class AgentTaskManager: ObservableObject {
     var externalSessionInfo: [String: (folder: URL, sessionID: String?)] = [:]
     var externalTrackedTools: [String: ExternalTrackedTool] = [:]
     var externalMonitorTimer: Timer?
+    /// Ticks while any task runs, to flag a round that has gone quiet (see
+    /// `checkForStalls`). Nil when nothing is running.
+    var stallTimer: Timer?
 
     init() {
         scanExternalApprovalSessions()
         startExternalApprovalMonitoring()
     }
 
-    deinit { externalMonitorTimer?.invalidate() }
+    deinit {
+        externalMonitorTimer?.invalidate()
+        stallTimer?.invalidate()
+    }
 }

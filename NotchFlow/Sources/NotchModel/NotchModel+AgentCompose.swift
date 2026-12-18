@@ -92,6 +92,13 @@ extension NotchModel {
     func handleComposePasteImage() -> Bool {
         guard let image = Self.pasteboardImage() else { return false }
         if agentComposeActive {
+            // Grok and PI have no headless image transport. Say so rather than
+            // show an attachment the run would silently drop.
+            guard agentArmedEngine.supportsImageInput else {
+                agentComposeNotice = Self.imagesUnsupportedNotice(agentArmedEngine, count: 1,
+                                                                  removed: false)
+                return true
+            }
             guard agentComposeImages.count < Self.composeImageLimit else { return true }
         } else {
             if let engine = agentThreadContinuation {
@@ -118,6 +125,28 @@ extension NotchModel {
             }
         }
         return true
+    }
+
+    /// Called whenever the armed engine changes: images attached for Codex or
+    /// Claude cannot ride a Grok or PI run, which has no image transport. They
+    /// are removed with a notice that says so, instead of being sent nowhere.
+    func dropAgentImagesTheEngineCannotTake() {
+        guard !agentArmedEngine.supportsImageInput, !agentComposeImages.isEmpty else { return }
+        let count = agentComposeImages.count
+        withAnimation(.spring(response: 0.34, dampingFraction: 0.82)) {
+            agentComposeImages = []
+        }
+        agentComposeNotice = Self.imagesUnsupportedNotice(agentArmedEngine, count: count,
+                                                          removed: true)
+    }
+
+    static func imagesUnsupportedNotice(_ engine: AgentEngine, count: Int,
+                                        removed: Bool) -> String {
+        guard removed else {
+            return "\(engine.displayName) can't take images. Switch to Codex or Claude to attach one."
+        }
+        let what = count == 1 ? "the attached image was" : "the \(count) attached images were"
+        return "\(engine.displayName) can't take images, so \(what) removed. Codex and Claude can."
     }
 
     /// The stand-in instruction an image-only send carries: the CLIs read the
@@ -315,18 +344,95 @@ extension NotchModel {
         return alert.runModal() == .alertSecondButtonReturn
     }
 
+    /// The folder is gone (renamed, moved, deleted, its disk unmounted) since
+    /// it was picked. Say so and open the picker; its OK starts this task.
+    private func reportMissingAgentFolder(_ folder: URL, prompt: String, openDetail: Bool) {
+        agentComposeNotice = "\(folder.lastPathComponent) is no longer at \(folder.deletingLastPathComponent().path). Choose the folder again."
+        pickAgentFolder { [weak self] picked in
+            self?.startAgentRun(folder: picked, prompt: prompt, openDetail: openDetail)
+        }
+    }
+
+    /// Whether NotchFlow itself may list `folder`. macOS attributes the agent
+    /// CLI's file access to NotchFlow, so reading it here first raises the
+    /// privacy prompt while the user is looking, and a refusal is explained
+    /// before a run fails on it with a bare "Operation not permitted".
+    private func agentFolderIsReadable(_ folder: URL) -> Bool {
+        do {
+            _ = try FileManager.default.contentsOfDirectory(atPath: folder.path)
+            return true
+        } catch {
+            let ns = error as NSError
+            let posix = (ns.userInfo[NSUnderlyingErrorKey] as? NSError)?.code
+            let denied = ns.code == NSFileReadNoPermissionError
+                || posix == Int(EPERM) || posix == Int(EACCES)
+            // Anything else (a race with a deletion, an I/O error) is left to
+            // the run itself, which reports its own reason.
+            guard denied else { return true }
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = "NotchFlow can't open \(folder.lastPathComponent)"
+            alert.informativeText = "\(folder.path)\n\nmacOS is blocking access to this folder, and an agent started here would fail. Allow NotchFlow in System Settings > Privacy & Security > Files and Folders (or Full Disk Access), then press Return again."
+            alert.addButton(withTitle: "Open System Settings")
+            alert.addButton(withTitle: "Cancel")
+            isFolderPickerOpen = true
+            defer { isFolderPickerOpen = false }
+            NSApp.activate(ignoringOtherApps: true)
+            if alert.runModal() == .alertFirstButtonReturn {
+                NSWorkspace.shared.open(AgentFailureHint.filesAndFoldersSettingsURL)
+            }
+            return false
+        }
+    }
+
+    /// One question before a second agent starts where another is already
+    /// working: two runs in one tree can overwrite each other's edits and
+    /// collide on the repository's git lock. Allowed by design, so it asks
+    /// rather than refuses. Returns true when the run may go ahead.
+    private func confirmSharedAgentFolder(_ folder: URL) -> Bool {
+        guard let busy = AgentTaskManager.shared.runningTasks.first(where: {
+            AgentFolderRisk.overlaps($0.folder, folder)
+        }) else { return true }
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "\(busy.engine.displayName) is already working in \(busy.folder.lastPathComponent)"
+        alert.informativeText = "\(folder.path)\n\nTwo agents in the same files can overwrite each other's changes, and their git commands can collide on the repository lock."
+        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: "Run Anyway")
+        isFolderPickerOpen = true
+        defer { isFolderPickerOpen = false }
+        NSApp.activate(ignoringOtherApps: true)
+        return alert.runModal() == .alertSecondButtonReturn
+    }
+
     private func startAgentRun(folder: URL, prompt: String,
                                openDetail: Bool = false) {
         guard LicenseService.shared.state.allowsProductServices else { return }
+        // Every check below runs before the composer is cleared, so stopping
+        // at any of them loses nothing the user wrote.
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: folder.path, isDirectory: &isDirectory),
+              isDirectory.boolValue else {
+            reportMissingAgentFolder(folder, prompt: prompt, openDetail: openDetail)
+            return
+        }
+        guard agentFolderIsReadable(folder) else { return }
         // A very broad folder (home, a system folder, a whole volume) or one a
         // sync client owns gets one explicit question first: some engines run
-        // commands there without asking. Asked before the composer is cleared,
-        // so Cancel loses nothing.
+        // commands there without asking.
         let risk = AgentFolderRisk.assess(folder)
         if risk != .none, !confirmRiskyAgentFolder(folder, risk: risk) { return }
+        guard confirmSharedAgentFolder(folder) else { return }
         // Pass the model pick only if it still belongs to the armed engine —
         // a stale cross-engine leftover would 404 the run.
         let engine = agentArmedEngine
+        // The engine switch already removes images it cannot take; this keeps
+        // any other path from sending them nowhere without a word.
+        if !engine.supportsImageInput, !agentComposeImages.isEmpty {
+            dropAgentImagesTheEngineCannotTake()
+            return
+        }
+        agentComposeNotice = nil
         let model = engine.modelChoices.contains { $0.id == agentModelID }
             ? agentModelID : nil
         // Same staleness rule for the effort: a level the picked engine+model
@@ -366,6 +472,9 @@ extension NotchModel {
                 // letting it vanish with the cleared composer.
                 if self.text.isEmpty { self.text = prompt }
                 if self.agentComposeImages.isEmpty { self.agentComposeImages = images }
+                if NotchCapabilityStore.shared.agenticModeEnabled {
+                    self.agentComposeNotice = "\(engine.displayName) could not start. Check that it is still installed and signed in."
+                }
             }
         }
         text = ""

@@ -131,12 +131,17 @@ extension NotchBody {
                         .padding(.bottom, 8)
                         .transition(moduleTransition)
                     }
-                } else if !model.agentComposeImages.isEmpty {
-                    ComposeImagesAttachedLine(images: model.agentComposeImages) {
-                        model.removeAgentComposeImage(at: $0)
+                } else {
+                    if !model.agentComposeImages.isEmpty {
+                        ComposeImagesAttachedLine(images: model.agentComposeImages) {
+                            model.removeAgentComposeImage(at: $0)
+                        }
+                        .padding(.bottom, 8)
+                        .transition(moduleTransition)
                     }
-                    .padding(.bottom, 8)
-                    .transition(moduleTransition)
+                    // What the armed engine may do on its own, read before Enter.
+                    agentAuthorityLine
+                        .transition(moduleTransition)
                 }
 
                 idleInputRow

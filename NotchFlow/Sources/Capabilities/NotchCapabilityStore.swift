@@ -743,4 +743,83 @@ public enum AgentFolderRisk: Equatable, Sendable {
         }
         return nil
     }
+
+    /// Whether two agent folders share files: the same folder, or one inside
+    /// the other. Two runs there can overwrite each other's edits and collide
+    /// on the repository's git lock, so starting the second one asks first.
+    public static func overlaps(_ a: URL, _ b: URL) -> Bool {
+        let p = a.standardizedFileURL.path
+        let q = b.standardizedFileURL.path
+        if p == q { return true }
+        func contains(_ outer: String, _ inner: String) -> Bool {
+            inner.hasPrefix(outer.hasSuffix("/") ? outer : outer + "/")
+        }
+        return contains(p, q) || contains(q, p)
+    }
+}
+
+/// Explanations added to an agent run's failure reason when the raw text alone
+/// leaves the user stuck. Pure, so the matching is pinned by tests.
+public enum AgentFailureHint {
+    /// The System Settings pane that grants folder access.
+    public static let filesAndFoldersSettingsURL =
+        URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders")!
+
+    /// macOS attributes an agent CLI's file access to NotchFlow, so a folder
+    /// under Desktop, Documents, Downloads, iCloud Drive, a cloud provider or
+    /// another volume fails with "Operation not permitted" once that prompt was
+    /// declined. The bare error says nothing about where to fix it. Elsewhere
+    /// the same words usually come from the engine's own sandbox, so no hint is
+    /// added there.
+    public static func privacyHint(
+        reason: String, folder: URL,
+        home: URL = FileManager.default.homeDirectoryForCurrentUser
+    ) -> String? {
+        let lowered = reason.lowercased()
+        guard lowered.contains("operation not permitted")
+            || lowered.contains("eperm") else { return nil }
+        guard isPrivacyProtected(folder, home: home) else { return nil }
+        return "macOS blocked access to this folder. Allow NotchFlow in System Settings > Privacy & Security > Files and Folders (or Full Disk Access), then send a follow-up."
+    }
+
+    /// The one stderr line worth showing as a failed run's reason. Usually the
+    /// last line, but argument parsers end a usage error with boilerplate
+    /// ("For more information, try '--help'.", a "Usage:" synopsis), so after
+    /// a CLI update renames a flag the card used to show only that. Then the
+    /// last line that names the error wins.
+    public static func stderrReason(_ stderr: String) -> String {
+        let lines = stderr.split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        guard let last = lines.last else { return "" }
+        let lowered = last.lowercased()
+        let boilerplate = lowered.hasPrefix("for more information")
+            || lowered.hasPrefix("usage:")
+            || lowered.hasPrefix("run with --help")
+            || lowered.hasPrefix("try '") || lowered.hasPrefix("try \"")
+            || (lowered.contains("--help") && !lowered.contains("error"))
+        guard boilerplate else { return last }
+        return lines.last(where: {
+            let l = $0.lowercased()
+            return l.hasPrefix("error") || l.contains("error:")
+                || l.contains("unknown option") || l.contains("unexpected argument")
+        }) ?? last
+    }
+
+    /// Whether macOS asks before an app reads `folder`: the user folders it
+    /// protects, iCloud Drive and File Provider storage, and other volumes.
+    public static func isPrivacyProtected(
+        _ folder: URL,
+        home: URL = FileManager.default.homeDirectoryForCurrentUser
+    ) -> Bool {
+        let path = folder.standardizedFileURL.path
+        let homePath = home.standardizedFileURL.path
+        let protected = ["Desktop", "Documents", "Downloads",
+                         "Library/Mobile Documents", "Library/CloudStorage"]
+        for child in protected {
+            let root = homePath + "/" + child
+            if path == root || path.hasPrefix(root + "/") { return true }
+        }
+        return path.hasPrefix("/Volumes/")
+    }
 }

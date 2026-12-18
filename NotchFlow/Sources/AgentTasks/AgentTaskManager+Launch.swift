@@ -159,6 +159,14 @@ extension AgentTaskManager {
             if let effort { args += ["--thinking", effort.rawValue] }
         }
 
+        if let missing = Self.missingFolderReason(folder) {
+            settle(taskID: taskID,
+                   snapshot: AgentSnapshot(finalMessage: "", failure: missing,
+                                           stderrTail: "", sawTerminal: false),
+                   exitStatus: 1)
+            return
+        }
+
         let p = ShellEnvironment.makeProcess(binary, args, cwd: folder)
 
         // stdout/stderr go to FILES, not pipes — deliberately. A pipe ties the
@@ -254,6 +262,8 @@ extension AgentTaskManager {
         run.pid = p.processIdentifier
         run.spawnedAt = Date()
         run.stdoutTailer = tailer
+        run.lastOutputAt = Date()
+        ensureStallWatch()
         // Remember the run is in flight — WITH its pid — so a quit/crash
         // mid-run re-attaches to the still-running process on the next launch
         // instead of writing the run off.

@@ -335,6 +335,7 @@ extension AgentTaskManager {
             }
         }
         run.stdoutTailer = tailer
+        ensureStallWatch()
 
         // A fresh full ceiling: wall-clock time since the start includes any time
         // the Mac spent asleep, and counting that killed long-slept runs at once.

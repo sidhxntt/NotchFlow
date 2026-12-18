@@ -144,6 +144,8 @@ extension AgentTaskManager {
         /// round's own entries out with it (for the exchange's `log`). Walked
         /// back when the log cap trims the front of a marathon trail.
         var logStartIndex = 0
+        /// When the round last produced anything (see `checkForStalls`).
+        var lastOutputAt = Date()
     }
 
     /// The bookkeeping behind ONE Codex app-server round — the twin of
@@ -164,6 +166,8 @@ extension AgentTaskManager {
         var text = CodexAppServerTurnText()
         /// App-server item id → the work-trail entry it opened.
         var openEntries: [String: UUID] = [:]
+        /// When the turn last produced anything (see `checkForStalls`).
+        var lastOutputAt = Date()
 
         init(prompt: String, logStartIndex: Int, promptMarkerID: UUID?) {
             self.prompt = prompt
