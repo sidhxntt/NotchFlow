@@ -37,4 +37,45 @@ final class AgentFolderRiskTests: XCTestCase {
         XCTAssertNotEqual(
             AgentFolderRisk.assess(URL(fileURLWithPath: "/Users/tester/Code/.."), home: home), .none)
     }
+
+    func testCloudSyncedFoldersOutsideLibraryAreFlagged() {
+        let cases: [(String, String)] = [
+            ("/Users/tester/Dropbox", "Dropbox"),
+            ("/Users/tester/Dropbox/Code/app", "Dropbox"),
+            ("/Users/tester/Dropbox (Contoso)/repo", "Dropbox"),
+            ("/Users/tester/Google Drive/My Drive/site", "Google Drive"),
+            ("/Users/tester/OneDrive/repo", "OneDrive"),
+            ("/Users/tester/OneDrive - Contoso/repo", "OneDrive"),
+            ("/Users/tester/Box/repo", "Box"),
+            ("/Users/tester/Box Sync", "Box"),
+            ("/Volumes/GoogleDrive/My Drive/repo", "Google Drive"),
+        ]
+        for (path, service) in cases {
+            XCTAssertEqual(AgentFolderRisk.assess(URL(fileURLWithPath: path), home: home),
+                           .cloudSynced(service), path)
+        }
+    }
+
+    func testCloudStorageInsideLibraryNamesTheService() {
+        let cases: [(String, String)] = [
+            ("/Users/tester/Library/CloudStorage/Dropbox/repo", "Dropbox"),
+            ("/Users/tester/Library/CloudStorage/GoogleDrive-me@example.com/My Drive/x", "Google Drive"),
+            ("/Users/tester/Library/CloudStorage/OneDrive-Personal/repo", "OneDrive"),
+            ("/Users/tester/Library/CloudStorage/Box-Box/repo", "Box"),
+            ("/Users/tester/Library/CloudStorage/pCloudDrive/repo", "cloud storage"),
+            ("/Users/tester/Library/Mobile Documents/com~apple~CloudDocs/repo", "iCloud Drive"),
+        ]
+        for (path, service) in cases {
+            XCTAssertEqual(AgentFolderRisk.assess(URL(fileURLWithPath: path), home: home),
+                           .cloudSynced(service), path)
+        }
+    }
+
+    func testLookalikeFolderNamesAreNotCloudSynced() {
+        for path in ["/Users/tester/Code/Dropbox", "/Users/tester/Boxes/repo",
+                     "/Users/tester/DropboxTools", "/Users/tester/Code/OneDrive/repo"] {
+            XCTAssertEqual(AgentFolderRisk.assess(URL(fileURLWithPath: path), home: home),
+                           .none, path)
+        }
+    }
 }

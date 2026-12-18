@@ -289,13 +289,22 @@ extension NotchModel {
         return true
     }
 
-    /// One modal question before an agent is pointed at a very broad folder.
-    /// Deliberately not remembered: the answer is about this send only.
-    private func confirmBroadAgentFolder(_ folder: URL, scope: String) -> Bool {
+    /// One modal question before an agent is pointed at a very broad or
+    /// cloud-synced folder. Deliberately not remembered: the answer is about
+    /// this send only. Returns true when the run may go ahead.
+    private func confirmRiskyAgentFolder(_ folder: URL, risk: AgentFolderRisk) -> Bool {
         let alert = NSAlert()
         alert.alertStyle = .warning
-        alert.messageText = "Run an agent in \(scope)?"
-        alert.informativeText = "\(folder.path)\n\nThe agent can read and change files anywhere inside this folder, and some engines run commands without asking. A single project folder is safer."
+        switch risk {
+        case .none:
+            return true
+        case .broad(let scope):
+            alert.messageText = "Run an agent in \(scope)?"
+            alert.informativeText = "\(folder.path)\n\nThe agent can read and change files anywhere inside this folder, and some engines run commands without asking. A single project folder is safer."
+        case .cloudSynced(let service):
+            alert.messageText = "Run an agent in a folder synced with \(service)?"
+            alert.informativeText = "\(folder.path)\n\nEvery file the agent creates, changes or deletes here syncs as it happens, including build output and dependency folders, and a mistaken edit reaches your other devices too. A project folder outside cloud storage is safer."
+        }
         alert.addButton(withTitle: "Cancel")
         alert.addButton(withTitle: "Run Anyway")
         // Same hold the folder picker uses, so the island does not fold away
@@ -309,11 +318,12 @@ extension NotchModel {
     private func startAgentRun(folder: URL, prompt: String,
                                openDetail: Bool = false) {
         guard LicenseService.shared.state.allowsProductServices else { return }
-        // A very broad folder (home, a system folder, a whole volume) gets one
-        // explicit question first: some engines run commands there without asking.
-        // Asked before the composer is cleared, so Cancel loses nothing.
-        if case .broad(let scope) = AgentFolderRisk.assess(folder),
-           !confirmBroadAgentFolder(folder, scope: scope) { return }
+        // A very broad folder (home, a system folder, a whole volume) or one a
+        // sync client owns gets one explicit question first: some engines run
+        // commands there without asking. Asked before the composer is cleared,
+        // so Cancel loses nothing.
+        let risk = AgentFolderRisk.assess(folder)
+        if risk != .none, !confirmRiskyAgentFolder(folder, risk: risk) { return }
         // Pass the model pick only if it still belongs to the armed engine —
         // a stale cross-engine leftover would 404 the run.
         let engine = agentArmedEngine

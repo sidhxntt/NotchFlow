@@ -146,6 +146,32 @@ extension AgentTaskManager {
         var logStartIndex = 0
     }
 
+    /// The bookkeeping behind ONE Codex app-server round — the twin of
+    /// `RunState` for turns that have no process of their own: the prompt its
+    /// exchange pairs with, where its slice of the work trail begins, the
+    /// follow-up marker to retire when it settles, its 30-minute watchdog, and
+    /// the item-to-entry map the trail is built with. Created when the round is
+    /// sent, discarded when it settles.
+    final class AppServerRound {
+        let prompt: String
+        /// Walked back when the log cap trims the front of the trail.
+        var logStartIndex: Int
+        let promptMarkerID: UUID?
+        /// Ends a round that runs past `AgentTaskManager.timeout`, like the
+        /// process path's watchdog. Cancelled when the round settles.
+        var watchdog: Task<Void, Never>?
+        /// The turn's reply as it streams, one paragraph per agent message.
+        var text = CodexAppServerTurnText()
+        /// App-server item id → the work-trail entry it opened.
+        var openEntries: [String: UUID] = [:]
+
+        init(prompt: String, logStartIndex: Int, promptMarkerID: UUID?) {
+            self.prompt = prompt
+            self.logStartIndex = logStartIndex
+            self.promptMarkerID = promptMarkerID
+        }
+    }
+
     /// Follow-ups typed while the task's round was still in flight — the CLI
     /// can't take a new instruction mid-round, and dropping the line on the
     /// floor loses user input. Each queues here (its "› " marker joins the

@@ -703,7 +703,11 @@ extension NotchModel {
             // The archive is now whole, so anything in the image store it doesn't
             // reference is residue (a crash between writing the JPEG and persisting
             // the row, a Clear that landed before the load) — sweep it.
+            // A run still in flight has no row yet: its screenshots are named
+            // only by its in-flight marker, and a run re-adopted more than an
+            // hour after it started would otherwise lose them to the sweep.
             let referenced = Set(history.flatMap(\.imageFiles))
+                .union(AgentTaskManager.shared.inFlightImageFiles())
             DispatchQueue.global(qos: .utility).async {
                 Self.pruneHistoryImages(keeping: referenced)
             }

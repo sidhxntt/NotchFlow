@@ -259,7 +259,8 @@ extension AgentTaskManager {
         // instead of writing the run off.
         Self.saveInFlight(task: tasks.first { $0.id == taskID }, currentPrompt: prompt,
                           pid: run.pid, spawnedAt: run.spawnedAt,
-                          imageFiles: run.currentImageFiles)
+                          imageFiles: run.currentImageFiles,
+                          tempFiles: run.tempImageURLs)
 
         // The task description goes in on stdin (no arg ⇒ stdin is the prompt),
         // then the pipe closes so the agent starts working. Claude-with-images is

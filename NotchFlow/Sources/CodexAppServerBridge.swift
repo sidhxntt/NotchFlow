@@ -31,8 +31,13 @@ final class CodexAppServerBridge: ObservableObject {
     /// never broader.
     private var requestedPermissions: [String: [String: Any]] = [:]
     private var responseHandlers: [Int: ([String: Any]) -> Void] = [:]
-    private var textHandlers: [String: (String) -> Void] = [:]
-    private var completionHandlers: [String: (Bool) -> Void] = [:]
+    /// Message deltas per thread, with the item id they belong to, so the task
+    /// can tell one long message from two separate ones.
+    private var textHandlers: [String: (_ delta: String, _ itemID: String?) -> Void] = [:]
+    /// `item/started` / `item/completed` per thread: the work trail.
+    private var itemHandlers: [String: (CodexAppServerItem) -> Void] = [:]
+    /// Turn completion per thread: success, and the reason when it failed.
+    private var completionHandlers: [String: (_ success: Bool, _ reason: String?) -> Void] = [:]
     /// The turn currently running on each thread, from the `turn/start`
     /// response. `turn/interrupt` needs it to stop that turn.
     private var activeTurnIDs: [String: String] = [:]
@@ -94,15 +99,27 @@ final class CodexAppServerBridge: ObservableObject {
     func startTurn(folder: URL, prompt: String, model: String? = nil,
                    effort: AgentEffort? = nil,
                    onThreadStarted: @escaping (String) -> Bool = { _ in true },
-                   onText: @escaping (String) -> Void = { _ in },
-                   onFinished: @escaping (Bool) -> Void = { _ in }) {
-        guard LicenseService.shared.state.allowsProductServices else { onFinished(false); return }
+                   onText: @escaping (String, String?) -> Void = { _, _ in },
+                   onItem: @escaping (CodexAppServerItem) -> Void = { _ in },
+                   onFinished: @escaping (Bool, String?) -> Void = { _, _ in }) {
+        guard LicenseService.shared.state.allowsProductServices else {
+            onFinished(false, nil)
+            return
+        }
         startIfNeeded()
-        guard process != nil else { onFinished(false); return }
+        guard process != nil else { onFinished(false, lastError); return }
         var threadParams: [String: Any] = [
             "cwd": folder.path,
             "approvalPolicy": "on-request",
-            "approvalsReviewer": "user"
+            "approvalsReviewer": "user",
+            // Explicit, not inherited: without it the user's own config.toml
+            // decides, and a `danger-full-access` default there would hand a
+            // NotchFlow task the whole disk. `workspace-write` is what the
+            // `codex exec` path passes too (`-s workspace-write`): edits inside
+            // the folder, network off, anything else goes through an approval.
+            // Field name and values from the app-server schema
+            // (`ThreadStartParams.sandbox: SandboxMode`).
+            "sandbox": "workspace-write"
         ]
         if let model { threadParams["model"] = model }
         let requested = sendRequest(method: "thread/start", params: threadParams) { [weak self] result in
@@ -110,35 +127,41 @@ final class CodexAppServerBridge: ObservableObject {
                   let thread = response["thread"] as? [String: Any],
                   let id = thread["id"] as? String else {
                 self?.lastError = "Codex could not start a task"
-                onFinished(false)
+                onFinished(false, Self.errorMessage(in: result))
                 return
             }
             // False means the task was stopped while the thread was opening:
             // do not start a turn nobody is waiting for.
             guard onThreadStarted(id) else { return }
             self?.sendTurn(threadID: id, prompt: prompt, effort: effort,
-                           onText: onText, onFinished: onFinished)
+                           onText: onText, onItem: onItem, onFinished: onFinished)
         }
-        if !requested { onFinished(false) }
+        if !requested { onFinished(false, lastError) }
     }
 
     /// Continue a thread that was created in this running bridge. It deliberately
     /// preserves its callback transport, so a second or third task round still
     /// routes every requested permission to the Agent tab.
     func continueTurn(threadID: String, prompt: String, effort: AgentEffort? = nil,
-                      onText: @escaping (String) -> Void,
-                      onFinished: @escaping (Bool) -> Void) {
-        guard LicenseService.shared.state.allowsProductServices else { onFinished(false); return }
+                      onText: @escaping (String, String?) -> Void,
+                      onItem: @escaping (CodexAppServerItem) -> Void = { _ in },
+                      onFinished: @escaping (Bool, String?) -> Void) {
+        guard LicenseService.shared.state.allowsProductServices else {
+            onFinished(false, nil)
+            return
+        }
         startIfNeeded()
-        guard process != nil else { onFinished(false); return }
+        guard process != nil else { onFinished(false, lastError); return }
         sendTurn(threadID: threadID, prompt: prompt, effort: effort,
-                 onText: onText, onFinished: onFinished)
+                 onText: onText, onItem: onItem, onFinished: onFinished)
     }
 
     private func sendTurn(threadID: String, prompt: String, effort: AgentEffort?,
-                          onText: @escaping (String) -> Void,
-                          onFinished: @escaping (Bool) -> Void) {
+                          onText: @escaping (String, String?) -> Void,
+                          onItem: @escaping (CodexAppServerItem) -> Void,
+                          onFinished: @escaping (Bool, String?) -> Void) {
         textHandlers[threadID] = onText
+        itemHandlers[threadID] = onItem
         completionHandlers[threadID] = onFinished
         var turn: [String: Any] = [
             "threadId": threadID,
@@ -155,13 +178,24 @@ final class CodexAppServerBridge: ObservableObject {
                 // The server refused the turn (retired model, expired sign-in):
                 // settle it instead of leaving the task running forever.
                 self?.textHandlers.removeValue(forKey: threadID)
-                self?.completionHandlers.removeValue(forKey: threadID)?(false)
+                self?.itemHandlers.removeValue(forKey: threadID)
+                self?.completionHandlers.removeValue(forKey: threadID)?(
+                    false, Self.errorMessage(in: response))
             }
         }
         if !sent {
             textHandlers.removeValue(forKey: threadID)
-            completionHandlers.removeValue(forKey: threadID)?(false)
+            itemHandlers.removeValue(forKey: threadID)
+            completionHandlers.removeValue(forKey: threadID)?(false, lastError)
         }
+    }
+
+    /// The JSON-RPC error's own message, so a refused request reaches the task
+    /// card as the server worded it ("model not found", "not signed in").
+    private static func errorMessage(in response: [String: Any]) -> String? {
+        let message = ((response["error"] as? [String: Any])?["message"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return message?.isEmpty == false ? message : nil
     }
 
     /// Ask the app-server to stop the turn running on `threadID`. Best effort:
@@ -206,6 +240,7 @@ final class CodexAppServerBridge: ObservableObject {
     /// late delta or completion cannot touch the finished task.
     func abandonTurn(threadID: String) {
         textHandlers.removeValue(forKey: threadID)
+        itemHandlers.removeValue(forKey: threadID)
         completionHandlers.removeValue(forKey: threadID)
         activeTurnIDs.removeValue(forKey: threadID)
     }
@@ -298,7 +333,13 @@ final class CodexAppServerBridge: ObservableObject {
             switch notification.method {
             case "item/agentMessage/delta":
                 if let threadID = notification.threadID, let delta = notification.delta {
-                    textHandlers[threadID]?(delta)
+                    textHandlers[threadID]?(delta, notification.itemID)
+                }
+            case "item/started", "item/completed":
+                // Commands, file changes, searches and reasoning: the work trail
+                // and the changed-files count the process path already had.
+                if let item = CodexAppServerItem.decode(object) {
+                    itemHandlers[item.threadID]?(item)
                 }
             case "turn/completed":
                 if let threadID = notification.threadID {
@@ -306,10 +347,11 @@ final class CodexAppServerBridge: ObservableObject {
                     // start a queued follow-up on the same thread, and its handlers must
                     // not be the ones removed here.
                     textHandlers.removeValue(forKey: threadID)
+                    itemHandlers.removeValue(forKey: threadID)
                     activeTurnIDs.removeValue(forKey: threadID)
                     pendingInterrupts.remove(threadID)
                     completionHandlers.removeValue(forKey: threadID)?(
-                        notification.turnStatus == "completed")
+                        notification.turnStatus == "completed", notification.turnErrorMessage)
                 }
             case "turn/started":
                 // A second source for the turn id, in case the `turn/start` response
@@ -412,6 +454,7 @@ final class CodexAppServerBridge: ObservableObject {
         let orphaned = Array(completionHandlers.values)
         responseHandlers = [:]
         textHandlers = [:]
+        itemHandlers = [:]
         completionHandlers = [:]
         activeTurnIDs = [:]
         pendingInterrupts = []
@@ -422,6 +465,6 @@ final class CodexAppServerBridge: ObservableObject {
         unanswered.forEach { $0(["error": ["message": "The Codex app-server exited."]]) }
         // Turns still waiting on the server will never complete now: settle them
         // as failed rather than leaving their tasks "running" forever.
-        orphaned.forEach { $0(false) }
+        orphaned.forEach { $0(false, "The Codex app-server stopped before the turn finished.") }
     }
 }

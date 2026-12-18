@@ -72,7 +72,9 @@ final class AgentTaskManager: ObservableObject {
     /// dismissed card isn't the end of the record.
     var onSettled: ((AgentTask) -> Void)? = nil
     var runs: [UUID: RunState] = [:]
-    var appServerPrompts: [UUID: String] = [:]
+    /// Codex app-server rounds in flight, by task id — the app-server twin of
+    /// `runs`, for turns that have no process of their own.
+    var appServerRounds: [UUID: AppServerRound] = [:]
     /// Codex tasks whose rounds run as `codex exec` processes instead of app-server
     /// turns: a round that carried images, a resumed run, or a run re-adopted
     /// after a relaunch. Their follow-ups stay on the process path.

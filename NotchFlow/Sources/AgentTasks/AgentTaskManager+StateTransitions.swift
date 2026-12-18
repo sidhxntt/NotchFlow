@@ -9,6 +9,10 @@ extension AgentTaskManager {
     /// an unbounded array of every command it ever ran.
     private static let logCap = 300
 
+    /// The failure reason of a round ended by the 30-minute watchdog, on both
+    /// the process path and the Codex app-server path.
+    static let timeoutReason = "Stopped after reaching NotchFlow's 30-minute limit for one round. Send a follow-up to continue."
+
     private static func permissionToolName(for entry: AgentLogEntry) -> String? {
         let title = entry.title.trimmingCharacters(in: .whitespacesAndNewlines)
         if title.hasPrefix("$") { return "Bash" }
@@ -55,6 +59,9 @@ extension AgentTaskManager {
                 // Keep the round-start marker pointing at the same entry.
                 if let run = runs[taskID] {
                     run.logStartIndex = max(0, run.logStartIndex - dropped)
+                }
+                if let round = appServerRounds[taskID] {
+                    round.logStartIndex = max(0, round.logStartIndex - dropped)
                 }
             }
             if let entry = update.entries.last,
@@ -147,7 +154,7 @@ extension AgentTaskManager {
             // The watchdog ended the run. Whatever it had printed is kept as the
             // result, but it must not read as a finished job.
             t.outcome = .failure
-            t.failureReason = "Stopped after reaching NotchFlow's 30-minute limit for one round. Send a follow-up to continue."
+            t.failureReason = Self.timeoutReason
         } else if interrupted {
             t.outcome = .failure
             t.failureReason = L("agent.interrupted")

@@ -50,7 +50,7 @@ extension AgentTaskManager {
     /// so the Agent tab can make a per-session decision without a Terminal jump.
     private func launchCodexAppServer(taskID: UUID, folder: URL, prompt: String,
                                       model: String?, effort: AgentEffort?) {
-        appServerPrompts[taskID] = prompt
+        beginAppServerRound(taskID: taskID, prompt: prompt, promptMarkerID: nil)
         CodexAppServerBridge.shared.startTurn(
             folder: folder, prompt: prompt, model: model, effort: effort,
             onThreadStarted: { [weak self] threadID in
@@ -60,35 +60,201 @@ extension AgentTaskManager {
                       self.tasks[i].isRunning else { return false }
                 self.tasks[i].sessionID = threadID
                 self.tasks[i].activity = "Thinking"
+                // The marker now names the thread, so a run the app dies during
+                // files as interrupted with a session the Recent row can resume.
+                self.refreshInFlight(self.tasks[i])
                 return true
             },
-            onText: { [weak self] delta in
-                guard let self, let i = self.taskIndex(taskID), self.tasks[i].isRunning else { return }
-                self.tasks[i].result += delta
-                self.tasks[i].activity = "Responding"
+            onText: { [weak self] delta, itemID in
+                self?.applyAppServerText(delta, itemID: itemID, taskID: taskID)
             },
-            onFinished: { [weak self] success in
-                self?.settleCodexAppServer(taskID: taskID, success: success)
+            onItem: { [weak self] item in
+                self?.applyAppServerItem(item, taskID: taskID)
+            },
+            onFinished: { [weak self] success, reason in
+                self?.finishAppServerRound(taskID: taskID,
+                                           outcome: success ? .success : .failure,
+                                           reason: reason)
             })
     }
 
-    private func settleCodexAppServer(taskID: UUID, success: Bool) {
+    /// Open the bookkeeping for one app-server round: its trail slice, its
+    /// watchdog, and its in-flight marker.
+    ///
+    /// The marker is what lets a quit or crash mid-turn leave a Recent row. The
+    /// turn itself cannot be re-adopted (the app-server is a child on pipes and
+    /// dies with the app), so recovery files the round as interrupted, with the
+    /// thread id as the session to resume.
+    private func beginAppServerRound(taskID: UUID, prompt: String, promptMarkerID: UUID?) {
+        appServerRounds[taskID]?.watchdog?.cancel()
+        let start = taskIndex(taskID).map { tasks[$0].log.count } ?? 0
+        let round = AppServerRound(prompt: prompt, logStartIndex: start,
+                                   promptMarkerID: promptMarkerID)
+        appServerRounds[taskID] = round
+        // The process path's 30-minute ceiling, for turns that have no process
+        // to signal: interrupt the turn and file it as failed with that reason.
+        round.watchdog = Task { @MainActor [weak self, weak round] in
+            try? await Task.sleep(nanoseconds: UInt64(Self.timeout * 1_000_000_000))
+            guard !Task.isCancelled, let self, let round,
+                  self.appServerRounds[taskID] === round else { return }
+            self.stopAppServerTurn(taskID: taskID, outcome: .failure,
+                                   reason: Self.timeoutReason)
+        }
+        if let task = tasks.first(where: { $0.id == taskID }) { refreshInFlight(task) }
+    }
+
+    /// One message delta. Deltas of separate agent messages are joined with a
+    /// paragraph break rather than run together.
+    private func applyAppServerText(_ delta: String, itemID: String?, taskID: UUID) {
+        guard let round = appServerRounds[taskID], let i = taskIndex(taskID),
+              tasks[i].isRunning else { return }
+        round.text.append(delta, itemID: itemID)
+        tasks[i].result = round.text.text
+        tasks[i].activity = "Responding"
+    }
+
+    /// One `item/started` / `item/completed`: the same work-trail rows and
+    /// changed-files count the `codex exec` parser produces, through the same
+    /// `applyProgress` every other engine uses.
+    private func applyAppServerItem(_ item: CodexAppServerItem, taskID: UUID) {
+        guard let round = appServerRounds[taskID] else { return }
+        var progress = AgentProgress()
+        let completed = item.phase == .completed
+        /// The entry this item opened, opening it now if `started` never came.
+        func entry(_ title: String) -> UUID {
+            if let id = round.openEntries[item.itemID] { return id }
+            let new = AgentLogEntry(id: UUID(), title: String(title.prefix(200)), mono: true)
+            round.openEntries[item.itemID] = new.id
+            progress.entries.append(new)
+            return new.id
+        }
+        switch item.kind {
+        case .command(let command, let output, _, let status):
+            guard !command.isEmpty else { return }
+            progress.activity = "$ " + String(command.prefix(80))
+            let id = entry("$ " + command)
+            if completed {
+                round.openEntries[item.itemID] = nil
+                progress.completedEntries.append(id)
+                let out = (output ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                if status == "declined" {
+                    progress.details.append((id, "Not approved", true))
+                } else if !out.isEmpty {
+                    progress.details.append((id, String(out.suffix(2000)), status == "failed"))
+                }
+            }
+        case .fileChange(let changes, let status):
+            for change in changes {
+                let name = (change.path as NSString).lastPathComponent
+                let verb: String
+                switch change.kind {
+                case "add": verb = "Creating "
+                case "delete": verb = "Deleting "
+                default: verb = "Editing "
+                }
+                progress.activity = verb + name
+                // Only an applied change counts toward "N files changed"; a
+                // declined or failed patch left the file as it was.
+                if completed, status != "declined", status != "failed" {
+                    progress.changedFiles.append(name)
+                    progress.entries.append(AgentLogEntry(id: UUID(), title: verb + name,
+                                                          mono: true))
+                }
+            }
+        case .webSearch(let query):
+            guard !query.isEmpty else { return }
+            progress.activity = "Searching " + String(query.prefix(60))
+            let id = entry("Searching " + query)
+            if completed {
+                round.openEntries[item.itemID] = nil
+                progress.completedEntries.append(id)
+            }
+        case .toolCall(let name, _):
+            guard !name.isEmpty else { return }
+            progress.activity = String(name.prefix(80))
+            let id = entry(name)
+            if completed {
+                round.openEntries[item.itemID] = nil
+                progress.completedEntries.append(id)
+            }
+        case .reasoning(let text):
+            progress.activity = L("agent.thinking")
+            if completed, !text.isEmpty {
+                progress.entries.append(AgentLogEntry(id: UUID(), title: text, mono: false,
+                                                      kind: .thinking))
+            }
+        case .agentMessage(let text):
+            // The streamed deltas already fill the card's text; the finished
+            // message also joins the trail as narration, as on the exec path.
+            guard completed, !text.isEmpty else { return }
+            progress.entries.append(AgentLogEntry(id: UUID(), title: text, mono: false))
+        case .other:
+            return
+        }
+        applyProgress(progress, for: taskID)
+    }
+
+    /// File the app-server round in flight on `taskID`: the app-server twin of
+    /// `settle`. Every way such a round ends comes through here: the turn
+    /// completing, the server refusing it or exiting, Stop, the watchdog, and a
+    /// licence or Agentic-mode shutdown.
+    func finishAppServerRound(taskID: UUID, outcome: Outcome, reason: String? = nil) {
         guard let i = taskIndex(taskID), tasks[i].isRunning else { return }
+        let round = appServerRounds.removeValue(forKey: taskID)
+        round?.watchdog?.cancel()
         var task = tasks[i]
-        let turnPrompt = appServerPrompts.removeValue(forKey: taskID) ?? task.prompt
+        let turnPrompt = round?.prompt ?? task.prompt
         task.finishedAt = Date()
         task.activity = nil
-        task.outcome = success ? .success : .failure
-        if !success { task.failureReason = "Codex ended before completing this turn." }
-        let answer = task.result.trimmingCharacters(in: .whitespacesAndNewlines)
-        task.exchanges.append(AgentExchange(prompt: turnPrompt,
-                                            answer: answer.isEmpty ? (success ? L("agent.done", task.engine.displayName, NotchModel.formatAgentElapsed(task.elapsed)) : task.failureReason ?? "Codex failed") : answer))
+        task.outcome = outcome
+        task.activePermissionTool = nil
+        task.activePermissionEntryID = nil
+        task.activePermissionStartedAt = nil
+        task.pendingPermissionTool = nil
+        task.failureReason = outcome == .failure
+            ? (reason ?? "Codex ended before completing this turn.") : nil
+        let body = task.result.trimmingCharacters(in: .whitespacesAndNewlines)
+        let answer: String
+        switch outcome {
+        case .success:
+            answer = body.isEmpty
+                ? L("agent.done", task.engine.displayName,
+                    NotchModel.formatAgentElapsed(task.elapsed))
+                : body
+        case .cancelled:
+            answer = body.isEmpty ? L("agent.cancelled") : L("agent.cancelled") + "\n" + body
+        case .failure:
+            // Labelled first, so a round that printed something and then failed
+            // (or hit the limit) never reads as a finished job.
+            let head = L("agent.failed", task.engine.displayName)
+                + (task.failureReason.map { "\n" + $0 } ?? "")
+            answer = body.isEmpty ? head : head + "\n\n" + body
+        }
+        // Same marker and trail handling as `settle`: the follow-up marker is
+        // a live placeholder only, and the round's own rows ride its exchange.
+        var roundStart = round?.logStartIndex ?? task.log.count
+        if let markerID = round?.promptMarkerID {
+            if let markerIndex = task.log.firstIndex(where: { $0.id == markerID }) {
+                task.log.remove(at: markerIndex)
+                if markerIndex < roundStart { roundStart -= 1 }
+            }
+            for exchangeIndex in task.exchanges.indices {
+                task.exchanges[exchangeIndex].log.removeAll { $0.id == markerID }
+            }
+        }
+        let roundLog = roundStart < task.log.count ? Array(task.log[roundStart...]) : []
+        task.exchanges.append(AgentExchange(prompt: turnPrompt, answer: answer, log: roundLog))
         tasks[i] = task
         onSettled?(task)
+        guard outcome != .cancelled else {
+            // The user said stop, so nothing queued behind this turn restarts it.
+            pendingFollowUps[taskID] = nil
+            return
+        }
         NotificationService.shared.postAgentFinished(engineName: task.engine.displayName,
-                                                      prompt: task.prompt,
+                                                      prompt: turnPrompt,
                                                       failureReason: task.failureReason,
-                                                      success: success,
+                                                      success: outcome == .success,
                                                       threadID: task.id)
         // Follow-ups typed while this turn ran: dispatch the oldest now, the
         // same way `settle` does for the process-backed engines.
@@ -180,7 +346,8 @@ extension AgentTaskManager {
         // and a follow-up that carries images moves the task onto it.
         if t.engine == .codex, imagesJPEG.isEmpty, !processBackedCodexTasks.contains(t.id) {
             launchCodexAppServerContinuation(taskID: t.id, threadID: session,
-                                              prompt: prompt, effort: t.armedEffort)
+                                              prompt: prompt, effort: t.armedEffort,
+                                              promptMarkerID: markerID)
             return
         }
         if t.engine == .codex { processBackedCodexTasks.insert(t.id) }
@@ -191,17 +358,21 @@ extension AgentTaskManager {
     }
 
     private func launchCodexAppServerContinuation(taskID: UUID, threadID: String,
-                                                   prompt: String, effort: AgentEffort?) {
-        appServerPrompts[taskID] = prompt
+                                                   prompt: String, effort: AgentEffort?,
+                                                   promptMarkerID: UUID?) {
+        beginAppServerRound(taskID: taskID, prompt: prompt, promptMarkerID: promptMarkerID)
         CodexAppServerBridge.shared.continueTurn(
             threadID: threadID, prompt: prompt, effort: effort,
-            onText: { [weak self] delta in
-                guard let self, let i = self.taskIndex(taskID), self.tasks[i].isRunning else { return }
-                self.tasks[i].result += delta
-                self.tasks[i].activity = "Responding"
+            onText: { [weak self] delta, itemID in
+                self?.applyAppServerText(delta, itemID: itemID, taskID: taskID)
             },
-            onFinished: { [weak self] success in
-                self?.settleCodexAppServer(taskID: taskID, success: success)
+            onItem: { [weak self] item in
+                self?.applyAppServerItem(item, taskID: taskID)
+            },
+            onFinished: { [weak self] success, reason in
+                self?.finishAppServerRound(taskID: taskID,
+                                           outcome: success ? .success : .failure,
+                                           reason: reason)
             })
     }
 
@@ -311,28 +482,22 @@ extension AgentTaskManager {
     /// interrupt it (best effort), then settle the task as cancelled here so the
     /// card never depends on the server answering.
     private func cancelAppServerTurn(taskID: UUID) -> Bool {
+        stopAppServerTurn(taskID: taskID, outcome: .cancelled, reason: nil)
+    }
+
+    /// End a Codex app-server turn from this side — Stop, or the watchdog. The
+    /// interrupt is best effort; the task settles here either way, so the card
+    /// never depends on the server answering.
+    @discardableResult
+    func stopAppServerTurn(taskID: UUID, outcome: Outcome, reason: String?) -> Bool {
         guard let i = taskIndex(taskID), tasks[i].isRunning,
-              tasks[i].engine == .codex else { return false }
-        var task = tasks[i]
-        if let threadID = task.sessionID {
+              tasks[i].engine == .codex, runs[taskID] == nil else { return false }
+        if let threadID = tasks[i].sessionID {
             CodexAppServerBridge.shared.interruptTurn(threadID: threadID)
             CodexAppServerBridge.shared.abandonTurn(threadID: threadID)
             CodexAppServerBridge.shared.dropApprovals(threadID: threadID)
         }
-        let prompt = appServerPrompts.removeValue(forKey: taskID) ?? task.prompt
-        // The user said stop, so nothing queued behind this turn restarts it.
-        pendingFollowUps[taskID] = nil
-        task.finishedAt = Date()
-        task.activity = nil
-        task.outcome = .cancelled
-        task.failureReason = nil
-        let partial = task.result.trimmingCharacters(in: .whitespacesAndNewlines)
-        let answer = partial.isEmpty
-            ? L("agent.cancelled")
-            : L("agent.cancelled") + "\n" + partial
-        task.exchanges.append(AgentExchange(prompt: prompt, answer: answer))
-        tasks[i] = task
-        onSettled?(task)
+        finishAppServerRound(taskID: taskID, outcome: outcome, reason: reason)
         return true
     }
 
@@ -362,26 +527,11 @@ extension AgentTaskManager {
         let processTaskIDs = Array(runs.keys)
         for id in processTaskIDs { cancel(taskID: id) }
 
-        let appServerIndices = tasks.indices.filter {
-            tasks[$0].isRunning && runs[tasks[$0].id] == nil
-        }
-        for index in appServerIndices {
-            var task = tasks[index]
-            let prompt = appServerPrompts.removeValue(forKey: task.id) ?? task.prompt
-            task.finishedAt = Date()
-            task.activity = nil
-            task.outcome = .cancelled
-            task.failureReason = nil
-            task.activePermissionTool = nil
-            task.activePermissionEntryID = nil
-            task.activePermissionStartedAt = nil
-            let partial = task.result.trimmingCharacters(in: .whitespacesAndNewlines)
-            let answer = partial.isEmpty
-                ? L("agent.cancelled")
-                : L("agent.cancelled") + "\n" + partial
-            task.exchanges.append(AgentExchange(prompt: prompt, answer: answer))
-            tasks[index] = task
-            onSettled?(task)
+        let appServerTaskIDs = tasks.filter {
+            $0.isRunning && runs[$0.id] == nil
+        }.map(\.id)
+        for id in appServerTaskIDs {
+            finishAppServerRound(taskID: id, outcome: .cancelled)
         }
         CodexAppServerBridge.shared.shutdownForLicenseBlock()
         ClaudeHookBridge.shared.shutdownForLicenseBlock()

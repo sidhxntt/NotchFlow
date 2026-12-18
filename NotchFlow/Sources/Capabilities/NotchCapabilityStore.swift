@@ -669,6 +669,11 @@ public enum AgentFolderRisk: Equatable, Sendable {
     case none
     /// The folder is unusually broad; the associated text names it for the alert.
     case broad(String)
+    /// The folder lives in a sync client's tree; the associated text names the
+    /// service. Every file an agent writes there (build output, dependency
+    /// folders, a mistaken deletion) is uploaded and mirrored to the user's other
+    /// devices as it happens, which is a different risk from "too broad".
+    case cloudSynced(String)
 
     public static func assess(
         _ folder: URL,
@@ -687,10 +692,55 @@ public enum AgentFolderRisk: Equatable, Sendable {
         where path == homePath + "/" + child {
             return .broad("your whole \(child) folder")
         }
+        // Checked before the Library rule below, so a project inside
+        // `~/Library/CloudStorage` is named for the service it syncs with.
+        if let service = cloudService(for: path, homePath: homePath) {
+            return .cloudSynced(service)
+        }
         if path.hasPrefix(homePath + "/Library/") { return .broad("a folder inside your Library") }
         // `/Volumes/<name>` is the root of an external or network volume.
         let parts = path.split(separator: "/")
         if parts.count == 2, parts[0] == "Volumes" { return .broad("an entire volume") }
         return .none
+    }
+
+    /// The sync service whose tree holds `path`, or nil. Covers the File
+    /// Provider locations macOS uses today (`~/Library/CloudStorage`, iCloud's
+    /// `~/Library/Mobile Documents`) and the classic folders sync clients still
+    /// create directly in the home folder (`~/Dropbox`, `~/Google Drive`,
+    /// `~/OneDrive - Company`, `~/Box`), plus Google Drive's old volume mount.
+    static func cloudService(for path: String, homePath: String) -> String? {
+        func firstComponent(after prefix: String) -> String? {
+            guard path.hasPrefix(prefix) else { return nil }
+            let rest = path.dropFirst(prefix.count)
+            guard let name = rest.split(separator: "/").first, !name.isEmpty else { return nil }
+            return String(name)
+        }
+        if let provider = firstComponent(after: homePath + "/Library/CloudStorage/") {
+            // Folders there are named `<Provider>-<account>`, e.g.
+            // `GoogleDrive-me@example.com` or `OneDrive-Personal`.
+            let known: [(prefix: String, name: String)] = [
+                ("Dropbox", "Dropbox"), ("GoogleDrive", "Google Drive"),
+                ("OneDrive", "OneDrive"), ("Box", "Box"), ("iCloud", "iCloud Drive")
+            ]
+            return known.first { provider.hasPrefix($0.prefix) }?.name ?? "cloud storage"
+        }
+        if path == homePath + "/Library/Mobile Documents"
+            || path.hasPrefix(homePath + "/Library/Mobile Documents/") {
+            return "iCloud Drive"
+        }
+        if let top = firstComponent(after: homePath + "/") {
+            if top == "Dropbox" || top.hasPrefix("Dropbox (") { return "Dropbox" }
+            if top == "Google Drive" || top.hasPrefix("Google Drive ") { return "Google Drive" }
+            if top == "OneDrive" || top.hasPrefix("OneDrive ") || top.hasPrefix("OneDrive-") {
+                return "OneDrive"
+            }
+            if top == "Box" || top == "Box Sync" || top == "Box Drive" { return "Box" }
+            if top == "iCloud Drive" || top.hasPrefix("iCloud Drive ") { return "iCloud Drive" }
+        }
+        if path == "/Volumes/GoogleDrive" || path.hasPrefix("/Volumes/GoogleDrive/") {
+            return "Google Drive"
+        }
+        return nil
     }
 }
