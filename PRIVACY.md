@@ -122,7 +122,7 @@ NotchFlow server.
 | The AI provider or signed-in CLI you configure | Your prompt, the conversation context you include, and attachments you add | When you Ask, run an agent, or use a provider feature |
 | A web-search service (Exa, Keenable, AnySearch) or your provider's built-in search | The search query | When an answer needs a web search you have set up |
 | Open-Meteo | Your approximate location, rounded to about 1 km | When the Utilities tab shows weather and you allowed Location |
-| GitHub | A request for the latest release, and the update download | When NotchFlow checks for or installs an update |
+| GitHub | A request for the latest release and the update download; a request for the recommended model list (`manifests/models.json` in the NotchFlow repository), with no identifying headers | When NotchFlow checks for or installs an update; the model list at most every six hours while the app is in use |
 | Dodo Payments | Your license key and an opaque install name. It returns the purchase email, which NotchFlow compares on your Mac with the one you typed; the email you type is not sent | When you buy, activate, validate or deactivate a license |
 | Apple apps and services | The note, reminder, calendar, camera or location request | When you use those features, under Apple's policies and your settings |
 
