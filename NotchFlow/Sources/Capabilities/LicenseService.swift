@@ -101,6 +101,16 @@ public enum LicenseStorageKey: String, CaseIterable, Sendable {
     case installID = "license.install-id"
     case validationResult = "license.validation-result"
     case lastValidation = "license.last-validation"
+    /// Seats of replaced keys that Dodo has not yet confirmed released.
+    case pendingSeatReleases = "license.pending-seat-releases"
+}
+
+/// A seat this Mac gave up but could not release at Dodo yet (offline when the
+/// key was replaced). Kept until Dodo answers, so it is never left counted
+/// against the old key's limit with no local record of it.
+struct PendingSeatRelease: Codable, Equatable, Sendable {
+    let key: String
+    let instanceID: String
 }
 
 /// Who a license key belongs to, as the payment provider reports it when the
@@ -186,7 +196,14 @@ public struct DodoLicenseClient: LicenseClient, Sendable {
         let (status, data) = try await post(
             "licenses/validate", ["license_key": key, "license_key_instance_id": instanceID])
         guard (200...299).contains(status) else {
-            return .invalid(error: Self.message(in: data) ?? "The license is no longer valid.")
+            // Only a refusal Dodo itself wrote counts as a verdict on the key. A 4xx
+            // with any other body (a proxy's 403 or 407 page, a captive portal) says
+            // nothing about the license, so it is thrown like an outage and the
+            // caller keeps the last valid result.
+            guard let message = Self.message(in: data) else {
+                throw LicenseClientError.serverUnavailable(status)
+            }
+            return .invalid(error: message)
         }
         guard let response = try? JSONDecoder().decode(Validation.self, from: data) else {
             throw LicenseClientError.invalidResponse
@@ -197,6 +214,12 @@ public struct DodoLicenseClient: LicenseClient, Sendable {
     public func deactivate(key: String, instanceID: String) async throws -> LicenseDeactivationResult {
         let (status, data) = try await post(
             "licenses/deactivate", ["license_key": key, "license_key_instance_id": instanceID])
+        // Dodo answers 403 when the instance is gone or not part of this key
+        // (removed in the dashboard, or already deactivated) and 404 when the key
+        // itself is gone. Either way there is nothing left to release, so the Mac
+        // clears its local copy instead of refusing forever. Only a body Dodo
+        // wrote counts: a proxy's 403 page must not drop a seat that is still held.
+        if status == 403 || status == 404, Self.message(in: data) != nil { return .success }
         guard (200...299).contains(status) else {
             return .rejected(error: Self.message(in: data) ?? "This Mac could not be deactivated.")
         }
@@ -282,14 +305,21 @@ public final class LicenseService: ObservableObject {
         #endif
     }
 
-    /// The developer's own Macs are licensed in every build, Release included,
-    /// so the app they ship never locks them out. Each entry is the SHA-256 of
-    /// `ownerSalt` plus the Mac's IOPlatformUUID; the hardware ID itself is not
-    /// in the source. Add a Mac with:
+    /// The developer's own Macs, licensed without a key. Compiled in only when
+    /// `NOTCHFLOW_OWNER_UNLOCK` is set, which `make install-release` does and the
+    /// Release workflow never does: a customer binary carries no digest and no
+    /// special entitlement, and the owner's installed release is activated with
+    /// a real key like any other. Each entry is the SHA-256 of `ownerSalt` plus
+    /// the Mac's IOPlatformUUID; the hardware ID itself is not in the source.
+    /// Add a Mac with:
     /// `printf 'NotchFlow.owner.v1:%s' "$(ioreg -rd1 -c IOPlatformExpertDevice | awk -F'"' '/IOPlatformUUID/{print toupper($4)}')" | shasum -a 256`
+    #if NOTCHFLOW_OWNER_UNLOCK
     public nonisolated static let ownerMachineDigests: Set<String> = [
         "7d7f0dc74b2df3b4213b31865b7cbb42946b97a1b55405e25495f3d03d551945",
     ]
+    #else
+    public nonisolated static let ownerMachineDigests: Set<String> = []
+    #endif
     private nonisolated static let ownerSalt = "NotchFlow.owner.v1:"
 
     public nonisolated static func ownerDigest(forPlatformUUID uuid: String) -> String {
@@ -304,8 +334,15 @@ public final class LicenseService: ObservableObject {
     }
 
     /// Whether this Mac is one of the developer's. Read once: the hardware ID
-    /// can't change while the app runs.
-    public nonisolated static let isOwnerMachine: Bool = isOwnerMachine(platformUUID: platformUUID())
+    /// can't change while the app runs. Always false without
+    /// `NOTCHFLOW_OWNER_UNLOCK`, so shipped builds never even read the ID.
+    public nonisolated static let isOwnerMachine: Bool = {
+        #if NOTCHFLOW_OWNER_UNLOCK
+        return isOwnerMachine(platformUUID: platformUUID())
+        #else
+        return false
+        #endif
+    }()
 
     private nonisolated static func platformUUID() -> String? {
         let service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOPlatformExpertDevice"))
@@ -343,6 +380,9 @@ public final class LicenseService: ObservableObject {
     private let schedulesRefresh: Bool
     private let hasLocalDevelopmentEntitlement: Bool
     private var scheduledTask: Task<Void, Never>?
+    /// How many more times a Keychain failure is retried on its own. Bounded, so
+    /// a user who denied Keychain access is not prompted every minute forever.
+    private var storageRetriesLeft = 5
 
     public init(
         configuration: LicensingConfiguration,
@@ -389,9 +429,50 @@ public final class LicenseService: ObservableObject {
         do {
             _ = try ensureInstallID()
             _ = try ensureTrialStart()
+            // A license that validated last time unlocks the app at once. The
+            // network check below still runs and can revoke it. Without this the
+            // notch stayed hidden until the request returned, up to ten seconds
+            // on a bad connection.
+            if hasActivatedLicense, (try? storedString(for: .validationResult)) == "valid" {
+                setState(.licensed)
+            }
             await resolveStoredEntitlement()
+            await releasePendingSeats()
         } catch {
             setState(.blocked(reason: .secureStorageUnavailable))
+        }
+    }
+
+    /// Retry releasing the seats of keys this Mac replaced while offline. A seat
+    /// leaves the list once Dodo answers, whatever the answer: a refusal will not
+    /// change on retry. A request that never reached Dodo stays for next launch.
+    func releasePendingSeats() async {
+        let pending = pendingSeatReleases()
+        guard !pending.isEmpty else { return }
+        var answered: [PendingSeatRelease] = []
+        for seat in pending {
+            if await release(seat) { answered.append(seat) }
+        }
+        // Re-read: an activation may have added a seat while these requests ran.
+        storePendingSeatReleases(pendingSeatReleases().filter { !answered.contains($0) })
+    }
+
+    /// True when Dodo answered the deactivation, false when it could not be reached.
+    private func release(_ seat: PendingSeatRelease) async -> Bool {
+        (try? await client.deactivate(key: seat.key, instanceID: seat.instanceID)) != nil
+    }
+
+    func pendingSeatReleases() -> [PendingSeatRelease] {
+        guard let data = try? store.data(forKey: LicenseStorageKey.pendingSeatReleases.rawValue) else { return [] }
+        return (try? JSONDecoder().decode([PendingSeatRelease].self, from: data)) ?? []
+    }
+
+    private func storePendingSeatReleases(_ seats: [PendingSeatRelease]) {
+        let key = LicenseStorageKey.pendingSeatReleases.rawValue
+        if seats.isEmpty {
+            try? store.removeValue(forKey: key)
+        } else if let data = try? JSONEncoder().encode(seats) {
+            try? store.set(data, forKey: key)
         }
     }
 
@@ -413,6 +494,30 @@ public final class LicenseService: ObservableObject {
             throw LicenseServiceError.secureStorage
         }
 
+        // This Mac may already hold an activation: a retry after a blocked state,
+        // or the same key pasted again. Reuse it while it is still valid. A held
+        // instance of the same key that Dodo says is no longer valid is released
+        // first, because the new activation may need its seat. A held instance of
+        // a different key is released only after the new key is activated and
+        // stored, so a mistyped or refused key never costs the working license.
+        var replacedActivation: (key: String, instanceID: String)?
+        if let heldKey = try? storedString(for: .licenseKey),
+           let heldInstance = try? storedString(for: .instanceID),
+           !heldKey.isEmpty, !heldInstance.isEmpty {
+            if heldKey == key {
+                if let verdict = try? await client.validate(key: heldKey, instanceID: heldInstance) {
+                    if verdict == .valid {
+                        try? storeString("valid", for: .validationResult)
+                        try? storeDate(now(), for: .lastValidation)
+                        setState(.licensed)
+                        return
+                    }
+                    _ = try? await client.deactivate(key: heldKey, instanceID: heldInstance)
+                }
+            } else {
+                replacedActivation = (heldKey, heldInstance)
+            }
+        }
         let result = try await client.activate(key: key, instanceName: installID)
         switch result {
         case .rejected(let error):
@@ -437,6 +542,14 @@ public final class LicenseService: ObservableObject {
                 throw LicenseServiceError.secureStorage
             }
             setState(.licensed)
+            if let replaced = replacedActivation {
+                // Recorded before the request, so quitting mid-request cannot lose it.
+                let seat = PendingSeatRelease(key: replaced.key, instanceID: replaced.instanceID)
+                storePendingSeatReleases(pendingSeatReleases() + [seat])
+                if await release(seat) {
+                    storePendingSeatReleases(pendingSeatReleases().filter { $0 != seat })
+                }
+            }
         }
     }
 
@@ -497,6 +610,7 @@ public final class LicenseService: ObservableObject {
         store: SecureValueStoring = KeychainStore.shared,
         now: Date = .now,
         hasLocalDevelopmentEntitlement: Bool = LicenseService.hasLocalDevelopmentEntitlement
+            || LicenseService.isOwnerMachine
     ) -> LicenseState {
         if hasLocalDevelopmentEntitlement { return .licensed }
         guard configuration != nil else { return .blocked(reason: .configurationUnavailable) }
@@ -638,6 +752,18 @@ public final class LicenseService: ObservableObject {
             )
         case .licensed:
             delay = 24 * 60 * 60
+        case .blocked(reason: .secureStorageUnavailable):
+            // The Keychain can be unavailable for a moment (right after login, or
+            // while a system prompt is up). Try again shortly instead of staying
+            // blocked until the next launch.
+            guard storageRetriesLeft > 0 else { return }
+            storageRetriesLeft -= 1
+            scheduledTask = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(60))
+                guard !Task.isCancelled else { return }
+                await self?.resolveInitialState()
+            }
+            return
         case .checking, .blocked:
             return
         }

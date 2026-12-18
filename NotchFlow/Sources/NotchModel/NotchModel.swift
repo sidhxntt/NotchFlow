@@ -1609,6 +1609,9 @@ final class NotchModel: ObservableObject {
     /// merge would replace the whole archive with them.
     var historyLoaded = false
     var historySaveDeferred = false
+    /// `saveHistoryNow` callers that arrived before the load. They are answered
+    /// only once the merged archive has really been written.
+    var deferredHistorySaveWaiters: [@Sendable (Bool) -> Void] = []
     /// A Chat clear can race the launch-time history read. Once armed, it owns only
     /// Ask / Notes / Reminders rows at or after its cutoff; Agent remains intact.
     var chatHistoryClearedBeforeLoad: Date?

@@ -67,9 +67,40 @@ final class DodoLicenseClientTests: XCTestCase {
         XCTAssertEqual(ok, .success)
         XCTAssertEqual(StubURLProtocol.lastRequest?.url?.path, "/licenses/deactivate")
 
-        StubURLProtocol.respond = { _ in (403, #"{"message":"Instance not found"}"#) }
+        StubURLProtocol.respond = { _ in (400, #"{"message":"Bad request"}"#) }
         let rejected = try await client().deactivate(key: "KEY", instanceID: "lki_9")
-        XCTAssertEqual(rejected, .rejected(error: "Instance not found"))
+        XCTAssertEqual(rejected, .rejected(error: "Bad request"))
+
+        // A proxy's 403 page is not Dodo saying the instance is gone.
+        StubURLProtocol.respond = { _ in (403, "<html>Blocked by policy</html>") }
+        let blocked = try await client().deactivate(key: "KEY", instanceID: "lki_9")
+        XCTAssertEqual(blocked, .rejected(error: "This Mac could not be deactivated."))
+    }
+
+    func testRefusalsNotWrittenByDodoThrowInsteadOfInvalidating() async {
+        // A proxy page, an empty 407, and a 4xx with no message say nothing about the key.
+        for (status, body) in [(403, "<html>Blocked by policy</html>"), (407, ""), (404, "{}")] {
+            StubURLProtocol.respond = { _ in (status, body) }
+            do {
+                _ = try await client().validate(key: "KEY", instanceID: "lki_1")
+                XCTFail("\(status) without a Dodo message must throw so a cached valid license is kept")
+            } catch { }
+        }
+    }
+
+    func testRefusalWithADodoMessageInvalidates() async throws {
+        StubURLProtocol.respond = { _ in (404, #"{"code":"NOT_FOUND","message":"License key not found"}"#) }
+        let verdict = try await client().validate(key: "KEY", instanceID: "lki_9")
+        XCTAssertEqual(verdict, .invalid(error: "License key not found"))
+    }
+
+    func testDeactivatingAnInstanceDodoNoLongerHasCountsAsDone() async throws {
+        // Dodo's documented answers: 403 for an instance that is gone, 404 for a key that is gone.
+        for status in [403, 404] {
+            StubURLProtocol.respond = { _ in (status, #"{"code":"NOT_FOUND","message":"Instance not found"}"#) }
+            let result = try await client().deactivate(key: "KEY", instanceID: "lki_gone")
+            XCTAssertEqual(result, .success, "HTTP \(status)")
+        }
     }
 
     private func client() -> DodoLicenseClient {

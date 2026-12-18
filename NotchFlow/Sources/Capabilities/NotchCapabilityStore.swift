@@ -659,3 +659,38 @@ public final class NotchCapabilityStore: ObservableObject {
         persistence.save(shelfItems)
     }
 }
+
+/// Whether a folder is too broad to hand to a coding agent without a second
+/// look. An agent run can read and change everything under its folder, and some
+/// engines execute commands there without asking, so "my whole home folder" or
+/// "an entire volume" gets one explicit confirmation before launch. Pure, so
+/// the list is enforced by tests rather than by reading the launch path.
+public enum AgentFolderRisk: Equatable, Sendable {
+    case none
+    /// The folder is unusually broad; the associated text names it for the alert.
+    case broad(String)
+
+    public static func assess(
+        _ folder: URL,
+        home: URL = FileManager.default.homeDirectoryForCurrentUser
+    ) -> AgentFolderRisk {
+        let path = folder.standardizedFileURL.path
+        let homePath = home.standardizedFileURL.path
+        if path == "/" { return .broad("the whole disk") }
+        if path == homePath { return .broad("your entire home folder") }
+        let systemRoots: Set<String> = [
+            "/Users", "/System", "/Library", "/Applications", "/Volumes",
+            "/private", "/usr", "/etc", "/var", "/bin", "/sbin", "/opt", "/tmp"
+        ]
+        if systemRoots.contains(path) { return .broad("a system folder") }
+        for child in ["Desktop", "Documents", "Downloads", "Library"]
+        where path == homePath + "/" + child {
+            return .broad("your whole \(child) folder")
+        }
+        if path.hasPrefix(homePath + "/Library/") { return .broad("a folder inside your Library") }
+        // `/Volumes/<name>` is the root of an external or network volume.
+        let parts = path.split(separator: "/")
+        if parts.count == 2, parts[0] == "Volumes" { return .broad("an entire volume") }
+        return .none
+    }
+}

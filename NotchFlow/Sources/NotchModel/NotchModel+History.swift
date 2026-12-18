@@ -689,7 +689,14 @@ extension NotchModel {
     private func mergeLoadedHistory(_ loaded: [HistoryItem]) {
         defer {
             historyLoaded = true
-            if historySaveDeferred {
+            let waiters = deferredHistorySaveWaiters
+            deferredHistorySaveWaiters = []
+            if !waiters.isEmpty {
+                // Someone is waiting to learn the row is on disk: write now, not
+                // after the debounce, and tell them whether it landed.
+                historySaveDeferred = false
+                saveHistoryNow { written in waiters.forEach { $0(written) } }
+            } else if historySaveDeferred {
                 historySaveDeferred = false
                 saveHistory()
             }
@@ -736,7 +743,13 @@ extension NotchModel {
 
     nonisolated private static func readHistoryFromDisk() -> [HistoryItem] {
         if let data = try? Data(contentsOf: historyFileURL) {
-            return decodeHistory(data)
+            if let items = decodeHistoryIfReadable(data) { return items }
+            // The file exists but no longer opens as an archive (cut short by a
+            // full disk, rewritten by a sync tool, edited by hand). Returning an
+            // empty list would let the next save overwrite it, so keep the bytes
+            // beside it first: the conversations may still be recoverable.
+            if !data.isEmpty { preserveUnreadableHistory() }
+            return []
         }
         // No archive file yet: migrate the legacy UserDefaults blob (where the
         // archive lived through 0.1.13) into the file, and only then drop the
@@ -748,6 +761,32 @@ extension NotchModel {
             UserDefaults.standard.removeObject(forKey: historyKey)
         }
         return items
+    }
+
+    /// The archive's items, or nil when the bytes are not an archive at all.
+    /// Item-level damage is tolerated (see `decodeHistory`); nil means the
+    /// top-level list itself could not be opened.
+    nonisolated private static func decodeHistoryIfReadable(_ data: Data) -> [HistoryItem]? {
+        let decoder = JSONDecoder()
+        if let lossy = try? decoder.decode(LossyArray<HistoryItem>.self, from: data) {
+            // Some items were skipped: the next save would drop them for good,
+            // so keep the original bytes beside the archive first.
+            if let raw = try? JSONSerialization.jsonObject(with: data) as? [Any],
+               raw.count > lossy.elements.count {
+                preserveUnreadableHistory()
+            }
+            return lossy.elements
+        }
+        return try? decoder.decode([HistoryItem].self, from: data)
+    }
+
+    /// Copy an unreadable archive aside as `history.unreadable-<time>.json`.
+    nonisolated private static func preserveUnreadableHistory() {
+        let source = historyFileURL
+        let stamp = Int(Date().timeIntervalSince1970)
+        let copy = source.deletingLastPathComponent()
+            .appendingPathComponent("history.unreadable-\(stamp).json")
+        try? FileManager.default.copyItem(at: source, to: copy)
     }
 
     nonisolated private static func decodeHistory(_ data: Data) -> [HistoryItem] {
@@ -795,21 +834,22 @@ extension NotchModel {
     /// Immediate, non-debounced archive write for rows that must not sit in the
     /// debounce window. `then` runs after the write lands (on the IO queue) —
     /// the agent path uses it to clear its crash-recovery marker only once the
-    /// row is safely on disk. Pre-load (launch recovery, whose marker is
-    /// already consumed) it falls back to the deferred-save path and runs the
-    /// completion immediately.
-    func saveHistoryNow(then completion: @escaping @Sendable () -> Void) {
+    /// row is safely on disk. Before the archive has loaded, the completion
+    /// is held until the merged archive is written, so a run that settles just
+    /// after launch keeps its crash marker until its row is really saved.
+    func saveHistoryNow(then completion: @escaping @Sendable (Bool) -> Void) {
         guard historyLoaded else {
             historySaveDeferred = true
-            completion()
+            deferredHistorySaveWaiters.append(completion)
             return
         }
         pendingHistorySave?.cancel()
         pendingHistorySave = nil
         let snapshot = history
         Self.historyIO.async {
-            Self.writeHistoryToDisk(snapshot)
-            completion()
+            // Report whether the row really reached the disk: the caller clears
+            // a crash marker on success and must keep it when the write failed.
+            completion(Self.writeHistoryToDisk(snapshot))
         }
     }
 

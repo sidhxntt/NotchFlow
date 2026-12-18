@@ -304,9 +304,33 @@ final class ClaudeHookBridge: ObservableObject {
     /// of guessing.
     private static func isWithinWorkingDirectory(_ request: ClaudeHookRequest) -> Bool {
         guard let filePath = request.filePath, let cwd = request.cwd else { return false }
-        let path = (filePath as NSString).standardizingPath
-        let directory = (cwd as NSString).standardizingPath
+        // Resolve links before comparing: a link inside the project that points
+        // at ~/.ssh must not ride the in-project fast path.
+        guard let path = resolvedPath(filePath), let directory = resolvedPath(cwd) else { return false }
+        // Environment files hold secrets even when they sit inside the project.
+        // Lowercased: the default APFS volume is case-insensitive, so `.ENV` is `.env`.
+        if (path as NSString).lastPathComponent.lowercased().hasPrefix(".env") { return false }
         return path == directory || path.hasPrefix(directory + "/")
+    }
+
+    /// The real path of `raw`, for a file that may not exist yet (a Write).
+    /// The deepest part that exists is resolved with `realpath`, so a project
+    /// under a linked folder, or `/tmp` against `/private/tmp`, compares equal,
+    /// and the missing remainder is appended unchanged. Nil for a dangling link:
+    /// `proj/x -> ~/.ssh/new` must never count as inside the project.
+    private static func resolvedPath(_ raw: String) -> String? {
+        var existing = (raw as NSString).standardizingPath
+        var missing: [String] = []
+        // attributesOfItem does not follow a final link, so a dangling link stops here.
+        while (try? FileManager.default.attributesOfItem(atPath: existing)) == nil {
+            let parent = (existing as NSString).deletingLastPathComponent
+            if parent == existing || parent.isEmpty { break }
+            missing.insert((existing as NSString).lastPathComponent, at: 0)
+            existing = parent
+        }
+        guard let real = realpath(existing, nil) else { return nil }
+        defer { free(real) }
+        return missing.reduce(String(cString: real)) { ($0 as NSString).appendingPathComponent($1) }
     }
 
     private func pendingApproval(id: String) -> AgentApproval? {
@@ -336,10 +360,12 @@ final class ClaudeHookBridge: ObservableObject {
         # running NotchFlow app for a decision; lifecycle invocations only send
         # a marker and exit successfully.
         #
-        # Fails OPEN on purpose: if NotchFlow is not listening, or nobody answers
-        # within the timeout, this prints nothing and exits 0, which leaves Claude
-        # Code's own permission behaviour in charge. Denying or hanging instead
-        # would let a quit app silently break a run the user deliberately started.
+        # If NotchFlow is not listening at all, this prints nothing and exits 0,
+        # which leaves Claude Code's own permission behaviour in charge: a quit app
+        # must not break a run the user deliberately started. A request that WAS
+        # delivered and then never answered is different. For the runs NotchFlow
+        # launched it is denied, because their tools are pre-authorized and silence
+        # would otherwise run the command (see `unanswered`).
         import json
         import socket
         import sys
@@ -366,6 +392,19 @@ final class ClaudeHookBridge: ObservableObject {
                 except Exception:
                     pass
 
+        DENY_UNANSWERED = json.dumps({"hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "deny",
+            "permissionDecisionReason": "NotchFlow showed this request and got no answer, so it was not approved."}},
+            separators=(",", ":"))
+
+        def unanswered(action):
+            # Silence is a "no" for the runs NotchFlow launched: their tools are
+            # pre-authorized, so printing nothing here would let the command run.
+            # Terminal sessions ("permission") keep Claude Code's own prompt instead.
+            if action == "approval":
+                sys.stdout.write(DENY_UNANSWERED + "\\n")
+
         def main():
             raw = sys.stdin.read()
             try:
@@ -378,20 +417,25 @@ final class ClaudeHookBridge: ObservableObject {
                 return
             client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
             client.settimeout(TIMEOUT_SECONDS)
+            sent = False
             try:
                 client.connect(SOCKET_PATH)
                 # One compact line in: the app reads up to the newline, and JSON
                 # escaping guarantees the payload contains no raw newline itself.
                 client.sendall((json.dumps(payload, separators=(",", ":")) + "\\n").encode("utf-8"))
+                sent = True
                 buffer = b""
                 while b"\\n" not in buffer:
                     chunk = client.recv(4096)
                     if not chunk:
-                        return          # app went away mid-decision: fail open
+                        unanswered(action)
+                        return          # app went away mid-decision
                     buffer += chunk
                 decision = buffer.split(b"\\n", 1)[0].decode("utf-8").strip()
             except Exception:
-                return                  # no socket, refused, or timed out: fail open
+                if sent:
+                    unanswered(action)  # asked, and nobody answered in time
+                return                  # no socket or refused: fail open
             finally:
                 try:
                     client.close()
@@ -482,7 +526,11 @@ final class ClaudeHookBridge: ObservableObject {
             original = data
         }
 
-        let command = "/usr/bin/python3 \(shellSingleQuoted(scriptPath)) permission"
+        // Guarded by a file test: if NotchFlow and its support folder are removed,
+        // a bare `python3 <missing file>` exits 2, which Claude Code reads as a
+        // blocking hook error. The guard makes a missing script a silent no-op.
+        let quotedScript = shellSingleQuoted(scriptPath)
+        let command = "if [ -f \(quotedScript) ]; then /usr/bin/python3 \(quotedScript) permission; fi"
         var hooks = configuration["hooks"] as? [String: Any] ?? [:]
         var groups = hooks["PermissionRequest"] as? [Any] ?? []
         func commands(_ group: Any) -> [String] {
@@ -492,7 +540,7 @@ final class ClaudeHookBridge: ObservableObject {
         if groups.contains(where: { commands($0).contains(command) }) { return }
         // Our own entry from a previous script location — superseded, not kept.
         groups.removeAll { group in
-            commands(group).contains { $0.contains("NotchFlow/ClaudeHook/") && $0.hasSuffix(" permission") }
+            commands(group).contains { $0.contains("NotchFlow/ClaudeHook/") && $0.contains(" permission") }
         }
         groups.append([
             "matcher": "*",
@@ -616,7 +664,7 @@ final class HookConnection: @unchecked Sendable {
     init(fd: Int32) { self.fd = fd }
 
     /// Read one newline-terminated line. Blocking; nil on EOF or error.
-    func readLine(limit: Int = 1 << 20) -> Data? {
+    func readLine(limit: Int = 64 << 20) -> Data? {
         var buffer = Data()
         var byte = [UInt8](repeating: 0, count: 4096)
         while buffer.count < limit {

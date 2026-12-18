@@ -33,6 +33,12 @@ final class CodexAppServerBridge: ObservableObject {
     private var responseHandlers: [Int: ([String: Any]) -> Void] = [:]
     private var textHandlers: [String: (String) -> Void] = [:]
     private var completionHandlers: [String: (Bool) -> Void] = [:]
+    /// The turn currently running on each thread, from the `turn/start`
+    /// response. `turn/interrupt` needs it to stop that turn.
+    private var activeTurnIDs: [String: String] = [:]
+    /// Threads the user stopped before their turn id arrived. The interrupt is
+    /// sent as soon as the `turn/start` response or `turn/started` supplies it.
+    private var pendingInterrupts: Set<String> = []
     private var hierarchyObservation: UUID?
 
     var hasPendingApprovals: Bool { !sessionQueues.isEmpty }
@@ -54,10 +60,12 @@ final class CodexAppServerBridge: ObservableObject {
             return
         }
         let child = ShellEnvironment.makeProcess(binary, ["app-server", "--stdio"])
-        let stdin = Pipe(), stdout = Pipe(), stderr = Pipe()
+        let stdin = Pipe(), stdout = Pipe()
         child.standardInput = stdin
         child.standardOutput = stdout
-        child.standardError = stderr
+        // Nothing reads the app-server's stderr. A pipe nobody drains fills at
+        // about 64 KB and then blocks the child, which hangs every Codex task.
+        child.standardError = FileHandle.nullDevice
         stdout.fileHandleForReading.readabilityHandler = { [weak self] handle in
             let data = handle.availableData
             guard !data.isEmpty else { return }
@@ -85,29 +93,33 @@ final class CodexAppServerBridge: ObservableObject {
     /// app. External Terminal sessions are never impersonated or auto-approved.
     func startTurn(folder: URL, prompt: String, model: String? = nil,
                    effort: AgentEffort? = nil,
-                   onThreadStarted: @escaping (String) -> Void = { _ in },
+                   onThreadStarted: @escaping (String) -> Bool = { _ in true },
                    onText: @escaping (String) -> Void = { _ in },
                    onFinished: @escaping (Bool) -> Void = { _ in }) {
-        guard LicenseService.shared.state.allowsProductServices else { return }
+        guard LicenseService.shared.state.allowsProductServices else { onFinished(false); return }
         startIfNeeded()
-        guard process != nil else { return }
+        guard process != nil else { onFinished(false); return }
         var threadParams: [String: Any] = [
             "cwd": folder.path,
             "approvalPolicy": "on-request",
             "approvalsReviewer": "user"
         ]
         if let model { threadParams["model"] = model }
-        sendRequest(method: "thread/start", params: threadParams) { [weak self] result in
+        let requested = sendRequest(method: "thread/start", params: threadParams) { [weak self] result in
             guard let response = result["result"] as? [String: Any],
                   let thread = response["thread"] as? [String: Any],
                   let id = thread["id"] as? String else {
                 self?.lastError = "Codex could not start a task"
+                onFinished(false)
                 return
             }
-            onThreadStarted(id)
+            // False means the task was stopped while the thread was opening:
+            // do not start a turn nobody is waiting for.
+            guard onThreadStarted(id) else { return }
             self?.sendTurn(threadID: id, prompt: prompt, effort: effort,
                            onText: onText, onFinished: onFinished)
         }
+        if !requested { onFinished(false) }
     }
 
     /// Continue a thread that was created in this running bridge. It deliberately
@@ -116,9 +128,9 @@ final class CodexAppServerBridge: ObservableObject {
     func continueTurn(threadID: String, prompt: String, effort: AgentEffort? = nil,
                       onText: @escaping (String) -> Void,
                       onFinished: @escaping (Bool) -> Void) {
-        guard LicenseService.shared.state.allowsProductServices else { return }
+        guard LicenseService.shared.state.allowsProductServices else { onFinished(false); return }
         startIfNeeded()
-        guard process != nil else { return }
+        guard process != nil else { onFinished(false); return }
         sendTurn(threadID: threadID, prompt: prompt, effort: effort,
                  onText: onText, onFinished: onFinished)
     }
@@ -133,7 +145,69 @@ final class CodexAppServerBridge: ObservableObject {
             "input": [["type": "text", "text": prompt, "text_elements": []]]
         ]
         if let effort { turn["effort"] = effort.rawValue }
-        sendRequest(method: "turn/start", params: turn) { _ in }
+        let sent = sendRequest(method: "turn/start", params: turn) { [weak self] response in
+            if let result = response["result"] as? [String: Any],
+               let started = result["turn"] as? [String: Any],
+               let turnID = started["id"] as? String {
+                self?.recordTurn(threadID: threadID, turnID: turnID)
+            } else if response["error"] != nil {
+                self?.pendingInterrupts.remove(threadID)
+                // The server refused the turn (retired model, expired sign-in):
+                // settle it instead of leaving the task running forever.
+                self?.textHandlers.removeValue(forKey: threadID)
+                self?.completionHandlers.removeValue(forKey: threadID)?(false)
+            }
+        }
+        if !sent {
+            textHandlers.removeValue(forKey: threadID)
+            completionHandlers.removeValue(forKey: threadID)?(false)
+        }
+    }
+
+    /// Ask the app-server to stop the turn running on `threadID`. Best effort:
+    /// the caller settles the task locally either way.
+    @discardableResult
+    func interruptTurn(threadID: String) -> Bool {
+        guard let turnID = activeTurnIDs[threadID] else {
+            // Stopped before the turn id arrived: interrupt as soon as it does,
+            // or the turn keeps running on the server with nobody watching it.
+            pendingInterrupts.insert(threadID)
+            return true
+        }
+        return sendRequest(method: "turn/interrupt",
+                           params: ["threadId": threadID, "turnId": turnID]) { _ in }
+    }
+
+    private func recordTurn(threadID: String, turnID: String) {
+        if pendingInterrupts.remove(threadID) != nil {
+            sendRequest(method: "turn/interrupt",
+                        params: ["threadId": threadID, "turnId": turnID]) { _ in }
+            return
+        }
+        activeTurnIDs[threadID] = turnID
+    }
+
+    /// Withdraw the approval cards of a thread the user stopped, so a card can
+    /// no longer be answered for a task that has already settled.
+    func dropApprovals(threadID: String) {
+        let stale = queue.sessionQueues.flatMap(\.approvals).filter { $0.threadID == threadID }
+        guard !stale.isEmpty else { return }
+        for approval in stale {
+            callbackIDs.removeValue(forKey: approval.id)
+            approvalMethods.removeValue(forKey: approval.id)
+            requestedPermissions.removeValue(forKey: approval.id)
+            AgentSessionActivityStore.shared.resolveApproval(approval)
+            queue.resolve(id: approval.id)
+        }
+        publishQueue()
+    }
+
+    /// Stop listening to a thread the app has already settled locally, so a
+    /// late delta or completion cannot touch the finished task.
+    func abandonTurn(threadID: String) {
+        textHandlers.removeValue(forKey: threadID)
+        completionHandlers.removeValue(forKey: threadID)
+        activeTurnIDs.removeValue(forKey: threadID)
     }
 
     func decide(_ decision: Decision, for approval: CodexApproval) {
@@ -179,16 +253,18 @@ final class CodexAppServerBridge: ObservableObject {
         return ["permissions": granted, "scope": "turn"]
     }
 
+    @discardableResult
     private func sendRequest(method: String, params: [String: Any],
-                             completion: @escaping ([String: Any]) -> Void) {
+                             completion: @escaping ([String: Any]) -> Void) -> Bool {
         let id = nextRequestID
         nextRequestID += 1
         responseHandlers[id] = completion
         guard write(["jsonrpc": "2.0", "id": id, "method": method, "params": params]) else {
             responseHandlers.removeValue(forKey: id)
             lastError = "Could not communicate with Codex"
-            return
+            return false
         }
+        return true
     }
 
     private func write(_ object: [String: Any]) -> Bool {
@@ -209,7 +285,8 @@ final class CodexAppServerBridge: ObservableObject {
     }
 
     private func handle(_ object: [String: Any]) {
-        if let id = object["id"] as? Int, let completion = responseHandlers.removeValue(forKey: id) {
+        if object["method"] == nil, let id = object["id"] as? Int,
+           let completion = responseHandlers.removeValue(forKey: id) {
             completion(object)
             return
         }
@@ -225,9 +302,22 @@ final class CodexAppServerBridge: ObservableObject {
                 }
             case "turn/completed":
                 if let threadID = notification.threadID {
+                    // Clear this turn's handlers BEFORE completing it: the completion can
+                    // start a queued follow-up on the same thread, and its handlers must
+                    // not be the ones removed here.
+                    textHandlers.removeValue(forKey: threadID)
+                    activeTurnIDs.removeValue(forKey: threadID)
+                    pendingInterrupts.remove(threadID)
                     completionHandlers.removeValue(forKey: threadID)?(
                         notification.turnStatus == "completed")
-                    textHandlers.removeValue(forKey: threadID)
+                }
+            case "turn/started":
+                // A second source for the turn id, in case the `turn/start` response
+                // arrives late or carries none.
+                if let threadID = notification.threadID,
+                   let turn = (object["params"] as? [String: Any])?["turn"] as? [String: Any],
+                   let turnID = turn["id"] as? String {
+                    recordTurn(threadID: threadID, turnID: turnID)
                 }
             default:
                 break
@@ -315,10 +405,23 @@ final class CodexAppServerBridge: ObservableObject {
         callbackIDs = [:]
         approvalMethods = [:]
         requestedPermissions = [:]
+        // Snapshot the waiters, clear ALL state, and only then call them. A
+        // settled task can start a queued follow-up, which restarts the server
+        // and registers fresh handlers; those must not be wiped by this teardown.
+        let unanswered = Array(responseHandlers.values)
+        let orphaned = Array(completionHandlers.values)
         responseHandlers = [:]
         textHandlers = [:]
         completionHandlers = [:]
+        activeTurnIDs = [:]
+        pendingInterrupts = []
         queue = CodexApprovalQueue()
         publishQueue()
+        // Requests still waiting for a response get an error object, so a caller
+        // waiting to open a thread can settle its task.
+        unanswered.forEach { $0(["error": ["message": "The Codex app-server exited."]]) }
+        // Turns still waiting on the server will never complete now: settle them
+        // as failed rather than leaving their tasks "running" forever.
+        orphaned.forEach { $0(false) }
     }
 }

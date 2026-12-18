@@ -196,6 +196,7 @@ extension AgentTaskManager {
             promptMarkerID = nil
         }
         tasks.append(t)
+        if engine == .codex { processBackedCodexTasks.insert(taskID) }
 
         let run = RunState()
         run.currentPrompt = marker.currentPrompt
@@ -225,11 +226,10 @@ extension AgentTaskManager {
         }
         run.stdoutTailer = tailer
 
-        // What's left of the runaway ceiling still applies, measured from the
-        // round's original start.
-        let elapsed = max(0, Date().timeIntervalSince(marker.startedAt))
+        // A fresh full ceiling: wall-clock time since the start includes any time
+        // the Mac spent asleep, and counting that killed long-slept runs at once.
         let watchdog = DispatchWorkItem { kill(pid, SIGTERM) }
-        DispatchQueue.global().asyncAfter(deadline: .now() + max(30, Self.timeout - elapsed),
+        DispatchQueue.global().asyncAfter(deadline: .now() + Self.timeout,
                                           execute: watchdog)
 
         // Exit detection for a process that is NOT our child: kqueue via a

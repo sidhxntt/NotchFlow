@@ -17,12 +17,33 @@ extension InlineSettingsView {
     var agenticModeRow: some View {
         settingRow(label: "Agentic mode",
                    info: "Show Chat and Agent alongside Media and Utilities.") {
-            Toggle("", isOn: $capabilities.agenticModeEnabled)
+            Toggle("", isOn: agenticModeBinding)
                 .labelsHidden()
                 .toggleStyle(.switch)
                 .controlSize(.mini)
                 .tint(Tokens.text2)
         }
+    }
+
+    /// Turning Agentic mode off cancels every answer in progress and stops every
+    /// agent run NotchFlow started, so the switch asks first when work is running.
+    /// With nothing in flight it behaves exactly like the plain toggle it replaced.
+    var agenticModeBinding: Binding<Bool> {
+        Binding(
+            get: { capabilities.agenticModeEnabled },
+            set: { enabled in
+                let workInFlight = AgentTaskManager.shared.isRunning || model.roundsInFlight > 0
+                if !enabled, workInFlight {
+                    let alert = NSAlert()
+                    alert.alertStyle = .warning
+                    alert.messageText = "Turn off Agentic mode?"
+                    alert.informativeText = "Work is still running. Turning Agentic mode off stops every agent run NotchFlow started and cancels answers in progress."
+                    alert.addButton(withTitle: "Keep It On")
+                    alert.addButton(withTitle: "Turn Off and Stop")
+                    guard alert.runModal() == .alertSecondButtonReturn else { return }
+                }
+                capabilities.agenticModeEnabled = enabled
+            })
     }
 
     /// Media has no account and no library of its own — it reads whatever player

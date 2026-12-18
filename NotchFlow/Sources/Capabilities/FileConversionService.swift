@@ -399,7 +399,9 @@ public final class FileConversionService: ObservableObject {
     public nonisolated static let timeout: TimeInterval = 300
 
     /// The launcher exposes two identical binaries; either will do.
-    nonisolated static let binaryNames = ["auto", "my_media_automations"]
+    /// The specific name is tried first: `auto` is a name other tools also install,
+    /// and whichever is found gets run once for the identity probe below.
+    nonisolated static let binaryNames = ["my_media_automations", "auto"]
 
     private var shell: FileConversionShell?
     private var probing = false

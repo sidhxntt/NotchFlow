@@ -21,8 +21,8 @@ help:
 	@echo "  make restart  Close, rebuild, and relaunch NotchFlow"
 
 # `LicenseService` grants this configuration a compile-time local developer
-# entitlement. Release builds deliberately omit DEBUG and always use Lemon
-# Squeezy licensing instead.
+# entitlement. Release builds deliberately omit DEBUG and always use Dodo
+# Payments licensing instead.
 build:
 	xcodebuild -project $(PROJECT) -scheme $(SCHEME) -configuration $(CONFIGURATION) \
 		-derivedDataPath $(DERIVED_DATA) CODE_SIGNING_ALLOWED=NO build
@@ -41,8 +41,11 @@ dev:
 
 # The product users get, built locally. It is stamped with the newest release
 # tag so the updater doesn't offer that same release back as an "update".
+# NOTCHFLOW_OWNER_UNLOCK licenses the owner's Macs without a key in this local
+# build only. The Release workflow never sets it, so customer binaries carry no
+# owner entitlement (Tests/verify_owner_unlock_local_only.sh checks that).
 install-release:
-	@BUILD_CONFIGURATION=Release MARKETING_VERSION=$$(git tag --list 'v*' --sort=-v:refname | head -1 | sed 's/^v//') \
+	@BUILD_CONFIGURATION=Release EXTRA_SWIFT_FLAGS=-DNOTCHFLOW_OWNER_UNLOCK MARKETING_VERSION=$$(git tag --list 'v*' --sort=-v:refname | head -1 | sed 's/^v//') \
 		./scripts/build_and_run.sh --verify
 
 # Release as a customer sees it on this Mac: owner unlock off, trial kept in a

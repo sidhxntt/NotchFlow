@@ -31,11 +31,14 @@ extension AgentTaskManager {
                           prompt: prompt, startedAt: Date(),
                           armedModel: model, armedEffort: effort)
         tasks.append(t)
-        if engine == .codex {
+        // The app-server turn carries text only. A round with pasted images
+        // goes through `codex exec`, whose `-i` flag is the image transport.
+        if engine == .codex, imagesJPEG.isEmpty {
             launchCodexAppServer(taskID: t.id, folder: folder, prompt: prompt,
                                  model: model, effort: effort)
             return t.id
         }
+        if engine == .codex { processBackedCodexTasks.insert(t.id) }
         launch(taskID: t.id, binary: binary, engine: engine, folder: folder,
                prompt: prompt, model: model, effort: effort,
                imagesJPEG: imagesJPEG, resumeSession: nil)
@@ -51,9 +54,13 @@ extension AgentTaskManager {
         CodexAppServerBridge.shared.startTurn(
             folder: folder, prompt: prompt, model: model, effort: effort,
             onThreadStarted: { [weak self] threadID in
-                guard let self, let i = self.taskIndex(taskID) else { return }
+                // False tells the bridge not to start the turn: the task was
+                // stopped or dismissed while the thread was still opening.
+                guard let self, let i = self.taskIndex(taskID),
+                      self.tasks[i].isRunning else { return false }
                 self.tasks[i].sessionID = threadID
                 self.tasks[i].activity = "Thinking"
+                return true
             },
             onText: { [weak self] delta in
                 guard let self, let i = self.taskIndex(taskID), self.tasks[i].isRunning else { return }
@@ -78,12 +85,21 @@ extension AgentTaskManager {
                                             answer: answer.isEmpty ? (success ? L("agent.done", task.engine.displayName, NotchModel.formatAgentElapsed(task.elapsed)) : task.failureReason ?? "Codex failed") : answer))
         tasks[i] = task
         onSettled?(task)
-        if success {
-            NotificationService.shared.postAgentFinished(engineName: task.engine.displayName,
-                                                          prompt: task.prompt,
-                                                          failureReason: nil,
-                                                          success: true,
-                                                          threadID: task.id)
+        NotificationService.shared.postAgentFinished(engineName: task.engine.displayName,
+                                                      prompt: task.prompt,
+                                                      failureReason: task.failureReason,
+                                                      success: success,
+                                                      threadID: task.id)
+        // Follow-ups typed while this turn ran: dispatch the oldest now, the
+        // same way `settle` does for the process-backed engines.
+        if var queue = pendingFollowUps[taskID], !queue.isEmpty {
+            let next = queue.removeFirst()
+            pendingFollowUps[taskID] = queue.isEmpty ? nil : queue
+            if let i = taskIndex(taskID) {
+                beginFollowUpRound(index: i, prompt: next.prompt,
+                                   imagesJPEG: next.imagesJPEG, appendMarker: false,
+                                   existingMarkerID: next.markerID)
+            }
         }
     }
 
@@ -160,11 +176,14 @@ extension AgentTaskManager {
             markerID = existingMarkerID
         }
         tasks[i] = t
-        if t.engine == .codex {
+        // A task whose rounds run as `codex exec` processes stays on that path,
+        // and a follow-up that carries images moves the task onto it.
+        if t.engine == .codex, imagesJPEG.isEmpty, !processBackedCodexTasks.contains(t.id) {
             launchCodexAppServerContinuation(taskID: t.id, threadID: session,
                                               prompt: prompt, effort: t.armedEffort)
             return
         }
+        if t.engine == .codex { processBackedCodexTasks.insert(t.id) }
         launch(taskID: t.id, binary: binary, engine: t.engine, folder: t.folder,
                prompt: prompt, model: t.armedModel, effort: t.armedEffort,
                imagesJPEG: imagesJPEG, resumeSession: session,
@@ -215,6 +234,7 @@ extension AgentTaskManager {
         let markerID = UUID()
         t.log.append(AgentLogEntry(id: markerID, title: "› " + prompt, mono: false))
         tasks.append(t)
+        if engine == .codex { processBackedCodexTasks.insert(taskID) }
         launch(taskID: taskID, binary: binary, engine: engine, folder: folder,
                prompt: prompt, model: nil, effort: nil,
                imagesJPEG: imagesJPEG, resumeSession: session,
@@ -271,6 +291,8 @@ extension AgentTaskManager {
     /// to hand the *next* press on to whatever comes after stopping.
     @discardableResult
     func cancel(taskID: UUID) -> Bool {
+        // A Codex turn on the shared app-server has no process of its own to signal.
+        if runs[taskID] == nil { return cancelAppServerTurn(taskID: taskID) }
         guard let run = runs[taskID],
               tasks.first(where: { $0.id == taskID })?.isRunning == true,
               !run.cancelRequested else { return false }
@@ -282,6 +304,35 @@ extension AgentTaskManager {
             // directly; its exit watch files the cancel.
             kill(pid, SIGTERM)
         }
+        return true
+    }
+
+    /// Stop a Codex turn that runs on the shared app-server: ask the server to
+    /// interrupt it (best effort), then settle the task as cancelled here so the
+    /// card never depends on the server answering.
+    private func cancelAppServerTurn(taskID: UUID) -> Bool {
+        guard let i = taskIndex(taskID), tasks[i].isRunning,
+              tasks[i].engine == .codex else { return false }
+        var task = tasks[i]
+        if let threadID = task.sessionID {
+            CodexAppServerBridge.shared.interruptTurn(threadID: threadID)
+            CodexAppServerBridge.shared.abandonTurn(threadID: threadID)
+            CodexAppServerBridge.shared.dropApprovals(threadID: threadID)
+        }
+        let prompt = appServerPrompts.removeValue(forKey: taskID) ?? task.prompt
+        // The user said stop, so nothing queued behind this turn restarts it.
+        pendingFollowUps[taskID] = nil
+        task.finishedAt = Date()
+        task.activity = nil
+        task.outcome = .cancelled
+        task.failureReason = nil
+        let partial = task.result.trimmingCharacters(in: .whitespacesAndNewlines)
+        let answer = partial.isEmpty
+            ? L("agent.cancelled")
+            : L("agent.cancelled") + "\n" + partial
+        task.exchanges.append(AgentExchange(prompt: prompt, answer: answer))
+        tasks[i] = task
+        onSettled?(task)
         return true
     }
 
@@ -368,6 +419,7 @@ extension AgentTaskManager {
         guard let i = taskIndex(taskID), !tasks[i].isRunning else { return }
         tasks.remove(at: i)
         pendingFollowUps[taskID] = nil
+        processBackedCodexTasks.remove(taskID)
     }
 
     /// Clear only successfully completed work from the roster. Failed,
@@ -385,16 +437,24 @@ extension AgentTaskManager {
         NSWorkspace.shared.open(folder)
     }
 
+    /// AppleScript that opens Terminal in `path`. The path is single-quoted for
+    /// the shell first, so `$(...)`, backticks and `$VAR` in a folder name stay
+    /// inert, and only then escaped for the AppleScript string that carries it.
+    static func terminalCdScript(for path: String) -> String {
+        let shellQuoted = "'" + path.replacingOccurrences(of: "'", with: "'\\''") + "'"
+        let scriptEscaped = shellQuoted
+            .replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "\"", with: "\\\"")
+        return "tell application \"Terminal\"\nactivate\ndo script \"cd \(scriptEscaped)\"\nend tell"
+    }
+
     /// NotchFlow intentionally sends permission handling back to the terminal
     /// rather than attempting to answer an agent's approval request itself.
     /// Open Terminal in the run's working directory so the relevant session is
     /// immediately discoverable without changing the run's approval state.
     func openTerminalForPermission(taskID: UUID) {
         guard let task = tasks.first(where: { $0.id == taskID }) else { return }
-        let escapedPath = task.folder.path
-            .replacingOccurrences(of: "\\", with: "\\\\")
-            .replacingOccurrences(of: "\"", with: "\\\"")
-        let source = "tell application \"Terminal\"\nactivate\ndo script \"cd \\\"\(escapedPath)\\\"\"\nend tell"
+        let source = Self.terminalCdScript(for: task.folder.path)
         var error: NSDictionary?
         NSAppleScript(source: source)?.executeAndReturnError(&error)
         if error != nil, let terminal = NSWorkspace.shared.urlForApplication(
@@ -412,10 +472,7 @@ extension AgentTaskManager {
             terminal.activate(options: [.activateIgnoringOtherApps])
             return
         }
-        let escapedPath = approval.folder.path
-            .replacingOccurrences(of: "\\", with: "\\\\")
-            .replacingOccurrences(of: "\"", with: "\\\"")
-        let source = "tell application \"Terminal\"\nactivate\ndo script \"cd \\\"\(escapedPath)\\\"\"\nend tell"
+        let source = Self.terminalCdScript(for: approval.folder.path)
         var error: NSDictionary?
         NSAppleScript(source: source)?.executeAndReturnError(&error)
         if error != nil, let terminal = NSWorkspace.shared.urlForApplication(

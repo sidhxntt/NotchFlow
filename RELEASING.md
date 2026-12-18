@@ -25,12 +25,14 @@ Before merging an app change into `main`:
   `bash Tests/verify_next_release_version.sh`.
 - Confirm the product promise remains true: the trial is exactly seven
   24-hour periods; after it expires every product capability is blocked until
-  a valid Lemon Squeezy license is activated; a valid paid license is
+  a valid Dodo Payments license is activated; a valid paid license is
   perpetual and includes future NotchFlow updates.
-- Configure the bundled non-secret Lemon checkout URL plus expected store,
-  product, and variant identifiers. The checkout URL must be HTTPS and every
-  identifier must be non-zero. Never place a Lemon API token or webhook secret
-  in the app or repository.
+- Configure the bundled non-secret Dodo Payments checkout URL, product ID and
+  environment in `NotchFlow/Resources/input.json`. The checkout URL must be
+  HTTPS, the product ID must start with `pdt_`, and the environment must be
+  `live` for a release (`Tests/verify_release_metadata.sh` enforces this).
+  Never place a Dodo Payments API key or webhook secret in the app or
+  repository.
 - Publish the exact tracked [Privacy Policy](PRIVACY.md) at
   `https://www.notch.website/privacy`, verify the live page matches this file,
   and only then advertise the in-app Privacy link. This repository does not
@@ -149,7 +151,7 @@ the app.
 Watch the **Release** workflow in GitHub Actions. When it finishes, download
 the published DMG on a clean Apple-silicon Mac and confirm Gatekeeper opens
 it. Also inspect the ZIP fallback and test a fresh trial, a fully blocked
-expired trial, a valid Lemon activation, and a signed in-app update.
+expired trial, a valid Dodo Payments activation, and a signed in-app update.
 
 ## Protecting `main`
 

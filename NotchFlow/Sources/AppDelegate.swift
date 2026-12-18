@@ -35,6 +35,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var licenseObserver: AnyCancellable?
     private var agenticModeObserver: AnyCancellable?
     private var productServicesStarted = false
+    /// True once the product has run in this process and then been torn down by
+    /// a blocked entitlement. Starting it a second time in the same process would
+    /// register every observer in `startProductServices` again, so the next
+    /// unblock relaunches the app instead (see `applyEntitlement`).
+    private var productServicesWereSuspended = false
+    private var relaunchInFlight = false
     /// Retains the explicit Dot Dock artwork. AppKit's default tile can re-read
     /// the bundle icon after an accessory app becomes regular, so Dot owns the
     /// tile content directly; Original removes the view and restores default
@@ -1015,9 +1021,42 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func applyEntitlement(_ state: LicenseState, service: LicenseService) {
         if state.allowsProductServices {
+            if productServicesWereSuspended {
+                relaunchForCleanStart()
+                return
+            }
             startProductServices()
         } else if state.shouldPresentRestrictedSettings {
             suspendProductServices()
+        }
+    }
+
+    /// The trial expired (or the license was refused) while the app was running,
+    /// and the user has now activated. `startProductServices` adds its
+    /// NotificationCenter observers without keeping their tokens, so running it
+    /// twice in one process would make every handler fire twice. A fresh process
+    /// starts once, cleanly; the single-instance guard retires this one.
+    private func relaunchForCleanStart() {
+        guard !relaunchInFlight else { return }
+        relaunchInFlight = true
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.createsNewApplicationInstance = true
+        NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL,
+                                           configuration: configuration) { _, error in
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    if error == nil {
+                        NSApp.terminate(nil)
+                    } else {
+                        // The relaunch could not start. Running with doubled
+                        // observers is better than leaving a paying user with
+                        // no notch at all, so start in place.
+                        self.relaunchInFlight = false
+                        self.productServicesWereSuspended = false
+                        self.startProductServices()
+                    }
+                }
+            }
         }
     }
 
@@ -1048,6 +1087,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
         productServicesStarted = false
+        productServicesWereSuspended = true
 
         ProductRuntimeSuspension(
             cancelModelWork: { [weak self] in

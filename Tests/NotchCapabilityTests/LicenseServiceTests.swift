@@ -196,6 +196,101 @@ final class LicenseServiceTests: XCTestCase {
         XCTAssertEqual(store.string(for: .validationResult), "valid")
     }
 
+    func testReactivatingAnAlreadyActivatedMacReusesItsSeat() async throws {
+        let store = try activatedStore()
+        let client = StubLicenseClient()
+        client.validation = .valid
+        client.activation = .success(instanceID: "lki_second", identity: expectedIdentity())
+        let service = makeService(store: store, client: client)
+        await service.resolveInitialState()
+
+        try await service.activate(key: licenseKey, email: "owner@example.com")
+
+        XCTAssertEqual(service.state, .licensed)
+        XCTAssertEqual(store.string(for: .instanceID), instanceID,
+                       "A Mac that already holds a valid activation must not take a second seat.")
+        XCTAssertTrue(client.deactivationRequests.isEmpty)
+    }
+
+    func testARefusedDifferentKeyKeepsTheHeldSeat() async throws {
+        let store = try activatedStore()
+        let client = StubLicenseClient()
+        client.validation = .valid
+        client.activation = .rejected(error: "That license key does not exist.")
+        let service = makeService(store: store, client: client)
+        await service.resolveInitialState()
+
+        do {
+            try await service.activate(key: "MISTYPED-KEY", email: "owner@example.com")
+            XCTFail("A refused key must throw")
+        } catch {}
+
+        XCTAssertTrue(client.deactivationRequests.isEmpty,
+                      "A mistyped key must never release the working license's seat.")
+        XCTAssertEqual(store.string(for: .instanceID), instanceID)
+        XCTAssertEqual(service.state, .licensed)
+    }
+
+    func testActivatingADifferentKeyReleasesTheHeldSeatAfterwards() async throws {
+        let store = try activatedStore()
+        let client = StubLicenseClient()
+        client.validation = .valid
+        client.deactivation = .success
+        client.activation = .success(instanceID: "lki_second", identity: expectedIdentity())
+        let service = makeService(store: store, client: client)
+        await service.resolveInitialState()
+
+        try await service.activate(key: "ANOTHER-KEY", email: "owner@example.com")
+
+        XCTAssertEqual(client.deactivationRequests.first,
+                       .init(key: licenseKey, instanceID: instanceID))
+        XCTAssertEqual(store.string(for: .instanceID), "lki_second")
+    }
+
+    func testAnOldSeatThatCouldNotBeReleasedIsRetriedOnTheNextLaunch() async throws {
+        let store = try activatedStore()
+        let client = StubLicenseClient()
+        client.validation = .valid
+        client.activation = .success(instanceID: "lki_second", identity: expectedIdentity())
+        client.deactivationError = URLError(.notConnectedToInternet)
+        let service = makeService(store: store, client: client)
+        await service.resolveInitialState()
+
+        try await service.activate(key: "ANOTHER-KEY", email: "owner@example.com")
+        XCTAssertEqual(service.pendingSeatReleases(),
+                       [PendingSeatRelease(key: licenseKey, instanceID: instanceID)],
+                       "An old seat Dodo never heard about must be remembered, not orphaned.")
+
+        // Still offline at the next launch: the seat stays pending.
+        let stillOffline = makeService(store: store, client: client)
+        await stillOffline.resolveInitialState()
+        XCTAssertEqual(stillOffline.pendingSeatReleases().count, 1)
+
+        // Online again: Dodo answers and the record is dropped.
+        client.deactivationError = nil
+        client.deactivation = .success
+        client.deactivationRequests = []
+        let relaunched = makeService(store: store, client: client)
+        await relaunched.resolveInitialState()
+        XCTAssertEqual(client.deactivationRequests, [.init(key: licenseKey, instanceID: instanceID)])
+        XCTAssertTrue(relaunched.pendingSeatReleases().isEmpty)
+        XCTAssertEqual(store.string(for: .instanceID), "lki_second")
+    }
+
+    func testAReleasedOldSeatLeavesNothingPending() async throws {
+        let store = try activatedStore()
+        let client = StubLicenseClient()
+        client.validation = .valid
+        client.deactivation = .success
+        client.activation = .success(instanceID: "lki_second", identity: expectedIdentity())
+        let service = makeService(store: store, client: client)
+        await service.resolveInitialState()
+
+        try await service.activate(key: "ANOTHER-KEY", email: "owner@example.com")
+
+        XCTAssertTrue(service.pendingSeatReleases().isEmpty)
+    }
+
     func testDeactivatingCurrentMacClearsLicenseAndReturnsExpiredTrialToBlocked() async throws {
         let oldTrial = Date(timeIntervalSince1970: 1_000_000_000)
         let store = try activatedStore(trialStart: oldTrial)
@@ -406,6 +501,7 @@ private final class StubLicenseClient: LicenseClient, @unchecked Sendable {
     var validation: LicenseValidationResult = .invalid(error: "Not configured")
     var deactivation: LicenseDeactivationResult = .rejected(error: "Not configured")
     var validationError: Error?
+    var deactivationError: Error?
     var deactivationRequests: [DeactivationRequest] = []
 
     func activate(key: String, instanceName: String) async throws -> LicenseActivationResult {
@@ -419,6 +515,7 @@ private final class StubLicenseClient: LicenseClient, @unchecked Sendable {
 
     func deactivate(key: String, instanceID: String) async throws -> LicenseDeactivationResult {
         deactivationRequests.append(.init(key: key, instanceID: instanceID))
+        if let deactivationError { throw deactivationError }
         return deactivation
     }
 }

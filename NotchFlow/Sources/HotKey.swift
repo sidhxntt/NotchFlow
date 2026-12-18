@@ -1532,12 +1532,13 @@ enum SelectedTextCapture {
     private static let copyProbeInterval: TimeInterval = 0.006
 
     private static func postCopyShortcut() -> Bool {
+        let copyKey = LayoutKeyCode.forCommandShortcut("c", fallback: kVK_ANSI_C)
         guard let source = CGEventSource(stateID: .combinedSessionState),
               let down = CGEvent(keyboardEventSource: source,
-                                 virtualKey: CGKeyCode(kVK_ANSI_C),
+                                 virtualKey: copyKey,
                                  keyDown: true),
               let up = CGEvent(keyboardEventSource: source,
-                               virtualKey: CGKeyCode(kVK_ANSI_C),
+                               virtualKey: copyKey,
                                keyDown: false)
         else { return false }
         down.flags = .maskCommand
@@ -2108,5 +2109,43 @@ struct AppShortcutReference {
                 editable(.detach),
             ]),
         ]
+    }
+}
+
+/// The virtual key code that types a letter on the CURRENT keyboard layout.
+///
+/// A `CGEvent` carries a key *position*, not a letter. `kVK_ANSI_C` is where C
+/// sits on a QWERTY board; on Dvorak that key types J, so a synthesized Command-C
+/// built from the constant arrives as Command-J and the copy never happens. This
+/// asks the active layout which key produces the letter while Command is held
+/// (so a layout such as "Dvorak - QWERTY Command" resolves to the key its
+/// shortcuts really use) and falls back to the ANSI position when it cannot tell.
+enum LayoutKeyCode {
+    static func forCommandShortcut(_ character: String, fallback: Int) -> CGKeyCode {
+        guard let source = TISCopyCurrentKeyboardLayoutInputSource()?.takeRetainedValue(),
+              let raw = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData)
+        else { return CGKeyCode(fallback) }
+        let layoutData = Unmanaged<CFData>.fromOpaque(raw).takeUnretainedValue() as Data
+        let commandState = UInt32((cmdKey >> 8) & 0xFF)
+        let match: CGKeyCode? = layoutData.withUnsafeBytes { buffer -> CGKeyCode? in
+            guard let layout = buffer.bindMemory(to: UCKeyboardLayout.self).baseAddress else {
+                return nil
+            }
+            for code in UInt16(0)..<UInt16(128) {
+                var deadKeys: UInt32 = 0
+                var length = 0
+                var chars = [UniChar](repeating: 0, count: 4)
+                let status = UCKeyTranslate(layout, code, UInt16(kUCKeyActionDown), commandState,
+                                            UInt32(LMGetKbdType()),
+                                            OptionBits(1 << kUCKeyTranslateNoDeadKeysBit),
+                                            &deadKeys, 4, &length, &chars)
+                if status == noErr, length > 0,
+                   String(utf16CodeUnits: chars, count: length).lowercased() == character {
+                    return CGKeyCode(code)
+                }
+            }
+            return nil
+        }
+        return match ?? CGKeyCode(fallback)
     }
 }

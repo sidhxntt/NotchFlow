@@ -289,9 +289,31 @@ extension NotchModel {
         return true
     }
 
+    /// One modal question before an agent is pointed at a very broad folder.
+    /// Deliberately not remembered: the answer is about this send only.
+    private func confirmBroadAgentFolder(_ folder: URL, scope: String) -> Bool {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "Run an agent in \(scope)?"
+        alert.informativeText = "\(folder.path)\n\nThe agent can read and change files anywhere inside this folder, and some engines run commands without asking. A single project folder is safer."
+        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: "Run Anyway")
+        // Same hold the folder picker uses, so the island does not fold away
+        // under the alert while the pointer is over it.
+        isFolderPickerOpen = true
+        defer { isFolderPickerOpen = false }
+        NSApp.activate(ignoringOtherApps: true)
+        return alert.runModal() == .alertSecondButtonReturn
+    }
+
     private func startAgentRun(folder: URL, prompt: String,
                                openDetail: Bool = false) {
         guard LicenseService.shared.state.allowsProductServices else { return }
+        // A very broad folder (home, a system folder, a whole volume) gets one
+        // explicit question first: some engines run commands there without asking.
+        // Asked before the composer is cleared, so Cancel loses nothing.
+        if case .broad(let scope) = AgentFolderRisk.assess(folder),
+           !confirmBroadAgentFolder(folder, scope: scope) { return }
         // Pass the model pick only if it still belongs to the armed engine —
         // a stale cross-engine leftover would 404 the run.
         let engine = agentArmedEngine
@@ -319,13 +341,21 @@ extension NotchModel {
                     images.compactMap { Self.encodeJPEGForVision($0) }
                 }.value
             }
-            if let taskID = AgentTaskManager.shared.start(
+            let startedID = AgentTaskManager.shared.start(
                 folder: folder, prompt: prompt, engine: engine, model: model,
                 effort: effort, imagesJPEG: jpegs
-            ), openDetail {
+            )
+            if let taskID = startedID, openDetail {
                 withAnimation(.spring(response: 0.42, dampingFraction: 0.82)) {
                     self.agentDetailTaskID = taskID
                 }
+            }
+            if startedID == nil {
+                // Nothing launched (the CLI signed out or was removed since launch,
+                // or Agentic mode went off). Give the typed task back instead of
+                // letting it vanish with the cleared composer.
+                if self.text.isEmpty { self.text = prompt }
+                if self.agentComposeImages.isEmpty { self.agentComposeImages = images }
             }
         }
         text = ""
@@ -409,7 +439,11 @@ extension NotchModel {
         // debounced path left a window (marker already cleared at settle, row
         // not yet on disk) where a crash erased the run without a trace.
         let settledTaskID = task.id
-        saveHistoryNow { AgentTaskManager.clearInFlight(taskID: settledTaskID) }
+        saveHistoryNow { written in
+            // A failed write (full disk, folder not writable) keeps the marker and
+            // the run logs, so the next launch can file the run again.
+            if written { AgentTaskManager.clearInFlight(taskID: settledTaskID) }
+        }
     }
 
     /// Whether the on-screen thread is (or grew out of) an agent run's record.

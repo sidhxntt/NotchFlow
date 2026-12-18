@@ -205,7 +205,10 @@ extension AgentTaskManager {
         }
 
         // Watchdog: terminate a runaway run; cancelled on clean exit.
-        let watchdog = DispatchWorkItem { if p.isRunning { p.terminate() } }
+        let hitCeiling = OnceFlag()
+        let watchdog = DispatchWorkItem {
+            if p.isRunning { _ = hitCeiling.tryFire(); p.terminate() }
+        }
         DispatchQueue.global().asyncAfter(deadline: .now() + Self.timeout, execute: watchdog)
 
         p.terminationHandler = { [weak self] proc in
@@ -217,9 +220,12 @@ extension AgentTaskManager {
             tailer.finishAndDrain()
             Self.appendStderrFile(errURL, to: state)
             let status = proc.terminationStatus
+            // Already fired means the watchdog ended this run, not the CLI.
+            let timedOut = !hitCeiling.tryFire()
             let snapshot = state.finish()
             Task { @MainActor in
-                self?.settle(taskID: taskID, snapshot: snapshot, exitStatus: status)
+                self?.settle(taskID: taskID, snapshot: snapshot, exitStatus: status,
+                             timedOut: timedOut)
             }
         }
 

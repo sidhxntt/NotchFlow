@@ -119,7 +119,8 @@ extension AgentTaskManager {
     /// without its stream ever reaching a terminal event (killed externally,
     /// crashed) — files like a death-with-the-app, resumable from its row.
     func settle(taskID: UUID, snapshot: AgentSnapshot,
-                        exitStatus: Int32, interrupted: Bool = false) {
+                        exitStatus: Int32, interrupted: Bool = false,
+                        timedOut: Bool = false) {
         guard let i = taskIndex(taskID), tasks[i].isRunning,
               let run = runs[taskID] else {
             // A settle that lands here leaves NO exchange and NO history row —
@@ -142,6 +143,11 @@ extension AgentTaskManager {
 
         if run.cancelRequested {
             t.outcome = .cancelled
+        } else if timedOut {
+            // The watchdog ended the run. Whatever it had printed is kept as the
+            // result, but it must not read as a finished job.
+            t.outcome = .failure
+            t.failureReason = "Stopped after reaching NotchFlow's 30-minute limit for one round. Send a follow-up to continue."
         } else if interrupted {
             t.outcome = .failure
             t.failureReason = L("agent.interrupted")
