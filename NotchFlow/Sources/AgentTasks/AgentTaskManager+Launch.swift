@@ -86,11 +86,28 @@ extension AgentTaskManager {
             // Bash/Edit/Write/NotebookEdit — the Claude equivalent of the Codex
             // path's app-server approval callbacks, and the reason a
             // NotchFlow-launched Claude run asks before it executes or mutates.
-            // The user's own ~/.claude/settings.json is never touched; Claude
-            // Code merges this file on top of it for this process only, and the
-            // flag rides EVERY spawn because flags don't carry across --resume.
-            // Empty (so: unchanged behaviour) if the socket could not be opened.
-            args += ClaudeHookBridge.shared.launchArguments()
+            // Claude Code merges this file on top of the user's own settings
+            // for this process only, and the flag rides EVERY spawn because
+            // flags don't carry across --resume.
+            //
+            // Empty when the approval socket could not be opened (a home path
+            // too long for a socket address, a support folder on a volume that
+            // refuses sockets). The run must not start then: Bash and the web
+            // tools are pre-authorized above, so without the gate they would
+            // run with no one asked at all. Refused with the reason instead.
+            let approvalGate = ClaudeHookBridge.shared.launchArguments()
+            guard !approvalGate.isEmpty else {
+                let cause = ClaudeHookBridge.shared.lastError ?? "unknown error"
+                settle(taskID: taskID,
+                       snapshot: AgentSnapshot(
+                           finalMessage: "",
+                           failure: Self.spawnFailureReason(
+                               engine, "NotchFlow's approval gate could not start: \(cause). The run was not started, because its commands would have run without asking"),
+                           stderrTail: "", sawTerminal: false),
+                       exitStatus: 1)
+                return
+            }
+            args += approvalGate
             // A follow-up resumes the persisted session (that's why the agent
             // path never passes --no-session-persistence). Flags don't carry
             // over from the resumed session, so everything above rides again.

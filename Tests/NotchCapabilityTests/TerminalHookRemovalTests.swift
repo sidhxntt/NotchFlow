@@ -85,6 +85,46 @@ final class TerminalHookRemovalTests: XCTestCase {
     }
 }
 
+final class TerminalApprovalRoutingTests: XCTestCase {
+    private func lookup(_ table: [Int32: (String, Int32)]) -> (Int32) -> (name: String, parent: Int32)? {
+        { pid in table[pid].map { (name: $0.0, parent: $0.1) } }
+    }
+
+    func testAHookUnderAnSSHLoginIsRemote() {
+        let table: [Int32: (String, Int32)] = [
+            500: ("python3", 400), 400: ("claude", 300), 300: ("zsh", 200),
+            200: ("sshd-session", 100), 100: ("sshd", 1)
+        ]
+        XCTAssertTrue(TerminalApprovalRouting.hasRemoteLoginAncestor(pid: 500, lookup: lookup(table)))
+    }
+
+    func testAHookInALocalTerminalIsNotRemote() {
+        let table: [Int32: (String, Int32)] = [
+            500: ("python3", 400), 400: ("claude", 300), 300: ("zsh", 250),
+            250: ("login", 200), 200: ("Terminal", 1)
+        ]
+        XCTAssertFalse(TerminalApprovalRouting.hasRemoteLoginAncestor(pid: 500, lookup: lookup(table)))
+    }
+
+    func testAnUnreadableOrLoopingTreeStops() {
+        XCTAssertFalse(TerminalApprovalRouting.hasRemoteLoginAncestor(pid: 500, lookup: { _ in nil }))
+        let loop: [Int32: (String, Int32)] = [500: ("a", 400), 400: ("b", 500)]
+        XCTAssertFalse(TerminalApprovalRouting.hasRemoteLoginAncestor(pid: 500, lookup: lookup(loop)))
+    }
+
+    func testMoshCounts() {
+        XCTAssertTrue(TerminalApprovalRouting.isRemoteLoginProcess(named: "mosh-server"))
+        XCTAssertFalse(TerminalApprovalRouting.isRemoteLoginProcess(named: "sshfs"))
+    }
+
+    func testAwayOrRemoteHandsBack() {
+        XCTAssertFalse(TerminalApprovalRouting.handsBackToTerminal(screenLocked: false, onConsole: true, remote: false))
+        XCTAssertTrue(TerminalApprovalRouting.handsBackToTerminal(screenLocked: true, onConsole: true, remote: false))
+        XCTAssertTrue(TerminalApprovalRouting.handsBackToTerminal(screenLocked: false, onConsole: false, remote: false))
+        XCTAssertTrue(TerminalApprovalRouting.handsBackToTerminal(screenLocked: false, onConsole: true, remote: true))
+    }
+}
+
 final class TerminalHookConsentTests: XCTestCase {
     func testAStoredAnswerWins() {
         XCTAssertEqual(TerminalHookConsent.effective(stored: .declined, notchFlowEntriesPresent: true), .declined)

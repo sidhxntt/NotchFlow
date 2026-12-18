@@ -135,6 +135,50 @@ public enum HookConfigurationRepair {
     }
 }
 
+/// Whether a permission request from a session started in a terminal should be
+/// handed straight back to that terminal's own prompt instead of becoming a
+/// card nobody is there to see.
+///
+/// The global hooks send every Terminal prompt to the notch first, and the
+/// terminal shows its own prompt only after the hook gives up — up to five
+/// minutes for Claude Code, thirty for Codex. That is right for someone at the
+/// Mac and wrong for:
+///  - a session run over SSH (or mosh): the person is at another machine and
+///    is waiting at the terminal for a prompt that does not come;
+///  - a locked screen, or a login session that is not the one on the console
+///    (fast user switching): no one can see or click the card.
+/// In those cases the request is not queued, and the hook falls back at once.
+/// Sessions NotchFlow launched itself are not covered: they have no terminal
+/// to fall back to, so their card waits for the user to come back.
+public enum TerminalApprovalRouting {
+    /// Process names that mean "this terminal belongs to a remote login".
+    /// `sshd-session` is what newer OpenSSH forks per connection; `p_comm` is
+    /// truncated to 16 bytes, which still fits every name here.
+    public static func isRemoteLoginProcess(named name: String) -> Bool {
+        name == "sshd" || name.hasPrefix("sshd-") || name == "mosh-server"
+    }
+
+    /// Walks from `pid` up through its parents. `lookup` returns a process's
+    /// name and parent, or nil when it cannot be read; the walk stops there,
+    /// at launchd (pid 1), on a loop, or after 64 steps.
+    public static func hasRemoteLoginAncestor(pid: Int32,
+                                              lookup: (Int32) -> (name: String, parent: Int32)?) -> Bool {
+        var current = pid
+        var visited = Set<Int32>()
+        for _ in 0..<64 {
+            guard current > 1, visited.insert(current).inserted,
+                  let process = lookup(current) else { return false }
+            if isRemoteLoginProcess(named: process.name) { return true }
+            current = process.parent
+        }
+        return false
+    }
+
+    public static func handsBackToTerminal(screenLocked: Bool, onConsole: Bool, remote: Bool) -> Bool {
+        screenLocked || !onConsole || remote
+    }
+}
+
 /// Whether the user agreed to let NotchFlow add its hooks to the Claude Code
 /// and Codex configuration files in their home folder (`~/.claude/settings.json`,
 /// `~/.codex/hooks.json`). Nil means not asked yet: nothing is written to

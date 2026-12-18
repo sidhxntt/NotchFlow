@@ -136,8 +136,10 @@ final class ClaudeHookBridge: ObservableObject {
                                                     withIntermediateDirectories: true)
             try Self.writeScript(to: scriptURL, socketPath: socketURL.path)
             try Self.writeSettings(to: settingsURL, scriptPath: scriptURL.path)
-            // The user's own settings file is edited only with their consent.
-            if CodexTerminalHookBridge.resolveTerminalHookConsent() == .allowed {
+            // The user's own settings file is edited only with their consent,
+            // and never pointed at a Python that would open an install dialog.
+            if CodexTerminalHookBridge.resolveTerminalHookConsent() == .allowed,
+               PythonRuntime.isAvailable {
                 Self.ensureGlobalPermissionHook(scriptPath: scriptURL.path)
             }
             listenFD = try Self.bindListener(at: socketURL.path)
@@ -189,10 +191,18 @@ final class ClaudeHookBridge: ObservableObject {
     }
 
     /// The flags a NotchFlow-launched `claude` invocation needs for its tool
-    /// calls to reach the notch. Empty when the listener could not start — the
-    /// run then behaves exactly as it did before this existed (see "fail open").
+    /// calls to reach the notch. Empty when the listener could not start, with
+    /// the reason in `lastError`; the launcher then refuses the run (APR-09),
+    /// because a run whose tools are pre-authorized must not start ungated.
     func launchArguments() -> [String] {
         startIfNeeded()
+        // Without the Command Line Tools `/usr/bin/python3` is a stub that opens
+        // an install dialog and exits, so every gated call would show the dialog
+        // and then run unasked (APR-12). Refuse the gate, which refuses the run.
+        guard PythonRuntime.isAvailable else {
+            lastError = "Python 3 is not available. Install the Xcode Command Line Tools (xcode-select --install)"
+            return []
+        }
         guard isAvailable, let settings = Self.settingsURL,
               FileManager.default.fileExists(atPath: settings.path) else { return [] }
         return ["--settings", settings.path]
@@ -201,7 +211,8 @@ final class ClaudeHookBridge: ObservableObject {
     /// Adds the Terminal `PermissionRequest` entry right after the user agrees,
     /// rather than at the next launch.
     func installGlobalPermissionHookIfAllowed() {
-        guard TerminalHookConsent.stored() == .allowed, let scriptURL = Self.scriptURL else { return }
+        guard TerminalHookConsent.stored() == .allowed, PythonRuntime.isAvailable,
+              let scriptURL = Self.scriptURL else { return }
         Self.ensureGlobalPermissionHook(scriptPath: scriptURL.path)
     }
 
@@ -243,6 +254,11 @@ final class ClaudeHookBridge: ObservableObject {
             return
         }
         guard let request = ClaudeHookRequest.decode(line) else { return }
+        // A Terminal session's prompt (PermissionRequest) goes straight back to
+        // that terminal when the user is away or not at this Mac (APR-11):
+        // closing without an answer makes the hook print nothing, and Claude
+        // Code shows its own prompt at once instead of after five minutes.
+        if request.event == .permissionRequest, TerminalPresence.handsBack(connection) { return }
         let identity = ConnectionIdentity()
         // `DispatchQueue.main.async`, not `Task { @MainActor }`: these two hops
         // MUST arrive in this order, and only the queue guarantees that. A
@@ -309,6 +325,22 @@ final class ClaudeHookBridge: ObservableObject {
         queue.resolve(id: id)
         AgentSessionActivityStore.shared.record(marker: .transportEnded(for: approval))
         publishQueue()
+    }
+
+    /// Returns every pending Terminal (`PermissionRequest`) card to its own
+    /// terminal prompt: the screen was locked or the user switched away while
+    /// they waited, so no one is going to click them here. The hook sees the
+    /// connection end without an answer and Claude Code asks in the terminal.
+    /// Cards for runs NotchFlow launched stay: they have no terminal to ask in.
+    func handBackTerminalRequests() {
+        let ids = events.filter { $0.value == .permissionRequest }.map(\.key)
+        for id in ids {
+            guard let connection = connections.removeValue(forKey: id) else { continue }
+            events.removeValue(forKey: id)
+            connection.handBack()
+            queue.resolve(id: id)
+        }
+        if !ids.isEmpty { publishQueue() }
     }
 
     /// Whether a `Read`'s target sits inside the session's own working
@@ -545,8 +577,12 @@ final class ClaudeHookBridge: ObservableObject {
         // Guarded by a file test: if NotchFlow and its support folder are removed,
         // a bare `python3 <missing file>` exits 2, which Claude Code reads as a
         // blocking hook error. The guard makes a missing script a silent no-op.
+        // `xcode-select -p` fails when no developer tools are installed, which
+        // is exactly when `/usr/bin/python3` would open an install dialog on
+        // every prompt (APR-12); then the hook does nothing and Claude asks in
+        // the terminal as it would without NotchFlow.
         let quotedScript = shellSingleQuoted(scriptPath)
-        let command = "if [ -f \(quotedScript) ]; then /usr/bin/python3 \(quotedScript) permission; fi"
+        let command = "if [ -f \(quotedScript) ] && /usr/bin/xcode-select -p >/dev/null 2>&1; then /usr/bin/python3 \(quotedScript) permission; fi"
         var hooks = configuration["hooks"] as? [String: Any] ?? [:]
         var groups = hooks["PermissionRequest"] as? [Any] ?? []
         func commands(_ group: Any) -> [String] {
@@ -736,6 +772,83 @@ final class HookConnection: @unchecked Sendable {
         closed = true
         Darwin.close(fd)
     }
+
+    /// End the conversation without an answer, so the hook falls back to the
+    /// CLI's own prompt. Shuts the socket down rather than closing it: the
+    /// connection's own thread still owns the fd (see the type comment).
+    func handBack() {
+        lock.lock(); defer { lock.unlock() }
+        guard !closed else { return }
+        shutdown(fd, SHUT_RDWR)
+    }
+
+    /// The process on the other end (the hook), from the kernel.
+    func peerProcessID() -> pid_t? {
+        lock.lock(); defer { lock.unlock() }
+        guard !closed else { return nil }
+        var pid: pid_t = 0
+        var length = socklen_t(MemoryLayout<pid_t>.size)
+        guard getsockopt(fd, SOL_LOCAL, LOCAL_PEERPID, &pid, &length) == 0, pid > 0 else { return nil }
+        return pid
+    }
+}
+
+/// Whether anyone can see and answer a Terminal approval on this Mac right
+/// now. See `TerminalApprovalRouting` for the rules; this is the part that asks
+/// the system.
+enum TerminalPresence {
+    /// True when the request on `connection` should go back to its terminal.
+    /// Safe off the main thread: it reads the session dictionary and walks the
+    /// hook's process ancestry with `sysctl`, nothing else.
+    static func handsBack(_ connection: HookConnection) -> Bool {
+        let session = CGSessionCopyCurrentDictionary() as? [String: Any] ?? [:]
+        let screenLocked = (session["CGSSessionScreenIsLocked"] as? Bool) ?? false
+        // Missing key: assume on console rather than refuse every card.
+        let onConsole = (session["kCGSSessionOnConsoleKey"] as? Bool) ?? true
+        let remote = connection.peerProcessID().map {
+            TerminalApprovalRouting.hasRemoteLoginAncestor(pid: $0, lookup: processInfo)
+        } ?? false
+        return TerminalApprovalRouting.handsBackToTerminal(screenLocked: screenLocked,
+                                                           onConsole: onConsole, remote: remote)
+    }
+
+    private static func processInfo(_ pid: Int32) -> (name: String, parent: Int32)? {
+        var info = kinfo_proc()
+        var size = MemoryLayout<kinfo_proc>.stride
+        var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
+        guard sysctl(&mib, u_int(mib.count), &info, &size, nil, 0) == 0, size > 0 else { return nil }
+        let name = withUnsafeBytes(of: info.kp_proc.p_comm) { raw in
+            String(decoding: raw.prefix { $0 != 0 }, as: UTF8.self)
+        }
+        return (name, info.kp_eproc.e_ppid)
+    }
+}
+
+/// Whether `/usr/bin/python3` is a real interpreter rather than the stub that
+/// opens the "install the command line developer tools" dialog. The hooks are
+/// Python, so without it NotchFlow must not point anything at them.
+@MainActor
+enum PythonRuntime {
+    private static var confirmed = false
+
+    /// Rechecked until it is true once, so installing the tools while the app
+    /// runs is picked up without a relaunch.
+    static var isAvailable: Bool {
+        if confirmed { return true }
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/xcode-select")
+        process.arguments = ["-p"]
+        let output = Pipe()
+        process.standardOutput = output
+        process.standardError = FileHandle.nullDevice
+        do { try process.run() } catch { return false }
+        process.waitUntilExit()
+        guard process.terminationStatus == 0 else { return false }
+        let directory = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        confirmed = FileManager.default.isExecutableFile(atPath: directory + "/usr/bin/python3")
+        return confirmed
+    }
 }
 
 /// The approval surface's shared input and sound state, fed by all three
@@ -752,8 +865,25 @@ final class AgentApprovalAttention {
 
     private var gate = ApprovalInputGate()
     private var sound = ApprovalSoundLimiter()
+    private var awayObservers: [NSObjectProtocol] = []
 
-    private init() {}
+    private init() {
+        // Terminal cards waiting when the user locks the screen or switches to
+        // another login go back to their terminals (APR-11). Registered here,
+        // which the first card to arrive brings into being.
+        let handBack: @Sendable (Notification) -> Void = { _ in
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    ClaudeHookBridge.shared.handBackTerminalRequests()
+                    CodexTerminalHookBridge.shared.handBackTerminalRequests()
+                }
+            }
+        }
+        awayObservers.append(DistributedNotificationCenter.default().addObserver(
+            forName: Notification.Name("com.apple.screenIsLocked"), object: nil, queue: nil, using: handBack))
+        awayObservers.append(NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.sessionDidResignActiveNotification, object: nil, queue: nil, using: handBack))
+    }
 
     /// Monotonic: a wall-clock change must neither unlock the buttons early nor
     /// leave them dead until the clock catches up.

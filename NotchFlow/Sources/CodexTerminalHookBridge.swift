@@ -332,6 +332,9 @@ final class CodexTerminalHookBridge: ObservableObject {
             return fileManager.fileExists(atPath: home.appendingPathComponent(name).path,
                                           isDirectory: &isDirectory) && isDirectory.boolValue
         }
+        // Every hook here runs `/usr/bin/python3`; without developer tools that
+        // is the stub that opens an install dialog each time (APR-12).
+        guard PythonRuntime.isAvailable else { return }
         if folderExists(".claude") {
             try? writeManagedHook(claudeLifecycleHookScriptContents, to: claudeLifecycleHookScriptURL)
         }
@@ -608,6 +611,10 @@ final class CodexTerminalHookBridge: ObservableObject {
             return
         }
         guard let request = CodexTerminalHookRequest.decode(line) else { return }
+        // Away from the Mac, or on it over SSH: answer nothing, and the hook
+        // falls back to the terminal's own prompt now rather than after its
+        // thirty-minute wait (APR-11, `TerminalApprovalRouting`).
+        if TerminalPresence.handsBack(connection) { return }
         let identity = TerminalConnectionIdentity()
         DispatchQueue.main.async {
             MainActor.assumeIsolated { bridge.enqueue(request, connection: connection, identity: identity) }
@@ -628,6 +635,17 @@ final class CodexTerminalHookBridge: ObservableObject {
         AgentSessionActivityStore.shared.recordApproval(approval)
         publishQueue()
         playApprovalPing()
+    }
+
+    /// Every card here belongs to a terminal session; see
+    /// `ClaudeHookBridge.handBackTerminalRequests`.
+    func handBackTerminalRequests() {
+        let ids = Array(connections.keys)
+        for id in ids {
+            connections.removeValue(forKey: id)?.handBack()
+            queue.resolve(id: id)
+        }
+        if !ids.isEmpty { publishQueue() }
     }
 
     /// The hook process ended without an answer — a cancelled or killed run. The
