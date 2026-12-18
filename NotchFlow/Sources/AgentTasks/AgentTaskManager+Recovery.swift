@@ -379,10 +379,8 @@ extension AgentTaskManager {
     /// doubles as the recovery record: on relaunch it replays through the same
     /// parser as if the stream had never stopped.
     nonisolated static var runLogsDirectory: URL {
-        FileManager.default.urls(for: .applicationSupportDirectory,
-                                 in: .userDomainMask).first!
-            .appendingPathComponent("Notch", isDirectory: true)
-            .appendingPathComponent("AgentRunLogs", isDirectory: true)
+        // Beside history, in NotchFlow's own folder (STO-03).
+        AppSupportPaths.historyDirectory.appendingPathComponent("AgentRunLogs", isDirectory: true)
     }
 
     nonisolated static func stdoutLogURL(taskID: UUID) -> URL {

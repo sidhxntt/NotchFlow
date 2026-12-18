@@ -77,3 +77,106 @@ public struct TokenLedger: Sendable {
         try data.write(to: url, options: .atomic)
     }
 }
+
+
+/// Moves NotchFlow's history out of the folder it inherited.
+///
+/// History, its images and the agent run logs were kept in
+/// `~/Library/Application Support/Notch/`, the folder name of the upstream app
+/// NotchFlow grew from, while every other NotchFlow file lives in
+/// `Application Support/NotchFlow/`. Another app built on the same upstream
+/// would read and write the same files (STO-03). This copies them into
+/// NotchFlow's own folder once.
+///
+/// The rules, each pinned by `LegacyStorageMigrationTests`:
+/// - Copy, never move. The old folder may belong to that other app, so it is
+///   left exactly as it was.
+/// - An item already present in the new folder wins and is never overwritten;
+///   only items missing there are copied.
+/// - Each item is copied under a temporary name and renamed into place, so a
+///   crash mid-copy never leaves a half-copied archive under the real name.
+/// - All or nothing: if any copy fails, the copies made in this attempt are
+///   removed and the app keeps using the old folder for this launch. Nothing
+///   is lost, and the next launch tries again from the old folder, which is
+///   still the only up-to-date copy.
+public enum LegacyStorageMigration {
+    /// The items that lived in the old folder.
+    public static let items = ["history.json", "HistoryImages", "AgentRunLogs"]
+
+    public enum Outcome: Equatable, Sendable {
+        /// Nothing in the old folder needed copying.
+        case nothingToMigrate
+        /// These items were copied into the new folder.
+        case migrated([String])
+        /// A copy failed; the old folder stays in use. Carries the reason.
+        case failed(String)
+    }
+
+    public struct Result: Equatable, Sendable {
+        /// The folder history, images and run logs are read from and written
+        /// to for this launch.
+        public let directory: URL
+        public let outcome: Outcome
+    }
+
+    /// Copies what is missing from `legacy` into `current` and says which
+    /// folder to use. `copy` is injectable so a failing copy can be tested.
+    public static func migrate(
+        from legacy: URL,
+        to current: URL,
+        items: [String] = items,
+        fileManager: FileManager = .default,
+        copy: (URL, URL) throws -> Void = { try FileManager.default.copyItem(at: $0, to: $1) }
+    ) -> Result {
+        let pending = items.filter { name in
+            fileManager.fileExists(atPath: legacy.appendingPathComponent(name).path)
+                && !fileManager.fileExists(atPath: current.appendingPathComponent(name).path)
+        }
+        guard !pending.isEmpty else { return Result(directory: current, outcome: .nothingToMigrate) }
+
+        var copied: [URL] = []
+        do {
+            try fileManager.createDirectory(at: current, withIntermediateDirectories: true)
+            for name in pending {
+                let source = legacy.appendingPathComponent(name)
+                let destination = current.appendingPathComponent(name)
+                let staging = current.appendingPathComponent(".\(name).migrating")
+                try? fileManager.removeItem(at: staging)
+                do {
+                    try copy(source, staging)
+                    try fileManager.moveItem(at: staging, to: destination)
+                } catch {
+                    try? fileManager.removeItem(at: staging)
+                    throw error
+                }
+                copied.append(destination)
+            }
+        } catch {
+            for destination in copied { try? fileManager.removeItem(at: destination) }
+            return Result(directory: legacy, outcome: .failed(error.localizedDescription))
+        }
+        return Result(directory: current, outcome: .migrated(pending))
+    }
+}
+
+extension AppSupportPaths {
+    /// `~/Library/Application Support/Notch`, where history lived before.
+    public static var legacyHistoryDirectory: URL? {
+        FileManager.default
+            .urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
+            .appendingPathComponent("Notch", isDirectory: true)
+    }
+
+    /// The folder that holds `history.json`, `HistoryImages` and
+    /// `AgentRunLogs` for this launch. Resolved once, on first use, by copying
+    /// anything still only in the legacy folder into NotchFlow's own; if that
+    /// copy fails the legacy folder is used instead, so nothing is lost.
+    /// Swift initialises a static `let` exactly once even under concurrent
+    /// first access, so the migration cannot run twice.
+    public static let historyDirectory: URL = {
+        let current = appDirectory
+            ?? FileManager.default.temporaryDirectory.appendingPathComponent(directoryName, isDirectory: true)
+        guard let legacy = legacyHistoryDirectory else { return current }
+        return LegacyStorageMigration.migrate(from: legacy, to: current).directory
+    }()
+}
