@@ -1,4 +1,5 @@
 import Foundation
+import UniformTypeIdentifiers
 
 public enum ClipboardContent: Equatable, Hashable, Sendable {
     case text(String)
@@ -260,8 +261,61 @@ public enum ClipboardSecretShape {
         if text.contains(where: \.isNumber) { classes += 1 }
         if text.contains(where: { !$0.isLetter && !$0.isNumber }) { classes += 1 }
         if classes >= 3 { return true }
-        // A long run of letters and digits with no vowel-like rhythm is a token
-        // (hex digests, base64 keys); a long plain word is not.
+        // A long unbroken run of letters and digits is a token (hex digests,
+        // base64 keys); no ordinary word mixes two classes over 24 characters.
         return text.count >= 24 && classes >= 2
+    }
+}
+
+/// Whether the selected-text shortcut may borrow the clipboard for its
+/// Command-C probe (CLP-04). The probe snapshots every representation of every
+/// item and writes them back afterwards. That is cheap for text, but an image
+/// copied from an editor is often only promised, so reading it makes the editor
+/// render it on the spot (a long hang for a large canvas), and a file promise
+/// cannot be written back at all. When the clipboard holds any of those, or a
+/// great many items (a large Finder selection), the probe is skipped and the
+/// capture relies on Accessibility alone, leaving the clipboard untouched.
+public enum SelectionProbePolicy {
+    public static let maxItems = 16
+
+    public static func canSnapshot(itemTypes: [[String]]) -> Bool {
+        guard itemTypes.count <= maxItems else { return false }
+        return !itemTypes.joined().contains(where: isCostly)
+    }
+
+    /// What the source app's answer to the probe means (CLP-05). Command-C does
+    /// not always copy text: Finder copies the selected file and writes its
+    /// name as plain text beside it, a canvas app copies shapes. Only a real
+    /// text answer is a selection; a file name is not.
+    public static func selection(types: [String], string: String?) -> String? {
+        guard !types.contains(ClipboardContentKind.fileURLType),
+              let string, !string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        else { return nil }
+        return string
+    }
+
+    /// How long after a timed-out probe a clipboard change is still taken for
+    /// the source app's own late copy (CLP-03): a slow web app or a remote
+    /// desktop can answer Command-C after the probe gave up and restored.
+    public static let lateCopyWindow: TimeInterval = 1.5
+
+    /// Whether a clipboard change seen after the probe gave up is that late copy
+    /// rather than the user's. It is, when nobody pressed a key or clicked since
+    /// the probe sent Command-C. `secondsSinceUserInput` comes from the event
+    /// system and includes the probe's own key press, which is as old as the
+    /// probe and so never counts as newer.
+    public static func isLateProbeCopy(secondsSinceUserInput: TimeInterval,
+                                       secondsSinceProbe: TimeInterval) -> Bool {
+        secondsSinceProbe <= lateCopyWindow
+            && secondsSinceUserInput >= secondsSinceProbe - 0.05
+    }
+
+    private static func isCostly(_ identifier: String) -> Bool {
+        let lowered = identifier.lowercased()
+        // NSFilePromiseProvider and the legacy files-promise type.
+        if lowered.contains("promise") { return true }
+        guard let type = UTType(identifier) else { return false }
+        return type.conforms(to: .image) || type.conforms(to: .pdf)
+            || type.conforms(to: .audiovisualContent)
     }
 }

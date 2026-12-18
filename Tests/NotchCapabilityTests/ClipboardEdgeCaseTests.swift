@@ -164,4 +164,38 @@ final class ClipboardEdgeCaseTests: XCTestCase {
             XCTAssertFalse(ClipboardSecretShape.looksLikeSecret(note), note)
         }
     }
+
+    // MARK: CLP-03, CLP-04, CLP-05 the selected-text probe
+
+    func testTextOnlyClipboardsAreSafeToSnapshot() {
+        XCTAssertTrue(SelectionProbePolicy.canSnapshot(itemTypes: []))
+        XCTAssertTrue(SelectionProbePolicy.canSnapshot(itemTypes: [
+            ["public.utf8-plain-text", "public.rtf", "public.html"],
+        ]))
+    }
+
+    func testImagesPromisesAndHugeSelectionsSkipTheProbe() {
+        XCTAssertFalse(SelectionProbePolicy.canSnapshot(itemTypes: [["public.utf8-plain-text", "public.tiff"]]))
+        XCTAssertFalse(SelectionProbePolicy.canSnapshot(itemTypes: [["com.adobe.pdf"]]))
+        XCTAssertFalse(SelectionProbePolicy.canSnapshot(itemTypes: [["com.apple.NSFilePromiseItemMetaData"]]))
+        XCTAssertFalse(SelectionProbePolicy.canSnapshot(
+            itemTypes: Array(repeating: ["public.file-url"], count: SelectionProbePolicy.maxItems + 1)))
+    }
+
+    func testFinderCopyIsNoSelection() {
+        XCTAssertNil(SelectionProbePolicy.selection(
+            types: ["public.file-url", "public.utf8-plain-text"], string: "Invoice.pdf"))
+        XCTAssertNil(SelectionProbePolicy.selection(types: ["com.example.shapes"], string: nil))
+        XCTAssertNil(SelectionProbePolicy.selection(types: ["public.utf8-plain-text"], string: "  \n"))
+        XCTAssertEqual(SelectionProbePolicy.selection(types: ["public.utf8-plain-text"], string: "hello"), "hello")
+    }
+
+    func testALateChangeWithNoInputSinceTheProbeIsTheProbesCopy() {
+        // Only the probe's own key press, 0.6 s ago.
+        XCTAssertTrue(SelectionProbePolicy.isLateProbeCopy(secondsSinceUserInput: 0.6, secondsSinceProbe: 0.6))
+        // The user pressed a key 0.1 s ago: their own copy.
+        XCTAssertFalse(SelectionProbePolicy.isLateProbeCopy(secondsSinceUserInput: 0.1, secondsSinceProbe: 0.6))
+        // Too long after the probe to be its answer.
+        XCTAssertFalse(SelectionProbePolicy.isLateProbeCopy(secondsSinceUserInput: 5, secondsSinceProbe: 3))
+    }
 }

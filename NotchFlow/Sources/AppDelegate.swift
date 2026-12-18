@@ -189,6 +189,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// rather than start a second round.
     private var isCapturingSelection = false
 
+    /// The selected-text shortcut found Accessibility missing and already took
+    /// the user to its privacy pane once this launch.
+    private var accessibilityPaneShownThisLaunch = false
+
     /// Mouse monitors behind `updatePanelPointerGate`.
     private var panelPointerMonitors: [Any] = []
 
@@ -1438,8 +1442,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 action(selectedText, triggerPoint, sourceApplication)
             case .permissionRequired:
                 unavailable()
-                // A previous denial suppresses macOS's one-time alert. Always take the
-                // user to the exact privacy pane as the deterministic recovery path.
+                // A previous denial suppresses macOS's one-time alert, so the
+                // exact privacy pane is the deterministic recovery path. It opens
+                // once per launch: after that one explanation a press stays
+                // quiet instead of throwing System Settings up every time (CLP-07).
+                guard !self.accessibilityPaneShownThisLaunch else { return }
+                self.accessibilityPaneShownThisLaunch = true
                 guard let url = URL(string:
                     "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
                 else { return }
