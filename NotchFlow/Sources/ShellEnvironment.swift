@@ -33,22 +33,48 @@ enum ShellEnvironment {
     /// transient (for example during a PATH-manager update), so caching it would
     /// make every CLI look missing until relaunch.
     private nonisolated(unsafe) static var cachedPATH: String?
+    /// When the last probe failed. A failure is retried, but not on every call:
+    /// `pathDirs` is reachable from a SwiftUI render, and a shell setup that
+    /// fails slowly (an rc file that blocks until the watchdog) would otherwise
+    /// stall every render that asks.
+    private nonisolated(unsafe) static var lastFailedProbe: Date?
+    private static let failedProbeRetryInterval: TimeInterval = 30
 
     /// The user's shell `PATH`, split into directories. Probed once per process
     /// (a login+interactive shell costs ~100-300ms), so warm it off-main via
-    /// `warmUp()` — the CLI services already do at launch.
+    /// `warmUp()` — the CLI services already do at launch. Until a probe
+    /// succeeds, the answer is `fallbackDirs`, so a CLI in a standard location is
+    /// still found while the user's own shell setup cannot be read.
     static var pathDirs: [String] {
         lock.lock()
         if let cached = cachedPATH {
             lock.unlock()
             return cached.split(separator: ":").map(String.init)
         }
-        lock.unlock()
-        let probed = probePATH()
-        if let probed {
-            lock.lock(); cachedPATH = probed; lock.unlock()
+        if let failed = lastFailedProbe,
+           Date().timeIntervalSince(failed) < failedProbeRetryInterval {
+            lock.unlock()
+            return fallbackDirs
         }
-        return (probed ?? "").split(separator: ":").map(String.init)
+        lock.unlock()
+        if let probed = probePATH() {
+            lock.lock(); cachedPATH = probed; lastFailedProbe = nil; lock.unlock()
+            return probed.split(separator: ":").map(String.init)
+        }
+        lock.lock(); lastFailedProbe = Date(); lock.unlock()
+        return fallbackDirs
+    }
+
+    /// launchd's PATH plus the places CLI installers put binaries by default.
+    private static var fallbackDirs: [String] {
+        let home = NSHomeDirectory()
+        let dirs = (ProcessInfo.processInfo.environment["PATH"] ?? "")
+            .split(separator: ":").map(String.init)
+            + ["/opt/homebrew/bin", "/usr/local/bin", "\(home)/.local/bin",
+               "\(home)/.bun/bin", "\(home)/.volta/bin", "\(home)/.npm-global/bin",
+               "\(home)/bin", "/usr/bin", "/bin"]
+        var seen = Set<String>()
+        return dirs.filter { !$0.isEmpty && seen.insert($0).inserted }
     }
 
     /// Probe the PATH off the main thread.
@@ -59,12 +85,43 @@ enum ShellEnvironment {
     /// An interactive rc file may print banners, so the value is fenced in markers
     /// rather than read as the whole of stdout, and a watchdog bounds a shell that
     /// decides to block (this is reachable from a SwiftUI render).
+    ///
+    /// Shells are tried in order (see `probeCandidates`): the user's login shell
+    /// when it speaks POSIX-style `-ilc` (nushell, xonsh and elvish do not), then
+    /// zsh the same way, then zsh as a login shell without its interactive rc
+    /// file, which still gets `.zprofile` (Homebrew's `shellenv`) when `.zshrc`
+    /// blocks, prompts, or `exec`s tmux.
     private static func probePATH() -> String? {
-        let shell = ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/zsh"
+        let loginShell = ProcessInfo.processInfo.environment["SHELL"]
+        for candidate in probeCandidates(loginShell: loginShell) {
+            if let path = probePATH(shell: candidate.shell, flags: candidate.flags,
+                                    timeout: candidate.timeout) {
+                return path
+            }
+        }
+        return nil
+    }
+
+    private static func probeCandidates(loginShell: String?)
+        -> [(shell: String, flags: String, timeout: TimeInterval)] {
+        let posixStyle: Set<String> = ["sh", "bash", "zsh", "dash", "ksh", "mksh", "fish"]
+        var candidates: [(shell: String, flags: String, timeout: TimeInterval)] = []
+        if let loginShell, posixStyle.contains(URL(fileURLWithPath: loginShell).lastPathComponent),
+           FileManager.default.isExecutableFile(atPath: loginShell) {
+            candidates.append((loginShell, "-ilc", 10))
+        }
+        if !candidates.contains(where: { $0.shell == "/bin/zsh" }) {
+            candidates.append(("/bin/zsh", "-ilc", 10))
+        }
+        candidates.append(("/bin/zsh", "-lc", 5))
+        return candidates
+    }
+
+    private static func probePATH(shell: String, flags: String, timeout: TimeInterval) -> String? {
         let begin = "__NOTCH_PATH__", end = "__NOTCH_END__"
         let p = Process()
         p.executableURL = URL(fileURLWithPath: shell)
-        p.arguments = ["-ilc", "printf '\\n\(begin)%s\(end)\\n' \"$PATH\""]
+        p.arguments = [flags, "printf '\\n\(begin)%s\(end)\\n' \"$PATH\""]
         var env = ProcessInfo.processInfo.environment
         if env["HOME"] == nil { env["HOME"] = NSHomeDirectory() }
         // A dumb terminal keeps prompt frameworks (p10k's instant prompt, starship)
@@ -73,14 +130,39 @@ enum ShellEnvironment {
         p.environment = env
         let out = Pipe()
         p.standardOutput = out
-        p.standardError = Pipe()
+        p.standardError = FileHandle.nullDevice
         p.standardInput = FileHandle.nullDevice
         do { try p.run() } catch { return nil }
-        let watchdog = DispatchWorkItem { if p.isRunning { p.terminate() } }
-        DispatchQueue.global().asyncAfter(deadline: .now() + 10, execute: watchdog)
-        let data = out.fileHandleForReading.readDataToEndOfFile()
-        p.waitUntilExit()
-        watchdog.cancel()
+
+        // Read without ever waiting on the pipe's other end. An rc file that
+        // starts a daemon (an ssh or gpg agent, a version manager's server)
+        // hands it this stdout, and `readDataToEndOfFile` then waits for that
+        // daemon to exit, which is never. An interactive shell also ignores
+        // SIGTERM, so the deadline ends it with SIGKILL.
+        let fd = out.fileHandleForReading.fileDescriptor
+        _ = fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK)
+        var data = Data()
+        var buffer = [UInt8](repeating: 0, count: 16_384)
+        func drain() {
+            while true {
+                let count = read(fd, &buffer, buffer.count)
+                guard count > 0 else { return }
+                data.append(buffer, count: count)
+            }
+        }
+        let deadline = Date().addingTimeInterval(timeout)
+        while p.isRunning {
+            drain()
+            if Date() >= deadline {
+                p.terminate()
+                usleep(200_000)
+                if p.isRunning { kill(p.processIdentifier, SIGKILL) }
+                break
+            }
+            usleep(20_000)
+        }
+        drain()
+        try? out.fileHandleForReading.close()
         guard let text = String(data: data, encoding: .utf8),
               let lo = text.range(of: begin),
               let hi = text.range(of: end, range: lo.upperBound..<text.endIndex)

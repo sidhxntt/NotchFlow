@@ -113,7 +113,15 @@ extension AgentTaskManager {
     /// round one's (codex `exec resume -i`; claude's stream-json vision blocks
     /// work the same under `--resume`).
     func followUp(taskID: UUID, prompt: String, imagesJPEG: [Data] = []) {
-        guard LicenseService.shared.state.allowsProductServices else { return }
+        guard LicenseService.shared.state.allowsProductServices else {
+            // The card is still on screen while running rounds finish after a
+            // license block; say why the line went nowhere instead of eating it.
+            if LicenseBlockGraceStatus.shared.isActive, let i = taskIndex(taskID) {
+                tasks[i].log.append(AgentLogEntry(
+                    id: UUID(), title: L("agent.followUp.refusedForLicense", prompt), mono: false))
+            }
+            return
+        }
         guard NotchCapabilityStore.shared.agenticModeEnabled else { return }
         guard let i = taskIndex(taskID) else {
             DiagnosticsLog.shared.record(provider: "Agent", kind: "agent-followup-dropped")
@@ -343,6 +351,19 @@ extension AgentTaskManager {
     /// no completion race can launch another round.
     func suspendForLicenseBlock() {
         suspendAgentRuntime()
+    }
+
+    /// The first step of a license block while rounds are still running (see
+    /// `LicenseBlockGrace`): the running rounds may finish, but a line queued
+    /// behind one would start a new round, so it is dropped now. Its marker
+    /// stays in the trail with a note, so the instruction is not silently lost.
+    func dropQueuedFollowUpsForLicenseBlock() {
+        for (taskID, queued) in pendingFollowUps where !queued.isEmpty {
+            guard let i = taskIndex(taskID) else { continue }
+            tasks[i].log.append(AgentLogEntry(id: UUID(), title: L("agent.followUp.droppedForLicense"),
+                                              mono: false))
+        }
+        pendingFollowUps.removeAll()
     }
 
     /// Agentic mode is a complete opt-out from app-owned agents and approval

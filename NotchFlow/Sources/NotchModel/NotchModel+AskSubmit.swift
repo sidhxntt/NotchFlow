@@ -294,7 +294,10 @@ extension NotchModel {
     }
 
     func submit(hideUserBubble: Bool = false) {
-        guard LicenseService.shared.state.allowsProductServices else { return }
+        guard LicenseService.shared.state.allowsProductServices else {
+            explainLicenseBlockForNewWork()
+            return
+        }
         guard NotchCapabilityStore.shared.agenticModeEnabled else { return }
         // A line the user actually typed ends the shortcut's one-shot character —
         // from here the thread is an ordinary conversation, so the follow-up input

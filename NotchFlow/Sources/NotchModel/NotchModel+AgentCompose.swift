@@ -266,7 +266,10 @@ extension NotchModel {
 
     @discardableResult
     func submitAgent(openDetail: Bool = false) -> Bool {
-        guard LicenseService.shared.state.allowsProductServices else { return false }
+        guard LicenseService.shared.state.allowsProductServices else {
+            explainLicenseBlockForNewWork()
+            return false
+        }
         guard NotchCapabilityStore.shared.agenticModeEnabled else { return false }
         var prompt = text.trimmingCharacters(in: .whitespacesAndNewlines)
         // Attached images alone are a valid task — a screenshot of the bug IS

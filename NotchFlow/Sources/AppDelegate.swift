@@ -41,6 +41,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// unblock relaunches the app instead (see `applyEntitlement`).
     private var productServicesWereSuspended = false
     private var relaunchInFlight = false
+    /// Ticks while running work finishes after a license block (LIC-02).
+    private var licenseGraceTimer: Timer?
     /// Retains the explicit Dot Dock artwork. AppKit's default tile can re-read
     /// the bundle icon after an accessory app becomes regular, so Dot owns the
     /// tile content directly; Original removes the view and restores default
@@ -258,6 +260,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // services are unavailable, so it must exist while the state is still
         // checking and after a trial expires.
         installMenuBar()
+
+        // Settings are a real macOS Settings scene. Keep the notch out of the
+        // transition: opening preferences must never replace a conversation or
+        // expand the island just to configure the app. Registered here, outside
+        // the entitlement boundary, because restricted Settings → About is the
+        // only route to Buy and Activate: a launch that is blocked from the start
+        // never runs `startProductServices`, and the menu's Buy and Activate
+        // items post this notification. `SettingsWindowController` itself narrows
+        // the window to About while the license is blocked.
+        NotificationCenter.default.addObserver(
+            forName: .openSettingsRequested,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                guard let self else { return }
+                SettingsWindowController.shared.present(model: self.model)
+            }
+        }
+
+        // The trial's expiry timer is a sleeping task; re-read the trial clock
+        // on wake so a trial that ran out while the lid was shut is blocked
+        // before the first request after wake.
+        NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification,
+            object: nil,
+            queue: .main
+        ) { _ in
+            MainActor.assumeIsolated { LicenseService.shared.reevaluateTrial() }
+        }
+
         let license = LicenseService.shared
         licenseObserver = license.$committedState
             .removeDuplicates()
@@ -425,6 +458,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if OnboardingService.shared.showIntro, let screen = preferredScreen() {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
                 guard let self else { return }
+                // Not over a presentation or a full-screen app: the intro stays
+                // pending and plays on a later launch instead.
+                guard !IntroAnimation.shouldDefer(on: screen) else { return }
                 NSApp.activate(ignoringOtherApps: true)
                 IntroAnimation.shared.play(on: screen, veiled: { [weak self] in
                     // Once the veil is opaque the resting island is invisible
@@ -812,20 +848,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
 
-        // Settings are a real macOS Settings scene. Keep the notch out of the
-        // transition: opening preferences must never replace a conversation or
-        // expand the island just to configure the app.
-        NotificationCenter.default.addObserver(
-            forName: .openSettingsRequested,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor in
-                guard let self else { return }
-                SettingsWindowController.shared.present(model: self.model)
-            }
-        }
-
         // The app menu's "Check for Updates…" command (see `NotchFlowApp`'s
         // `.commands`) routes here: open Settings → About and start a manual check.
         NotificationCenter.default.addObserver(
@@ -1028,14 +1050,87 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func applyEntitlement(_ state: LicenseState, service: LicenseService) {
         if state.allowsProductServices {
+            // Activated while running work was still finishing: nothing was torn
+            // down, so the product simply carries on.
+            endLicenseGrace(stopped: 0)
+            LicenseBlockGraceStatus.shared.clear()
             if productServicesWereSuspended {
                 relaunchForCleanStart()
                 return
             }
             startProductServices()
         } else if state.shouldPresentRestrictedSettings {
+            suspendProductServicesAfterRunningWork()
+        }
+    }
+
+    // MARK: - License block grace (LIC-02)
+
+    /// The block takes effect for new work at once: every entry point (Ask,
+    /// agent start, follow-up, resume, prompt shortcut) reads the license state
+    /// itself. Work already running is not killed on the spot, because a SIGTERM
+    /// in the middle of an agent's edit leaves the repository half changed.
+    /// Instead it gets up to `LicenseBlockGrace.limit` to finish, the notch stays
+    /// up so its cards and approvals can still be answered, and Settings → About
+    /// says what is happening. The full suspension runs when the last round ends
+    /// or at the deadline, whichever comes first.
+    private func suspendProductServicesAfterRunningWork() {
+        guard productServicesStarted else {
+            suspendProductServices()
+            return
+        }
+        let status = LicenseBlockGraceStatus.shared
+        guard !status.isActive else { return }
+        let running = runningProductWork()
+        guard running > 0 else {
+            suspendProductServices()
+            return
+        }
+        // Queued follow-ups are new work, so they go now rather than at the end.
+        AgentTaskManager.shared.dropQueuedFollowUpsForLicenseBlock()
+        let now = Date()
+        status.begin(LicenseBlockGrace(startedAt: now), runningWork: running, now: now)
+        presentRestrictedSettings()
+        licenseGraceTimer?.invalidate()
+        licenseGraceTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.advanceLicenseGrace() }
+        }
+    }
+
+    private func advanceLicenseGrace() {
+        let status = LicenseBlockGraceStatus.shared
+        guard let grace = status.grace else {
+            endLicenseGrace(stopped: 0)
+            return
+        }
+        let now = Date()
+        let running = runningProductWork()
+        switch grace.step(runningWork: running, now: now) {
+        case .keepWaiting:
+            status.update(runningWork: running, now: now)
+        case .finished:
+            endLicenseGrace(stopped: 0)
+            suspendProductServices()
+        case .deadlineReached:
+            endLicenseGrace(stopped: running)
             suspendProductServices()
         }
+    }
+
+    /// Stops the grace timer. `stopped` is recorded for the license card only
+    /// when a grace was actually running.
+    private func endLicenseGrace(stopped: Int) {
+        licenseGraceTimer?.invalidate()
+        licenseGraceTimer = nil
+        if LicenseBlockGraceStatus.shared.isActive {
+            LicenseBlockGraceStatus.shared.end(stopped: stopped)
+        }
+    }
+
+    /// Agent runs (CLI processes and Codex app-server turns) plus Ask rounds
+    /// still streaming, on screen or detached.
+    private func runningProductWork() -> Int {
+        AgentTaskManager.shared.runningTasks.count + model.roundsInFlight
     }
 
     /// The trial expired (or the license was refused) while the app was running,
@@ -1113,8 +1208,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.panelMetrics.removeAll()
                 // Close any AppKit/SwiftUI product window not owned by one of the
                 // explicit controllers above. Restricted Settings is presented
-                // only after this sweep.
-                NSApp.windows.forEach { $0.close() }
+                // only after this sweep. Two kinds of window are not product
+                // surfaces and are left to their owners: the status item's own
+                // window (closing it can take the menu bar icon, the only route
+                // back to Buy and Activate, off screen) and open/save panels,
+                // which are cancelled so a modal session ends the normal way
+                // instead of losing its window underneath it.
+                for window in NSApp.windows {
+                    if let panel = window as? NSSavePanel {
+                        if panel.isVisible { panel.cancel(nil) }
+                    } else if !Self.isStatusBarWindow(window) {
+                        window.close()
+                    }
+                }
             },
             removeProductEntryPoints: { [weak self] in
                 self?.removeProductEntryPointsForLicenseBlock()
@@ -1123,6 +1229,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self?.presentRestrictedSettings()
             }
         ).execute()
+    }
+
+    /// AppKit hosts each status item's button in a private `NSStatusBarWindow`
+    /// that is listed in `NSApp.windows` like any other window.
+    private static func isStatusBarWindow(_ window: NSWindow) -> Bool {
+        NSStringFromClass(type(of: window)).contains("StatusBar")
     }
 
     /// The only recovery surface for an expired trial or invalid license. This

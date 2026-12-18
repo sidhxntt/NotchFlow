@@ -57,6 +57,12 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     func suspendForLicenseBlock() {
         // The status item is also the recovery path for an expired trial: its
         // menu presents Buy / Activate while every product surface is closed.
+        // `apply()` alone is a no-op while `statusItem` is set, so an item whose
+        // window was closed by the block's window sweep would stay invisible.
+        // Rebuild it in that case.
+        if let button = statusItem?.button, button.window?.isVisible != true {
+            remove()
+        }
         apply()
     }
 
@@ -102,8 +108,22 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
 
-        guard LicenseService.shared.state.allowsProductServices else {
-            menu.addItem(item(L("license.buy"), #selector(openSettings)))
+        let license = LicenseService.shared.state
+        guard license.allowsProductServices else {
+            // Without the notch this menu is the whole app, so it says why the
+            // notch is missing before offering the way back (LCH-06).
+            for line in Self.restrictedStatusLines(for: license) {
+                let status = NSMenuItem(title: line, action: nil, keyEquivalent: "")
+                status.isEnabled = false
+                menu.addItem(status)
+            }
+            menu.addItem(.separator())
+            if case .blocked = license {
+                menu.addItem(item(L("license.buy"), #selector(buyNotchFlow)))
+                menu.addItem(item(L("menuBar.license.activate"), #selector(openAbout)))
+            } else {
+                menu.addItem(item(L("menuBar.about"), #selector(openAbout)))
+            }
             menu.addItem(.separator())
             menu.addItem(item(L("menuBar.quit"), #selector(quit)))
             return
@@ -169,6 +189,38 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         quit.keyEquivalent = "q"
         quit.keyEquivalentModifierMask = [.command]
         menu.addItem(quit)
+    }
+
+    /// Short, disabled lines that explain a missing notch: still checking (often
+    /// behind a Keychain prompt), locked and why, or locked while running work
+    /// finishes. Menu items do not wrap, so each line stays short.
+    private static func restrictedStatusLines(for state: LicenseState) -> [String] {
+        switch state {
+        case .checking:
+            return [L("license.checking"),
+                    L("menuBar.license.checking.notch"),
+                    L("menuBar.license.checking.keychain")]
+        case .blocked(let reason):
+            var lines: [String]
+            switch reason {
+            case .trialExpired: lines = [L("license.blocked.title")]
+            case .licenseInvalid: lines = [L("menuBar.license.invalid")]
+            case .secureStorageUnavailable: lines = [L("menuBar.license.keychain"),
+                                                     L("menuBar.license.checking.keychain")]
+            case .configurationUnavailable: lines = [L("menuBar.license.configuration")]
+            case .activationRequired: lines = [L("menuBar.license.activationRequired")]
+            }
+            let grace = LicenseBlockGraceStatus.shared
+            if grace.isActive {
+                lines.append(L("menuBar.license.grace", Int64(grace.runningWork),
+                               Int64(grace.minutesRemaining)))
+            } else {
+                lines.append(L("menuBar.license.locked.notch"))
+            }
+            return lines
+        case .trial, .licensed:
+            return []
+        }
     }
 
     /// The recently-used models, same list the in-panel ⌘⇧I picker shows, with
