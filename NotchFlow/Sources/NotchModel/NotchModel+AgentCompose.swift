@@ -558,10 +558,14 @@ extension NotchModel {
         // debounced path left a window (marker already cleared at settle, row
         // not yet on disk) where a crash erased the run without a trace.
         let settledTaskID = task.id
+        let filedRounds = task.exchanges.count
         saveHistoryNow { written in
             // A failed write (full disk, folder not writable) keeps the marker and
-            // the run logs, so the next launch can file the run again.
-            if written { AgentTaskManager.clearInFlight(taskID: settledTaskID) }
+            // the run logs, so the next launch can file the run again. The round
+            // count keeps a follow-up that already started from losing its own.
+            if written {
+                AgentTaskManager.clearInFlight(taskID: settledTaskID, filedRounds: filedRounds)
+            }
         }
     }
 

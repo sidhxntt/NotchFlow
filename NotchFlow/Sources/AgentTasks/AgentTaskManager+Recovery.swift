@@ -108,8 +108,20 @@ extension AgentTaskManager {
     /// The run's log files go with it: once the row is filed, the bytes are done.
     /// `nonisolated` so the archive write's completion can call it off-main;
     /// file removal and UserDefaults are both thread-safe.
-    nonisolated static func clearInFlight(taskID: UUID) {
-        try? FileManager.default.removeItem(at: inFlightFileURL(taskID: taskID))
+    ///
+    /// `filedRounds` is how many rounds the written history row holds. The
+    /// write finishes off-main, after a queued follow-up may already have
+    /// started the task's NEXT round and written its marker and logs under the
+    /// same task id; a marker that already counts `filedRounds` settled rounds
+    /// belongs to that newer round and is left alone, logs included.
+    nonisolated static func clearInFlight(taskID: UUID, filedRounds: Int? = nil) {
+        let url = inFlightFileURL(taskID: taskID)
+        if let filedRounds, let data = try? Data(contentsOf: url),
+           let marker = try? JSONDecoder().decode(InFlightRun.self, from: data),
+           marker.rounds.count >= filedRounds {
+            return
+        }
+        try? FileManager.default.removeItem(at: url)
         UserDefaults.standard.removeObject(forKey: inFlightKey(taskID))
         removeRunLogs(taskID: taskID)
     }
