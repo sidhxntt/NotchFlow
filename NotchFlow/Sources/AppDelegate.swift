@@ -189,6 +189,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// rather than start a second round.
     private var isCapturingSelection = false
 
+    /// Mouse monitors behind `updatePanelPointerGate`.
+    private var panelPointerMonitors: [Any] = []
+
     /// The app that was frontmost right before the panel opened. The open path
     /// activates Notch (see the `$open` observer) so accessibility-based input
     /// tools can reach the prompt field; this is who gets activation back when
@@ -407,8 +410,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         model.onIslandFrameChange = { [weak self] id, island in
             self?.fitPanel(id, island: island)
+            // The island can grow under a parked pointer (a keyboard summon,
+            // an approval card), so the mouse gate follows the shape too.
+            self?.updatePanelPointerGate()
         }
         rebuildPanels()
+        startPanelPointerGate()
 
         // The one and only first run: the screen goes black, the mark becomes a
         // real 3D object, spins once and flies into the notch — and the panel
@@ -1674,6 +1681,44 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             })
         monitor.start()
         fileDragMonitor = monitor
+    }
+
+    /// Watch the pointer so each panel takes the mouse only over its island
+    /// (DSP-01, `PanelPointerPolicy`). Mouse monitors need no permission. The
+    /// global monitor sees the pointer over other apps (where an ignoring panel
+    /// sends it); the local one sees it over NotchFlow's own windows.
+    private func startPanelPointerGate() {
+        guard panelPointerMonitors.isEmpty else { return }
+        let mask: NSEvent.EventTypeMask = [
+            .mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged,
+            .leftMouseDown, .leftMouseUp, .rightMouseUp, .otherMouseUp,
+        ]
+        if let global = NSEvent.addGlobalMonitorForEvents(matching: mask, handler: { [weak self] _ in
+            MainActor.assumeIsolated { self?.updatePanelPointerGate() }
+        }) {
+            panelPointerMonitors.append(global)
+        }
+        if let local = NSEvent.addLocalMonitorForEvents(matching: mask, handler: { [weak self] event in
+            MainActor.assumeIsolated { self?.updatePanelPointerGate() }
+            return event
+        }) {
+            panelPointerMonitors.append(local)
+        }
+        updatePanelPointerGate()
+    }
+
+    private func updatePanelPointerGate() {
+        let pointer = NSEvent.mouseLocation
+        let buttonHeld = NSEvent.pressedMouseButtons != 0
+        for (id, panel) in panels {
+            let accepts = PanelPointerPolicy.acceptsMouse(
+                pointer: pointer,
+                interactiveRects: model.interactiveScreenRects(on: id),
+                slop: model.isOpen(on: id) ? PanelPointerPolicy.openSlop : PanelPointerPolicy.restingSlop,
+                buttonHeld: buttonHeld,
+                currentlyAccepting: !panel.ignoresMouseEvents)
+            if panel.ignoresMouseEvents == accepts { panel.ignoresMouseEvents = !accepts }
+        }
     }
 
     private func setPanelsHiddenForSecurePrompt(_ hidden: Bool) {
