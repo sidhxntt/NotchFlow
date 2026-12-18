@@ -212,6 +212,28 @@ the update before shipping it widely. An entry that is not a ten-character
 Team ID makes the whole `UpdateTeamIdentifier` value invalid, which turns
 in-app updates off rather than trusting a typo.
 
+## Known licensing limits
+
+These are accepted, not bugs to fix in the app:
+
+- **The trial lives on the Mac, not on a server.** Trial records are Keychain
+  items bound to this device and this macOS user. Deleting NotchFlow's
+  Keychain items, or adding a new macOS user, starts a fresh 7-day trial. Only
+  a server-side trial record per Mac would close this, and for a 7-day trial
+  the cost of running one outweighs the abuse it prevents.
+- **Some seats can only be freed by hand.** A seat taken by an activation whose
+  reply was lost, or held by a Mac that is gone (sold, wiped, migrated), cannot
+  be released from inside the app. The app tells the customer to contact
+  support and quote the activation name, which is that install's ID. Free the
+  seat in the Dodo Payments dashboard under the key's activations.
+- **Owner Macs.** `make install-release` sets `NOTCHFLOW_OWNER_UNLOCK`, which
+  licenses the owner's Macs without a key in that local build only. Releases
+  built by GitHub Actions never set it (`Tests/verify_owner_unlock_local_only.sh`),
+  so a downloaded release on the owner's Mac needs a real key like any other.
+
+Signing material for local work lives in `~/.notchflow-signing` (mode 700),
+outside the repository. CI reads only the GitHub secrets listed above.
+
 ## Protecting `main`
 
 `main` is protected so releases begin only after a pull request is merged. It
