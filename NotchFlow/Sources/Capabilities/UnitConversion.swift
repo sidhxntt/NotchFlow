@@ -195,14 +195,17 @@ public enum UnitConverter {
         to.fromBase(from.toBase(value))
     }
 
-    /// Lenient number reading for a typed value: grouping commas, spaces, and the
-    /// typographic minus are all accepted, so a pasted "1,250" or "−4" just works.
+    /// Lenient number reading for a typed value: grouping commas, spaces, a
+    /// currency sign and the typographic minus are all accepted, so a pasted
+    /// "1,250", "₹1,20,000" or "−4" just works. Commas follow `NumberGrouping`:
+    /// "1,5" is one and a half, and a comma that could mean two things makes the
+    /// value unreadable (nil) rather than silently a different number (UTL-01).
     public static func parse(_ text: String) -> Double? {
-        let cleaned = text
-            .replacingOccurrences(of: ",", with: "")
+        let stripped = String(text.filter { !$0.isCurrencySymbol })
             .replacingOccurrences(of: "−", with: "-")
             .replacingOccurrences(of: " ", with: "")
-        guard !cleaned.isEmpty, let value = Double(cleaned), value.isFinite else { return nil }
+        guard let cleaned = try? NumberGrouping.normalize(stripped),
+              !cleaned.isEmpty, let value = Double(cleaned), value.isFinite else { return nil }
         return value
     }
 

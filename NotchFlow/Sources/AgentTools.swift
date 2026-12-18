@@ -158,9 +158,11 @@ struct CalculateTool: NotchTool {
     Call this for ANY calculation — arithmetic, percentages, tips, unit math, \
     multi-step sums — instead of computing in your head; models make silent \
     mistakes on large or chained numbers. Supports + - * / ^ (power), parentheses, \
-    unary minus, a trailing or inline % (e.g. "18% of 240" → "0.18 * 240"), and \
-    the functions sqrt, abs, ln, log, exp, sin, cos, tan, round, floor, ceil. \
-    Pass the expression as a plain math string in `expression`.
+    unary minus (-2^2 is -4), a trailing or inline % (e.g. "18% of 240" → \
+    "18% * 240"; "200 + 10%" adds ten percent of 200, giving 220), grouping commas \
+    (1,234,567 or 1,20,000), and the functions sqrt, abs, ln, log, exp, sin, cos, \
+    tan, round, floor, ceil. Use a dot for decimals. Pass the expression as a plain \
+    math string in `expression`.
     """
     let schema: [String: Any] = [
         "type": "object",
@@ -188,191 +190,10 @@ struct CalculateTool: NotchTool {
         }
     }
 
-    /// Render a `Double` without a trailing `.0` for whole numbers, and without
-    /// floating-point noise (`0.1 + 0.2` → `0.3`, not `0.30000000000000004`).
-    static func format(_ v: Double) -> String {
-        guard v.isFinite else { return v.isNaN ? "not a number" : (v < 0 ? "-∞" : "∞") }
-        if v == v.rounded() && abs(v) < 1e15 {
-            return String(Int64(v))
-        }
-        // Up to 10 significant decimals, then strip trailing zeros.
-        var s = String(format: "%.10g", v)
-        if s.contains(".") {
-            while s.hasSuffix("0") { s.removeLast() }
-            if s.hasSuffix(".") { s.removeLast() }
-        }
-        return s
-    }
-}
-
-/// A minimal recursive-descent arithmetic evaluator. Grammar (lowest→highest
-/// precedence): `expr = term (('+'|'-') term)*`, `term = factor (('*'|'/') factor)*`,
-/// `factor = power ('^' factor)?` (right-assoc), `power = ('-')? primary`,
-/// `primary = number | '(' expr ')' | func '(' expr ')'`. A trailing/inline `%`
-/// on a number means ÷100. Every failure is a thrown `ParseError` — nothing here
-/// can throw an ObjC exception, so it cannot crash the app on bad input.
-struct ArithmeticParser {
-    struct ParseError: Error { let message: String }
-
-    private let chars: [Character]
-    private var pos = 0
-
-    init(_ input: String) {
-        // Normalize a few common unicode operators the model (or a paste) might emit.
-        let normalized = input
-            .replacingOccurrences(of: "×", with: "*")
-            .replacingOccurrences(of: "÷", with: "/")
-            .replacingOccurrences(of: "−", with: "-") // U+2212 minus
-            .replacingOccurrences(of: ",", with: "")  // thousands separators
-        self.chars = Array(normalized)
-    }
-
-    mutating func evaluate() throws -> Double {
-        let v = try parseExpr()
-        skipSpaces()
-        guard pos == chars.count else {
-            throw ParseError(message: "unexpected '\(chars[pos])' in expression.")
-        }
-        return v
-    }
-
-    // MARK: grammar
-
-    private mutating func parseExpr() throws -> Double {
-        var value = try parseTerm()
-        while true {
-            skipSpaces()
-            guard let op = peek(), op == "+" || op == "-" else { break }
-            advance()
-            let rhs = try parseTerm()
-            value = (op == "+") ? value + rhs : value - rhs
-        }
-        return value
-    }
-
-    private mutating func parseTerm() throws -> Double {
-        var value = try parseFactor()
-        while true {
-            skipSpaces()
-            guard let op = peek(), op == "*" || op == "/" else { break }
-            advance()
-            let rhs = try parseFactor()
-            if op == "/" {
-                guard rhs != 0 else { throw ParseError(message: "division by zero.") }
-                value /= rhs
-            } else {
-                value *= rhs
-            }
-        }
-        return value
-    }
-
-    private mutating func parseFactor() throws -> Double {
-        let base = try parseUnary()
-        skipSpaces()
-        if peek() == "^" {
-            advance()
-            let exp = try parseFactor() // right-associative
-            return pow(base, exp)
-        }
-        return base
-    }
-
-    private mutating func parseUnary() throws -> Double {
-        skipSpaces()
-        if peek() == "-" { advance(); return -(try parseUnary()) }
-        if peek() == "+" { advance(); return try parseUnary() }
-        return try parsePrimary()
-    }
-
-    private mutating func parsePrimary() throws -> Double {
-        skipSpaces()
-        guard let c = peek() else { throw ParseError(message: "expression ended unexpectedly.") }
-
-        if c == "(" {
-            advance()
-            let v = try parseExpr()
-            skipSpaces()
-            guard peek() == ")" else { throw ParseError(message: "missing closing parenthesis.") }
-            advance()
-            return try applyPercent(to: v)
-        }
-
-        if c.isLetter {
-            let fn = readIdentifier()
-            skipSpaces()
-            guard peek() == "(" else { throw ParseError(message: "unknown name '\(fn)'.") }
-            advance()
-            let arg = try parseExpr()
-            skipSpaces()
-            guard peek() == ")" else { throw ParseError(message: "missing ')' after \(fn)().") }
-            advance()
-            return try applyPercent(to: try apply(function: fn, to: arg))
-        }
-
-        if c.isNumber || c == "." {
-            let n = try readNumber()
-            return try applyPercent(to: n)
-        }
-
-        throw ParseError(message: "unexpected '\(c)'.")
-    }
-
-    /// A trailing `%` after a value means "÷100" (so `18%` → 0.18, `50% * 200` → 100).
-    private mutating func applyPercent(to v: Double) throws -> Double {
-        skipSpaces()
-        if peek() == "%" { advance(); return v / 100 }
-        return v
-    }
-
-    private func apply(function fn: String, to x: Double) throws -> Double {
-        switch fn {
-        case "sqrt":
-            guard x >= 0 else { throw ParseError(message: "sqrt of a negative number.") }
-            return x.squareRoot()
-        case "abs":   return abs(x)
-        case "ln":    return Foundation.log(x)
-        case "log":   return Foundation.log10(x)
-        case "exp":   return Foundation.exp(x)
-        case "sin":   return Foundation.sin(x)
-        case "cos":   return Foundation.cos(x)
-        case "tan":   return Foundation.tan(x)
-        case "round": return x.rounded()
-        case "floor": return x.rounded(.down)
-        case "ceil":  return x.rounded(.up)
-        default:      throw ParseError(message: "unknown function '\(fn)'.")
-        }
-    }
-
-    // MARK: lexing
-
-    private mutating func readNumber() throws -> Double {
-        let start = pos
-        var seenDot = false
-        while let c = peek(), c.isNumber || (c == "." && !seenDot) {
-            if c == "." { seenDot = true }
-            advance()
-        }
-        // Optional exponent: 1e3, 2.5E-4
-        if let c = peek(), c == "e" || c == "E" {
-            advance()
-            if let s = peek(), s == "+" || s == "-" { advance() }
-            while let d = peek(), d.isNumber { advance() }
-        }
-        let text = String(chars[start..<pos])
-        guard let value = Double(text) else { throw ParseError(message: "bad number '\(text)'.") }
-        return value
-    }
-
-    private mutating func readIdentifier() -> String {
-        let start = pos
-        while let c = peek(), c.isLetter { advance() }
-        return String(chars[start..<pos]).lowercased()
-    }
-
-    private func peek() -> Character? { pos < chars.count ? chars[pos] : nil }
-    private mutating func advance() { pos += 1 }
-    private mutating func skipSpaces() { while let c = peek(), c == " " || c == "\t" { advance() } }
+    /// The shared rendering, kept here under its old name for the call sites.
+    /// Lives with the parser in `CalculatorInput.swift` so the package tests
+    /// cover it.
+    static func format(_ v: Double) -> String { ArithmeticParser.format(v) }
 }
 
 /// Ask the *user* a clarifying multiple-choice question mid-answer. The one tool

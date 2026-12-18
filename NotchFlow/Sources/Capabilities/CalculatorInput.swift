@@ -169,3 +169,328 @@ public enum CalculatorPreferences {
         return Double(text) == 0 ? String(format: "%.\(places)f", 0.0) : text
     }
 }
+
+// MARK: - Reading typed numbers
+
+/// How the commas in a typed number are read — by the Calculator, the Converter
+/// and the model's `calculate` tool alike (ASK-15, UTL-01).
+///
+/// Stripping every comma read `1,5` as fifteen. Now a comma is only accepted
+/// where it can mean one thing:
+///  - Western grouping, threes all the way: `1,234,567` → `1234567`.
+///  - Indian grouping, a final three after pairs: `1,20,000`, `12,34,56,789`.
+///  - A lone decimal comma that cannot be grouping: `1,5`, `0,25`, `3,1416`.
+/// Anything else (`1,2,3`, `1.234,5`, `12,3456,7`) is refused as ambiguous
+/// rather than guessed, so nothing is silently misread.
+public enum NumberGrouping {
+    public struct AmbiguousNumber: Error, Equatable {
+        public let text: String
+    }
+
+    /// `text` with every comma-bearing number rewritten to plain digits and a
+    /// dot. Everything that is not part of such a number is left as it was.
+    public static func normalize(_ text: String) throws -> String {
+        let chars = Array(text)
+        var out = ""
+        var i = 0
+        while i < chars.count {
+            guard chars[i].isASCIIDigit else {
+                out.append(chars[i])
+                i += 1
+                continue
+            }
+            // A run of digits, commas and dots starting at a digit. A trailing
+            // comma or dot is punctuation, not part of the number.
+            var j = i
+            while j < chars.count, chars[j].isASCIIDigit || chars[j] == "," || chars[j] == "." { j += 1 }
+            while j > i, chars[j - 1] == "," || chars[j - 1] == "." { j -= 1 }
+            out += try normalizeRun(String(chars[i..<j]))
+            i = j
+        }
+        return out
+    }
+
+    /// One number token, e.g. `1,20,000.50`.
+    static func normalizeRun(_ run: String) throws -> String {
+        guard run.contains(",") else { return run }
+        var groups = run.split(separator: ",", omittingEmptySubsequences: false).map(String.init)
+        // A decimal part may only follow the last group.
+        var fraction = ""
+        if let dot = groups[groups.count - 1].firstIndex(of: ".") {
+            fraction = String(groups[groups.count - 1][dot...])
+            groups[groups.count - 1] = String(groups[groups.count - 1][..<dot])
+        }
+        let allDigits = groups.allSatisfy { !$0.isEmpty && $0.allSatisfy(\.isASCIIDigit) }
+        guard allDigits, fraction.filter({ $0 == "." }).count <= 1 else {
+            throw AmbiguousNumber(text: run)
+        }
+        let first = groups[0], last = groups[groups.count - 1]
+        let middle = groups.dropFirst().dropLast()
+        let western = (1...3).contains(first.count) && last.count == 3
+            && middle.allSatisfy { $0.count == 3 }
+        let indian = (1...2).contains(first.count) && last.count == 3 && !middle.isEmpty
+            && middle.allSatisfy { $0.count == 2 }
+        if western || indian { return groups.joined() + fraction }
+        // `1,5` / `0,25`: one comma, no dot, and a tail that is not a group of three.
+        if groups.count == 2, fraction.isEmpty, last.count != 3 {
+            return first + "." + last
+        }
+        throw AmbiguousNumber(text: run)
+    }
+}
+
+private extension Character {
+    var isASCIIDigit: Bool { ("0"..."9").contains(self) }
+}
+
+// MARK: - Evaluating
+
+/// A minimal recursive-descent arithmetic evaluator, shared by the Calculator,
+/// the Converter's value field and the model's `calculate` tool. Grammar (lowest
+/// → highest precedence):
+///
+///     expr    = term (('+'|'-') term)*
+///     term    = unary (('*'|'/') unary)*
+///     unary   = ('-'|'+') unary | power
+///     power   = primary ('^' unary)?          right-associative
+///     primary = number '%'? | '(' expr ')' '%'? | func '(' expr ')' '%'?
+///
+/// Unary minus binds looser than `^`, so `-2^2` is −4 as written on paper, and
+/// `2^-1` still works. A `%` on a value means ÷100, except that `a + b%` and
+/// `a − b%` add or take off b percent *of a* (`200 + 10%` = 220), the way every
+/// desk calculator does. Commas go through `NumberGrouping`; a currency sign in
+/// front of a number (`$`, `₹`, `€`) is ignored. Division by zero, a result too
+/// large to represent, and an undefined result (`ln(-1)`) are errors, never
+/// `inf` or `nan`. Every failure is a thrown `ParseError` — nothing here can
+/// throw an ObjC exception, so it cannot crash the app on bad input.
+public struct ArithmeticParser {
+    public struct ParseError: Error, Equatable {
+        public let message: String
+        public init(message: String) { self.message = message }
+    }
+
+    private let chars: [Character]
+    private let inputError: ParseError?
+    private var pos = 0
+    private var depth = 0
+    /// Set by `applyPercent` when the primary just read ended in `%`, so a term
+    /// can tell whether it was a bare percentage (`10%`) for the `a + b%` rule.
+    private var lastPrimaryWasPercent = false
+
+    /// Deep enough for any sum a person writes; shallow enough that a pasted
+    /// wall of brackets is an error rather than a stack overflow.
+    private static let maxDepth = 64
+
+    public init(_ input: String) {
+        // Normalize a few common unicode operators the model (or a paste) might emit.
+        let operators = input
+            .replacingOccurrences(of: "×", with: "*")
+            .replacingOccurrences(of: "÷", with: "/")
+            .replacingOccurrences(of: "−", with: "-") // U+2212 minus
+        do {
+            chars = Array(try NumberGrouping.normalize(operators))
+            inputError = nil
+        } catch let ambiguous as NumberGrouping.AmbiguousNumber {
+            chars = []
+            inputError = ParseError(
+                message: "\(ambiguous.text) is ambiguous; use a dot for decimals and commas only to group thousands.")
+        } catch {
+            chars = []
+            inputError = ParseError(message: "the expression could not be read.")
+        }
+    }
+
+    public mutating func evaluate() throws -> Double {
+        if let inputError { throw inputError }
+        let v = try parseExpr()
+        skipSpaces()
+        guard pos == chars.count else {
+            throw ParseError(message: "unexpected '\(chars[pos])' in expression.")
+        }
+        guard v.isFinite else {
+            throw ParseError(message: v.isNaN ? "the result is undefined."
+                                              : "the result is too large to show.")
+        }
+        return v
+    }
+
+    /// Render a `Double` without a trailing `.0` for whole numbers, and without
+    /// floating-point noise (`0.1 + 0.2` → `0.3`, not `0.30000000000000004`).
+    public static func format(_ v: Double) -> String {
+        guard v.isFinite else { return v.isNaN ? "not a number" : (v < 0 ? "-∞" : "∞") }
+        if v == v.rounded() && abs(v) < 1e15 {
+            return String(Int64(v))
+        }
+        // Up to 10 significant decimals, then strip trailing zeros (never from
+        // an exponent: "1e+20" must not lose its zero).
+        var s = String(format: "%.10g", v)
+        if s.contains("."), !s.contains("e") {
+            while s.hasSuffix("0") { s.removeLast() }
+            if s.hasSuffix(".") { s.removeLast() }
+        }
+        return s
+    }
+
+    // MARK: grammar
+
+    private mutating func parseExpr() throws -> Double {
+        depth += 1
+        defer { depth -= 1 }
+        guard depth <= Self.maxDepth else {
+            throw ParseError(message: "the expression is nested too deeply.")
+        }
+        var value = try parseTerm().value
+        while true {
+            skipSpaces()
+            guard let op = peek(), op == "+" || op == "-" else { break }
+            advance()
+            let rhs = try parseTerm()
+            if rhs.isBarePercent {
+                // `200 + 10%`: ten percent of what came before.
+                value = (op == "+") ? value + value * rhs.value : value - value * rhs.value
+            } else {
+                value = (op == "+") ? value + rhs.value : value - rhs.value
+            }
+        }
+        return value
+    }
+
+    private mutating func parseTerm() throws -> (value: Double, isBarePercent: Bool) {
+        var value = try parseUnary()
+        var isBarePercent = lastPrimaryWasPercent
+        while true {
+            skipSpaces()
+            guard let op = peek(), op == "*" || op == "/" else { break }
+            advance()
+            isBarePercent = false
+            let rhs = try parseUnary()
+            if op == "/" {
+                guard rhs != 0 else { throw ParseError(message: "division by zero.") }
+                value /= rhs
+            } else {
+                value *= rhs
+            }
+        }
+        return (value, isBarePercent)
+    }
+
+    private mutating func parseUnary() throws -> Double {
+        skipSpaces()
+        depth += 1
+        defer { depth -= 1 }
+        guard depth <= Self.maxDepth else {
+            throw ParseError(message: "the expression is nested too deeply.")
+        }
+        if peek() == "-" { advance(); return -(try parseUnary()) }
+        if peek() == "+" { advance(); return try parseUnary() }
+        return try parsePower()
+    }
+
+    private mutating func parsePower() throws -> Double {
+        let base = try parsePrimary()
+        skipSpaces()
+        guard peek() == "^" else { return base }
+        advance()
+        let exponent = try parseUnary() // right-associative; allows 2^-1
+        lastPrimaryWasPercent = false
+        return pow(base, exponent)
+    }
+
+    private mutating func parsePrimary() throws -> Double {
+        skipSpaces()
+        guard let c = peek() else { throw ParseError(message: "expression ended unexpectedly.") }
+
+        if c == "(" {
+            advance()
+            let v = try parseExpr()
+            skipSpaces()
+            guard peek() == ")" else { throw ParseError(message: "missing closing parenthesis.") }
+            advance()
+            return applyPercent(to: v)
+        }
+
+        if c.isLetter {
+            let fn = readIdentifier()
+            skipSpaces()
+            guard peek() == "(" else { throw ParseError(message: "unknown name '\(fn)'.") }
+            advance()
+            let arg = try parseExpr()
+            skipSpaces()
+            guard peek() == ")" else { throw ParseError(message: "missing ')' after \(fn)().") }
+            advance()
+            return applyPercent(to: try apply(function: fn, to: arg))
+        }
+
+        if c.isNumber || c == "." {
+            let n = try readNumber()
+            return applyPercent(to: n)
+        }
+
+        throw ParseError(message: "unexpected '\(c)'.")
+    }
+
+    /// A trailing `%` after a value means "÷100" (so `18%` → 0.18, `50% * 200` → 100).
+    private mutating func applyPercent(to v: Double) -> Double {
+        skipSpaces()
+        if peek() == "%" {
+            advance()
+            lastPrimaryWasPercent = true
+            return v / 100
+        }
+        lastPrimaryWasPercent = false
+        return v
+    }
+
+    private func apply(function fn: String, to x: Double) throws -> Double {
+        switch fn {
+        case "sqrt":
+            guard x >= 0 else { throw ParseError(message: "sqrt of a negative number.") }
+            return x.squareRoot()
+        case "abs":   return abs(x)
+        case "ln":    return Foundation.log(x)
+        case "log":   return Foundation.log10(x)
+        case "exp":   return Foundation.exp(x)
+        case "sin":   return Foundation.sin(x)
+        case "cos":   return Foundation.cos(x)
+        case "tan":   return Foundation.tan(x)
+        case "round": return x.rounded()
+        case "floor": return x.rounded(.down)
+        case "ceil":  return x.rounded(.up)
+        default:      throw ParseError(message: "unknown function '\(fn)'.")
+        }
+    }
+
+    // MARK: lexing
+
+    private mutating func readNumber() throws -> Double {
+        let start = pos
+        var seenDot = false
+        while let c = peek(), c.isNumber || (c == "." && !seenDot) {
+            if c == "." { seenDot = true }
+            advance()
+        }
+        // Optional exponent: 1e3, 2.5E-4
+        if let c = peek(), c == "e" || c == "E" {
+            advance()
+            if let s = peek(), s == "+" || s == "-" { advance() }
+            while let d = peek(), d.isNumber { advance() }
+        }
+        let text = String(chars[start..<pos])
+        guard let value = Double(text) else { throw ParseError(message: "bad number '\(text)'.") }
+        return value
+    }
+
+    private mutating func readIdentifier() -> String {
+        let start = pos
+        while let c = peek(), c.isLetter { advance() }
+        return String(chars[start..<pos]).lowercased()
+    }
+
+    private func peek() -> Character? { pos < chars.count ? chars[pos] : nil }
+    private mutating func advance() { pos += 1 }
+    /// Spaces, tabs and a currency sign are all skipped: `$1,200 * 3` and
+    /// `₹500 + 18%` read as the numbers they plainly are.
+    private mutating func skipSpaces() {
+        while let c = peek(), c == " " || c == "\t" || c.isCurrencySymbol { advance() }
+    }
+}
