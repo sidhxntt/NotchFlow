@@ -462,6 +462,10 @@ enum Strings {
         "about.thinkingOrbs": "Loading animation: thinking-orbs (https://github.com/Jakubantalik/thinking-orbs), a dotted thought-orb loading indicator for AI & agent UIs, by Jakub Antalik, released under the MIT License.",
         "about.interactionKit": "Image gallery: the expanding image stack and the image modal are ports of Interaction Kit (https://interactionkit.org), a collection of copy-ready interaction components by Armond Schneider, released under the MIT License.",
         "gallery.expand": "Expand image stack",
+        "media.gate.image": "Show image from %@",
+        "media.gate.pdf": "Preview %1$@ from %2$@",
+        "media.gate.images": "Show %1$lld images from %2$@",
+        "media.gate.help": "Answer images load only when you ask, so a page the model read cannot make NotchFlow contact another site.",
         "gallery.collapse": "Collapse image stack",
         "gallery.previous": "Previous image",
         "gallery.next": "Next image",
@@ -632,6 +636,7 @@ enum Strings {
         "error.openSettings": "Open Settings",
         "error.interrupted": "\n\n— connection lost; answer may be incomplete.",
         "error.truncated": "\n\n— answer cut off (hit the length limit).",
+        "error.filtered": "\n\n— answer stopped by the provider's content filter.",
         "error.noAnswer": "No answer came back.",
         "recent.badge.failed": "Failed",
         "notify.answerReady.title": "Answer ready",
@@ -653,6 +658,10 @@ enum Strings {
         // AI service errors / stub
         "service.error.http": "%@ request failed (HTTP %lld).",
         "service.error.malformed": "%@ returned an unexpected response.",
+        "service.error.stalled": "The provider stopped sending the answer. Try again.",
+        "service.error.reported": "%@ reported an error mid-answer",
+        "service.error.filtered": "%@ withheld this answer (content filter).",
+        "service.error.reasoningOnly": "%@ finished thinking but wrote no answer. Try again, or pick another model.",
         "stub.noModel": "No model connected yet — this is the offline stub. Open Settings (⌘,) and connect a free OpenRouter account (or paste an API key) to get live answers.",
 
         // OpenRouter OAuth

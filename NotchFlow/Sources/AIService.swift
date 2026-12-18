@@ -190,6 +190,117 @@ enum StreamRetry {
     }
 }
 
+/// The second half of the stall net under every HTTP stream (ASK-01).
+///
+/// The first half is `URLRequest.timeoutInterval` (`streamTimeout`): when the
+/// wire goes completely silent — the network drops, a VPN swaps routes, the Mac
+/// wakes onto a dead socket — `URLSession` gives up after that much idle time and
+/// the round settles as failed. What it cannot see is a connection that stays
+/// *busy* without making progress: SSE keep-alive comments (`: OPENROUTER
+/// PROCESSING`) and Anthropic `ping` events reset its idle clock forever while no
+/// token ever comes, which left the thinking dots and the busy ear lit for good.
+///
+/// So each SSE loop also tracks the last line that carried real progress and
+/// throws `StreamStallError` once only keep-alives have arrived for `maxSilence`.
+/// Uptime is used rather than wall time so a Mac that slept mid-stream is judged
+/// on time it was awake — the dead socket after wake is `URLSession`'s to catch.
+struct StreamStallGuard {
+    /// Long enough for a reasoning model's quiet thinking phase on a slow free
+    /// tier, short enough that a hung upstream settles within a couple of minutes.
+    static let maxSilence: TimeInterval = 150
+
+    private var lastProgress = ProcessInfo.processInfo.systemUptime
+
+    /// A data line that moved the answer forward (text, a tool-call fragment,
+    /// usage, a stop reason) — anything but a keep-alive.
+    mutating func noteProgress() {
+        lastProgress = ProcessInfo.processInfo.systemUptime
+    }
+
+    /// Called on every line that arrives, keep-alives included: a stream that is
+    /// only pinging has had no progress for too long once this throws.
+    func check() throws {
+        if ProcessInfo.processInfo.systemUptime - lastProgress > Self.maxSilence {
+            throw StreamStallError()
+        }
+    }
+}
+
+/// A stream that stayed open but stopped producing anything. Deliberately not
+/// retryable (`StreamRetry.isRetryable` knows only URL and HTTP errors): a
+/// retry would sit through the same wait again, and the user is better served by
+/// a settled error card with Retry on it.
+struct StreamStallError: LocalizedError {
+    var errorDescription: String? { L("service.error.stalled") }
+}
+
+/// The ways a 200 stream can end without being a clean answer (ASK-07), named
+/// so each lands as a readable error or a marked answer — never an empty bubble.
+///
+/// None of these is retryable: the provider gave a definite answer about this
+/// request, and asking again the same way gets the same one.
+enum StreamOutcomeError: LocalizedError {
+    /// An `error` object inside the stream (OpenRouter and other gateways do this
+    /// when the upstream fails after the headers went out).
+    case reported(provider: String, message: String)
+    /// The provider's safety filter stopped the answer before any text.
+    case filtered(provider: String)
+    /// The model only thought out loud and never wrote an answer.
+    case reasoningOnly(provider: String)
+
+    /// The `error` object as OpenAI-style gateways and Anthropic both send it:
+    /// `{"error": {"message": "…", "type": "…"}}`. Lenient, since only the
+    /// message is read and vendors disagree on everything else.
+    struct WireError: Decodable {
+        let message: String?
+        private enum CodingKeys: String, CodingKey { case message }
+        init(from decoder: Decoder) throws {
+            if let c = try? decoder.container(keyedBy: CodingKeys.self) {
+                message = try? c.decodeIfPresent(String.self, forKey: .message)
+            } else {
+                // Some send a bare string.
+                message = try? decoder.singleValueContainer().decode(String.self)
+            }
+        }
+    }
+
+    var errorDescription: String? {
+        switch self {
+        case .reported(let provider, let message):
+            let summary = message.trimmingCharacters(in: .whitespacesAndNewlines)
+                .replacingOccurrences(of: "\n", with: " ")
+            let headline = L("service.error.reported", provider)
+            return summary.isEmpty ? headline : "\(headline): \(summary.prefix(280))"
+        case .filtered(let provider):
+            return L("service.error.filtered", provider)
+        case .reasoningOnly(let provider):
+            return L("service.error.reasoningOnly", provider)
+        }
+    }
+
+    /// The marker appended to an answer that did stream text but stopped for a
+    /// reason the reader should know about. `length` (OpenAI) and `max_tokens`
+    /// (Anthropic) are a cut; `content_filter` and `refusal` are a filter.
+    static func trailer(forStopReason reason: String?) -> String? {
+        switch reason {
+        case "length", "max_tokens": return L("error.truncated")
+        case "content_filter", "refusal": return L("error.filtered")
+        default: return nil
+        }
+    }
+
+    /// The definite error for a stream that produced no text, when the stop
+    /// reason or the reasoning seen explains why. Nil means "plain empty", which
+    /// the callers still treat as a transient blip and retry.
+    static func emptyEnding(provider: String, stopReason: String?,
+                            sawReasoning: Bool) -> StreamOutcomeError? {
+        switch stopReason {
+        case "content_filter", "refusal": return .filtered(provider: provider)
+        default: return sawReasoning ? .reasoningOnly(provider: provider) : nil
+        }
+    }
+}
+
 extension AIService {
     /// Convenience for callers that just want the whole answer to a single
     /// question: wraps it as a one-message conversation, drains the stream, and
@@ -1100,8 +1211,12 @@ struct OpenAICompatAIService: AIService {
                         // think-aloud) so the notch shows the answer, not the
                         // scratchpad.
                         let decoder = JSONDecoder()
+                        var stall = StreamStallGuard()
+                        var finishReason: String? = nil
+                        var sawReasoning = false
                         for try await line in bytes.lines {
                             if Task.isCancelled { break }
+                            try stall.check()
                             guard line.hasPrefix("data:") else { continue }
                             let payload = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
                             if payload.isEmpty { continue }
@@ -1109,19 +1224,46 @@ struct OpenAICompatAIService: AIService {
                             guard let data = payload.data(using: .utf8),
                                   let chunk = try? decoder.decode(StreamChunk.self, from: data)
                             else { continue }
+                            stall.noteProgress()
+                            // A gateway that fails after the 200 went out reports
+                            // it in-band (ASK-07). Surface its own words rather than
+                            // ending on a blank or a silently short answer.
+                            if let reported = chunk.error {
+                                throw StreamOutcomeError.reported(
+                                    provider: provider.displayName,
+                                    message: reported.message ?? "")
+                            }
                             // The usage trailer rides its own chunk (empty
                             // `choices`), so it is read before the text guard
                             // below drops everything that isn't a delta.
                             if let usage = chunk.usage {
                                 TokenMeter.shared.record(input: usage.input, output: usage.output)
                             }
-                            guard let piece = chunk.choices.first?.delta.content,
+                            if let fr = chunk.choices.first?.finishReason { finishReason = fr }
+                            if chunk.choices.first?.delta?.carriesReasoning == true {
+                                sawReasoning = true
+                            }
+                            guard let piece = chunk.choices.first?.delta?.content,
                                   !piece.isEmpty
                             else { continue }
                             yieldedAny = true
                             continuation.yield(piece)
                         }
                         if Task.isCancelled { continuation.finish(); return }
+                        // How the provider said it stopped decides what an ending
+                        // means (ASK-07): a cut-off or filtered answer says so in
+                        // the bubble, and a filtered or reasoning-only round with
+                        // no text is a definite error, not a blip worth retrying.
+                        if yieldedAny,
+                           let tail = StreamOutcomeError.trailer(forStopReason: finishReason) {
+                            continuation.yield(tail)
+                        }
+                        if !yieldedAny, let definite = StreamOutcomeError.emptyEnding(
+                            provider: provider.displayName,
+                            stopReason: finishReason,
+                            sawReasoning: sawReasoning) {
+                            throw definite
+                        }
                         // A clean finish that produced no text is a transient empty
                         // response (free models do this): retry it like a failure
                         // while we still can, otherwise surface it as an error so the
@@ -1249,8 +1391,42 @@ struct OpenAICompatAIService: AIService {
         /// Present on exactly one chunk of a `include_usage` stream — the last
         /// one, whose `choices` is empty.
         var usage: StreamUsage.Block? = nil
-        struct Choice: Decodable { let delta: Delta }
-        struct Delta: Decodable { let content: String? }
+        /// An in-band failure some gateways send after the 200 (ASK-07).
+        var error: StreamOutcomeError.WireError? = nil
+        struct Choice: Decodable {
+            /// Absent on some vendors' final chunk, which carries only the
+            /// finish reason.
+            let delta: Delta?
+            let finishReason: String?
+            private enum CodingKeys: String, CodingKey {
+                case delta
+                case finishReason = "finish_reason"
+            }
+        }
+        struct Delta: Decodable {
+            let content: String?
+            /// Whether the delta carried think-aloud under either spelling vendors
+            /// use. Never shown; it only tells a reasoning-only round apart from an
+            /// empty one.
+            let carriesReasoning: Bool
+            private enum CodingKeys: String, CodingKey {
+                case content, reasoning
+                case reasoningContent = "reasoning_content"
+            }
+            /// Lenient on the reasoning fields: a vendor that shapes them as an
+            /// object must not make the whole chunk — and its text — undecodable.
+            init(from decoder: Decoder) throws {
+                let c = try decoder.container(keyedBy: CodingKeys.self)
+                content = try? c.decodeIfPresent(String.self, forKey: .content)
+                let spelled = [CodingKeys.reasoningContent, .reasoning].contains { key in
+                    guard let value = try? c.decodeIfPresent(String.self, forKey: key) else {
+                        return false
+                    }
+                    return !value.isEmpty
+                }
+                carriesReasoning = spelled
+            }
+        }
     }
 }
 
@@ -1373,14 +1549,27 @@ struct AnthropicAIService: AIService {
                         // appending `delta.text`. Everything else (message_start,
                         // ping, content_block_stop, message_stop, …) is skipped.
                         let decoder = JSONDecoder()
+                        var stall = StreamStallGuard()
+                        var stopReason: String? = nil
                         for try await line in bytes.lines {
                             if Task.isCancelled { break }
+                            try stall.check()
                             guard line.hasPrefix("data:") else { continue }
                             let payload = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
                             if payload.isEmpty { continue }
                             guard let data = payload.data(using: .utf8),
                                   let event = try? decoder.decode(StreamEvent.self, from: data)
                             else { continue }
+                            // `ping` keeps the socket warm and is not progress.
+                            if event.type != "ping" { stall.noteProgress() }
+                            // An overload or API failure after the 200 arrives as
+                            // an `error` event (ASK-07): surface its message.
+                            if event.type == "error" {
+                                throw StreamOutcomeError.reported(
+                                    provider: provider.displayName,
+                                    message: event.error?.message ?? "")
+                            }
+                            if let reason = event.delta?.stopReason { stopReason = reason }
                             // Real token counts for Stats: the input side lands on
                             // `message_start`, the output side on the closing
                             // `message_delta`. Nothing extra is asked for on the
@@ -1398,6 +1587,18 @@ struct AnthropicAIService: AIService {
                             continuation.yield(piece)
                         }
                         if Task.isCancelled { continuation.finish(); return }
+                        // Same endings as the OpenAI-compatible client (ASK-07):
+                        // `max_tokens` / `refusal` are marked or named, not dropped.
+                        if yieldedAny,
+                           let tail = StreamOutcomeError.trailer(forStopReason: stopReason) {
+                            continuation.yield(tail)
+                        }
+                        if !yieldedAny, let definite = StreamOutcomeError.emptyEnding(
+                            provider: provider.displayName,
+                            stopReason: stopReason,
+                            sawReasoning: false) {
+                            throw definite
+                        }
                         if !yieldedAny && attempt < StreamRetry.maxRetries {
                             attempt += 1
                             try await StreamRetry.waitBeforeRetry(attempt)
@@ -1489,7 +1690,17 @@ struct AnthropicAIService: AIService {
         /// fold at each site (see `AnthropicUsage`).
         let usage: AnthropicUsage?
         let message: Message?
-        struct Delta: Decodable { let text: String? }
+        /// Set on an `error` event (ASK-07).
+        let error: StreamOutcomeError.WireError?
+        struct Delta: Decodable {
+            let text: String?
+            /// On the closing `message_delta`: `end_turn`, `max_tokens`, `refusal`…
+            let stopReason: String?
+            private enum CodingKeys: String, CodingKey {
+                case text
+                case stopReason = "stop_reason"
+            }
+        }
         struct Message: Decodable { let usage: AnthropicUsage? }
     }
 }
@@ -2984,9 +3195,11 @@ extension OpenAICompatAIService: AgentCapableService {
                         var finishReason: String? = nil
                         var yieldedText = false
                         var reportedModel = false
+                        var stall = StreamStallGuard()
 
                         for try await line in bytes.lines {
                             if Task.isCancelled { break }
+                            try stall.check()
                             guard line.hasPrefix("data:") else { continue }
                             let payload = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
                             if payload.isEmpty { continue }
@@ -2994,6 +3207,14 @@ extension OpenAICompatAIService: AgentCapableService {
                             guard let data = payload.data(using: .utf8),
                                   let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
                             else { continue }
+                            stall.noteProgress()
+                            // In-band failure after the 200 (ASK-07).
+                            if let reported = obj["error"] {
+                                let message = (reported as? [String: Any])?["message"] as? String
+                                    ?? reported as? String ?? ""
+                                throw StreamOutcomeError.reported(provider: provider.displayName,
+                                                                  message: message)
+                            }
                             // The usage trailer is a chunk with no `choices` at
                             // all, so it is read before the guard that requires one.
                             if let usage = obj["usage"] as? [String: Any] {
@@ -3230,9 +3451,11 @@ extension AnthropicAIService: AgentCapableService {
                         // `text_delta`. The final `message_delta` carries `stop_reason`.
                         var blocks: [Int: (id: String, name: String, partialJSON: String)] = [:]
                         var stopReason: String? = nil
+                        var stall = StreamStallGuard()
 
                         for try await line in bytes.lines {
                             if Task.isCancelled { break }
+                            try stall.check()
                             guard line.hasPrefix("data:") else { continue }
                             let payload = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
                             if payload.isEmpty { continue }
@@ -3240,6 +3463,14 @@ extension AnthropicAIService: AgentCapableService {
                                   let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                                   let type = obj["type"] as? String
                             else { continue }
+                            // `ping` keeps the socket warm and is not progress.
+                            if type != "ping" { stall.noteProgress() }
+                            // In-band failure after the 200 (ASK-07).
+                            if type == "error" {
+                                let message = (obj["error"] as? [String: Any])?["message"] as? String ?? ""
+                                throw StreamOutcomeError.reported(provider: provider.displayName,
+                                                                  message: message)
+                            }
 
                             switch type {
                             case "message_start":
