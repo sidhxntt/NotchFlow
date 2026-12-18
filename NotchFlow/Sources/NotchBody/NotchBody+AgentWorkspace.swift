@@ -63,6 +63,9 @@ extension NotchBody {
                     if let hookConfigurationMessage {
                         hookConfigurationNotice(hookConfigurationMessage)
                     }
+                    if terminalCodexApprovals.needsTerminalHookConsent {
+                        terminalHookConsentNotice
+                    }
 
                     VStack(alignment: .leading, spacing: 4) {
                         VStack(alignment: .leading, spacing: 4) {
@@ -104,7 +107,10 @@ extension NotchBody {
                 }
                 .padding(.vertical, 2)
             }
-            .frame(height: visibleCount > 3 ? 238 : nil)
+            // An approval card carries the full request text, so it is taller
+            // than a status row; cap the roster earlier when one is showing.
+            .frame(height: rosterHeightCap(visibleCount: visibleCount,
+                                           approvalCount: codexQueues.count + claudeQueues.count + terminalCodexQueues.count))
             .padding(.top, 8)
             .fixedSize(horizontal: false, vertical: true)
             // Workspace tabs dissolve between surfaces; the Agent roster should
@@ -146,7 +152,52 @@ extension NotchBody {
             if let hookConfigurationMessage {
                 hookConfigurationNotice(hookConfigurationMessage)
             }
+            if terminalCodexApprovals.needsTerminalHookConsent {
+                terminalHookConsentNotice
+            }
         }
+    }
+
+    /// Asks before NotchFlow edits the user's own Claude Code and Codex
+    /// configuration (APR-08). Until the answer is yes, sessions started in
+    /// Terminal keep their own prompts; runs launched from the notch are
+    /// unaffected either way. "Not now" is remembered, and Settings → Agent
+    /// can add or remove the hooks later.
+    private var terminalHookConsentNotice: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Show approvals from Terminal sessions here?")
+                .font(.sf(11, weight: .semibold))
+                .foregroundStyle(Tokens.text1)
+            Text("NotchFlow adds its own hooks to ~/.claude/settings.json and ~/.codex/hooks.json. Other hooks are kept, and Settings can remove NotchFlow's at any time.")
+                .font(.sf(10, weight: .medium))
+                .foregroundStyle(Tokens.text3)
+                .fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 6) {
+                Button("Not now") { terminalCodexApprovals.declineTerminalHooks() }
+                    .buttonStyle(.plain)
+                    .font(.sf(10, weight: .semibold))
+                    .foregroundStyle(Tokens.text2)
+                    .frame(width: 64, height: 22)
+                    .background(Capsule().fill(Color.white.opacity(0.07)))
+                Button("Allow") { terminalCodexApprovals.allowTerminalHooks() }
+                    .buttonStyle(.plain)
+                    .font(.sf(10, weight: .semibold))
+                    .foregroundStyle(Tokens.text1)
+                    .frame(width: 64, height: 22)
+                    .background(Capsule().fill(Color.white.opacity(0.14)))
+            }
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 12, style: .continuous)
+            .fill(Color.white.opacity(0.035)))
+        .padding(.horizontal, 10)
+        .padding(.bottom, 8)
+    }
+
+    private func rosterHeightCap(visibleCount: Int, approvalCount: Int) -> CGFloat? {
+        if approvalCount > 0 { return visibleCount > 1 ? 320 : nil }
+        return visibleCount > 3 ? 238 : nil
     }
 
     private func hookConfigurationNotice(_ message: String) -> some View {
@@ -247,7 +298,8 @@ extension NotchBody {
         let displaySession = session ?? .init(id: approval.threadID,
                                               source: approval.source,
                                               status: .needsYou)
-        return HStack(spacing: 10) {
+        return VStack(alignment: .leading, spacing: 8) {
+        HStack(spacing: 10) {
             // A direct approval is a paused session. Its marker intentionally
             // matches the roster's status slot instead of turning the entire tab
             // into a warning-coloured card.
@@ -297,8 +349,13 @@ extension NotchBody {
                     }
                 }
 
+                // Neither button is a default button, so Return never lands
+                // on Approve, and both ignore presses for a moment after any
+                // card appears or moves (see `AgentApprovalAttention`): a
+                // double-click cannot approve the card that slides in under it.
                 HStack(spacing: 6) {
                     Button("Deny") {
+                        guard AgentApprovalAttention.shared.acceptsInput() else { return }
                         model.setPanelControlInteraction(true)
                         decide(.deny, approval)
                     }
@@ -311,6 +368,7 @@ extension NotchBody {
                     .help("Deny this permission request")
 
                     Button("Approve") {
+                        guard AgentApprovalAttention.shared.acceptsInput() else { return }
                         model.setPanelControlInteraction(true)
                         decide(.approve, approval)
                     }
@@ -326,6 +384,9 @@ extension NotchBody {
             .frame(width: 138, alignment: .trailing)
             .fixedSize(horizontal: true, vertical: false)
         }
+
+            approvalRequestBlock(approval)
+        }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -336,6 +397,83 @@ extension NotchBody {
         .overlay {
             RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .stroke(Tokens.hairline, lineWidth: 0.5)
+        }
+        .onAppear { AgentApprovalAttention.shared.surfaceAppeared() }
+    }
+
+    /// The exact request being authorized, readable in full before Approve.
+    ///
+    /// The card used to show only who was asking and in which folder, so Approve
+    /// was a blind yes. This draws the verbatim text — the shell command with
+    /// its line breaks, the full file path, the URL — wrapped, and scrollable
+    /// once it is taller than the card can hold, so nothing is cut off at an
+    /// edge. Control, direction and invisible characters, and look-alike letters
+    /// mixed into a Latin word, are drawn as visible markers with a caution line
+    /// (`ApprovalDisplayText`), because a card that renders them faithfully would
+    /// show something other than what runs.
+    private func approvalRequestBlock(_ approval: AgentApproval) -> some View {
+        let display = ApprovalDisplayText.make(approval.displayRequest)
+        let detail = approval.detail.flatMap { value -> String? in
+            // The working folder is already on the metadata line above.
+            value == approval.workingDirectory ? nil : ApprovalDisplayText.make(value, limit: 600).text
+        }
+        let requestText = Text(display.text)
+            .font(.system(size: 10.5, weight: .regular, design: .monospaced))
+            .foregroundStyle(Tokens.text1)
+            .multilineTextAlignment(.leading)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .fixedSize(horizontal: false, vertical: true)
+            .textSelection(.enabled)
+        return VStack(alignment: .leading, spacing: 5) {
+            if let label = approval.requestLabel {
+                Text(ApprovalDisplayText.make(label, limit: 300).text)
+                    .font(.sf(10.5, weight: .semibold))
+                    .foregroundStyle(Tokens.text2)
+                    .lineLimit(2)
+            }
+            // The plain text when it fits, a scroller when it does not — a bare
+            // ScrollView would claim the full height even for a one-word command.
+            ViewThatFits(in: .vertical) {
+                requestText
+                VStack(alignment: .leading, spacing: 3) {
+                    ScrollView(.vertical) { requestText }
+                    Text("Scroll to read the whole request")
+                        .font(.sf(9, weight: .medium))
+                        .foregroundStyle(Tokens.text4)
+                }
+            }
+            .frame(maxHeight: 112)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+            .background(RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(Color.black.opacity(0.28)))
+
+            if display.omittedCharacterCount > 0 {
+                HStack(spacing: 6) {
+                    Text("\(display.omittedCharacterCount) more characters not shown")
+                    Button("Copy all") {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(approval.displayRequest, forType: .string)
+                        model.rebaselineClipboardAfterInAppWrite()
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(Tokens.text1)
+                }
+                .font(.sf(9.5, weight: .medium))
+                .foregroundStyle(Tokens.text3)
+            }
+            ForEach(display.warnings, id: \.self) { warning in
+                Label(warning.message, systemImage: "exclamationmark.triangle.fill")
+                    .font(.sf(9.5, weight: .semibold))
+                    .foregroundStyle(Color.orange)
+            }
+            if let detail {
+                Text(detail)
+                    .font(.sf(10, weight: .medium))
+                    .foregroundStyle(Tokens.text3)
+                    .lineLimit(3)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
     }
 

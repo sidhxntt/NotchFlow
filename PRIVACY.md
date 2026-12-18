@@ -76,8 +76,10 @@ is sent anywhere unless a row below says so.
 ## Files changed outside NotchFlow's folder
 
 So that approvals from Codex and Claude Code sessions started in Terminal can
-appear in the notch, NotchFlow adds its own entries to those CLIs' hook
-settings. It only adds; other tools' entries are left as they are.
+appear in the notch, NotchFlow can add its own entries to those CLIs' hook
+settings. It asks first, in the Agent tab, and changes nothing in these files
+until you choose Allow. It only adds; other tools' entries are left as they
+are.
 
 - **Codex:** entries in `~/.codex/hooks.json` and the script
   `~/.codex/notchflow-codex-hook.py`. Codex asks you to trust new hooks with
@@ -90,8 +92,10 @@ settings. It only adds; other tools' entries are left as they are.
 The hooks pass the session ID, working folder, tool name and the command or
 file path in question to NotchFlow over a local socket on your Mac. Nothing
 goes over the network. When NotchFlow is closed or Agentic mode is off, the CLI
-asks in the terminal as usual. To stop this entirely, remove NotchFlow's
-entries from those files.
+asks in the terminal as usual. To stop this entirely, choose Settings → Agent →
+Remove terminal hooks. It removes NotchFlow's entries and scripts and leaves
+every other hook as it was. Do this before deleting the app: moving NotchFlow to
+the Trash cannot clean up files in another tool's folder.
 
 ## Permissions
 

@@ -525,10 +525,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // (open, activeDisplay) together so a display *switch* while open hands
         // the keyboard over with the island.
         openObserver = model.$open
-            .combineLatest(model.$activeDisplay)
+            .combineLatest(model.$activeDisplay, model.$keyboardDeferredForApproval)
             .removeDuplicates(by: ==)
-            .sink { [weak self] isOpen, active in
+            .sink { [weak self] isOpen, active, keyboardDeferred in
                 guard let self else { return }
+                if isOpen && keyboardDeferred {
+                    // An approval opened the panel while the user may be typing
+                    // elsewhere: uncover the canvas so the card draws, but take
+                    // neither the keyboard nor the outside selection. This runs
+                    // again with `keyboardDeferred` false once the pointer moves
+                    // onto the panel, and the branch below hands the keyboard over.
+                    for (id, panel) in self.panels where self.model.isOpen(on: id) {
+                        self.panelShrinks[id]?.cancel()
+                        panel.setVisibleHeight(self.canvasHeight)
+                    }
+                    return
+                }
                 if isOpen {
                     // Uncover the whole canvas before the open spring's first
                     // frame, so nothing it draws lands outside the window.

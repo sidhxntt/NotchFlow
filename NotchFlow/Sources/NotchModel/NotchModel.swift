@@ -471,6 +471,18 @@ final class NotchModel: ObservableObject {
     /// Esc remains a deliberate close; this only gates hover-driven collapse.
     @Published var directApprovalPending = false
 
+    /// The panel is open because an approval arrived, not because the user came
+    /// to it, so it shows the card without taking the keyboard.
+    ///
+    /// An ordinary open makes the panel key and activates the app (see the
+    /// open observer in `AppDelegate`). Doing that for an approval would pull
+    /// the keyboard out of whatever the user is typing in: the next keystrokes
+    /// would land in the notch's prompt, and Return would submit them. The
+    /// keyboard is handed over only when the pointer really moves onto the
+    /// panel (`hoverEntered`); a click on a card needs no keyboard at all.
+    /// Cleared on close.
+    @Published var keyboardDeferredForApproval = false
+
     /// A utility overlay (Pomodoro / Quick note / Reminder) is on screen. It does
     /// NOT hold the panel open — the overlay folds on leave like every other
     /// module — it only tells the rest of the app that the panel is showing a

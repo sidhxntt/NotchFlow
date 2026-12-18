@@ -30,7 +30,8 @@ public struct CodexTerminalHookRequest: Equatable, Sendable {
                 // protocol. Treating it as unknown made the listener close its
                 // connection immediately, which fails the hook open before a
                 // user could ever see a card.
-                source: source == "claude" ? .claude : .codex))
+                source: source == "claude" ? .claude : .codex,
+                requestText: detail))
     }
 
     private static func nonEmpty(_ value: Any?) -> String? {
@@ -131,5 +132,153 @@ public enum HookConfigurationRepair {
         var repaired = command
         repaired.replaceSubrange(quoteStart...quoteEnd, with: "\(quote)\(expectedScriptPath)\(quote)")
         return repaired
+    }
+}
+
+/// Whether a permission request from a session started in a terminal should be
+/// handed straight back to that terminal's own prompt instead of becoming a
+/// card nobody is there to see.
+///
+/// The global hooks send every Terminal prompt to the notch first, and the
+/// terminal shows its own prompt only after the hook gives up — up to five
+/// minutes for Claude Code, thirty for Codex. That is right for someone at the
+/// Mac and wrong for:
+///  - a session run over SSH (or mosh): the person is at another machine and
+///    is waiting at the terminal for a prompt that does not come;
+///  - a locked screen, or a login session that is not the one on the console
+///    (fast user switching): no one can see or click the card.
+/// In those cases the request is not queued, and the hook falls back at once.
+/// Sessions NotchFlow launched itself are not covered: they have no terminal
+/// to fall back to, so their card waits for the user to come back.
+public enum TerminalApprovalRouting {
+    /// Process names that mean "this terminal belongs to a remote login".
+    /// `sshd-session` is what newer OpenSSH forks per connection; `p_comm` is
+    /// truncated to 16 bytes, which still fits every name here.
+    public static func isRemoteLoginProcess(named name: String) -> Bool {
+        name == "sshd" || name.hasPrefix("sshd-") || name == "mosh-server"
+    }
+
+    /// Walks from `pid` up through its parents. `lookup` returns a process's
+    /// name and parent, or nil when it cannot be read; the walk stops there,
+    /// at launchd (pid 1), on a loop, or after 64 steps.
+    public static func hasRemoteLoginAncestor(pid: Int32,
+                                              lookup: (Int32) -> (name: String, parent: Int32)?) -> Bool {
+        var current = pid
+        var visited = Set<Int32>()
+        for _ in 0..<64 {
+            guard current > 1, visited.insert(current).inserted,
+                  let process = lookup(current) else { return false }
+            if isRemoteLoginProcess(named: process.name) { return true }
+            current = process.parent
+        }
+        return false
+    }
+
+    public static func handsBackToTerminal(screenLocked: Bool, onConsole: Bool, remote: Bool) -> Bool {
+        screenLocked || !onConsole || remote
+    }
+}
+
+/// Whether the user agreed to let NotchFlow add its hooks to the Claude Code
+/// and Codex configuration files in their home folder (`~/.claude/settings.json`,
+/// `~/.codex/hooks.json`). Nil means not asked yet: nothing is written to
+/// either file until the answer is `.allowed`.
+public enum TerminalHookConsent: String, Sendable {
+    case allowed
+    case declined
+
+    private static let key = "terminalHooksConsent"
+
+    public static func stored(in defaults: UserDefaults = .standard) -> TerminalHookConsent? {
+        defaults.string(forKey: key).flatMap(TerminalHookConsent.init(rawValue:))
+    }
+
+    public static func store(_ value: TerminalHookConsent?, in defaults: UserDefaults = .standard) {
+        if let value { defaults.set(value.rawValue, forKey: key) } else { defaults.removeObject(forKey: key) }
+    }
+
+    /// The answer to act on. A Mac where an earlier version already wired the
+    /// hooks (before this question existed) counts as allowed, so an update
+    /// does not silently switch off approvals the user is relying on; every
+    /// other unanswered case stays unanswered.
+    public static func effective(stored: TerminalHookConsent?,
+                                 notchFlowEntriesPresent: Bool) -> TerminalHookConsent? {
+        if let stored { return stored }
+        return notchFlowEntriesPresent ? .allowed : nil
+    }
+}
+
+/// Finds and removes NotchFlow's own entries in a user-owned hook
+/// configuration (`~/.claude/settings.json` or `~/.codex/hooks.json`) and
+/// nothing else.
+///
+/// An entry is NotchFlow's when its command runs one of the scripts NotchFlow
+/// writes, by file name. Another tool's hook, in the same event or the same
+/// group, is kept exactly as it is; a group or event is dropped only when
+/// removing NotchFlow's hooks left it empty, and every other key in the file
+/// is untouched.
+public enum NotchFlowHookEntries {
+    /// Every script name a NotchFlow version has wired into these files.
+    static let scriptNames = [
+        "notchflow-approval-hook.py",   // Claude PermissionRequest (current)
+        "notchflow-codex-hook.py",      // Codex gate / clear
+        "notchflow-hook.py"             // Claude lifecycle bridge
+    ]
+
+    public static func isNotchFlowCommand(_ command: String) -> Bool {
+        if scriptNames.contains(where: command.contains) { return true }
+        // The first Claude hook was `…/NotchFlow/claude-hook.py`.
+        return command.contains("NotchFlow") && command.contains("claude-hook.py")
+    }
+
+    /// Whether the configuration holds at least one NotchFlow hook.
+    public static func contains(in configuration: [String: Any]) -> Bool {
+        guard let hooks = configuration["hooks"] as? [String: Any] else { return false }
+        return hooks.values.contains { event in
+            (event as? [Any] ?? []).contains { group in
+                ((group as? [String: Any])?["hooks"] as? [Any] ?? []).contains { hook in
+                    ((hook as? [String: Any])?["command"] as? String).map(isNotchFlowCommand) ?? false
+                }
+            }
+        }
+    }
+
+    /// The configuration without NotchFlow's hooks, and how many were removed.
+    /// With nothing to remove the input comes back unchanged.
+    public static func removing(from configuration: [String: Any]) -> (value: [String: Any], removed: Int) {
+        guard var hooks = configuration["hooks"] as? [String: Any] else { return (configuration, 0) }
+        var removed = 0
+        for (event, value) in hooks {
+            guard let groups = value as? [Any] else { continue }
+            var keptGroups: [Any] = []
+            var eventChanged = false
+            for group in groups {
+                guard var dictionary = group as? [String: Any],
+                      let inner = dictionary["hooks"] as? [Any] else {
+                    keptGroups.append(group)
+                    continue
+                }
+                let keptHooks = inner.filter { hook in
+                    guard let command = (hook as? [String: Any])?["command"] as? String else { return true }
+                    return !isNotchFlowCommand(command)
+                }
+                let dropped = inner.count - keptHooks.count
+                guard dropped > 0 else {
+                    keptGroups.append(group)
+                    continue
+                }
+                removed += dropped
+                eventChanged = true
+                if keptHooks.isEmpty { continue }   // the group held only NotchFlow hooks
+                dictionary["hooks"] = keptHooks
+                keptGroups.append(dictionary)
+            }
+            guard eventChanged else { continue }
+            hooks[event] = keptGroups.isEmpty ? nil : keptGroups
+        }
+        guard removed > 0 else { return (configuration, 0) }
+        var result = configuration
+        result["hooks"] = hooks.isEmpty ? nil : hooks
+        return (result, removed)
     }
 }

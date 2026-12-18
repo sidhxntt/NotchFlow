@@ -391,7 +391,8 @@ final class CodexAppServerBridge: ObservableObject {
         approvalMethods[id] = "item/commandExecution/requestApproval"
         let approval = groupedForPresentation(
             CodexApproval(id: id, threadID: threadID, itemID: itemID,
-                          title: title, detail: reason))
+                          title: title, detail: reason,
+                          requestText: command?.isEmpty == false ? command : nil))
         queue.enqueue(approval)
         AgentSessionActivityStore.shared.recordApproval(approval)
         publishQueue()
@@ -417,7 +418,10 @@ final class CodexAppServerBridge: ObservableObject {
         playApprovalPing()
     }
 
-    private func publishQueue() { sessionQueues = queue.sessionQueues }
+    private func publishQueue() {
+        sessionQueues = queue.sessionQueues
+        AgentApprovalAttention.shared.observe(owner: "codex-app-server", queues: sessionQueues)
+    }
     private func rpcKey(_ id: Any) -> String { String(describing: id) }
 
     private func groupedForPresentation(_ approval: CodexApproval) -> CodexApproval {
@@ -426,7 +430,7 @@ final class CodexAppServerBridge: ObservableObject {
     }
 
     private func playApprovalPing() {
-        NSSound(named: NSSound.Name("Ping"))?.play()
+        AgentApprovalAttention.shared.playRequestSound()
     }
 
     /// The app-server can own several concurrent turns outside

@@ -1394,6 +1394,11 @@ struct NotchIsland: View {
         // because an external session is waiting.
         guard pending, capabilities.agenticModeEnabled else { return }
         capabilities.workspaceTab = .agent
+        // Opened by the request, not by the user: show the card, but leave the
+        // keyboard with the app the user is typing in (see
+        // `keyboardDeferredForApproval`). An already open panel keeps the
+        // keyboard it has.
+        if !model.open { model.keyboardDeferredForApproval = true }
         model.openPanel(on: metrics.displayID)
     }
 

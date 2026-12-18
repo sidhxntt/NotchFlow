@@ -30,6 +30,63 @@ extension InlineSettingsView {
             agentStalledAfterRow
             agentSessionWindowRow
             agentSubagentBadgeRow
+            Text("Approvals")
+                .captionLabel()
+                .padding(.top, 2)
+            agentApprovalSoundRow
+            agentTerminalHooksRow
+        }
+    }
+
+    /// The approval Ping. Rate-limited to one per few seconds whatever this
+    /// says (`ApprovalSoundLimiter`); off silences it entirely, for calls,
+    /// recordings and anyone who would rather just see the card.
+    private var agentApprovalSoundRow: some View {
+        settingRow(label: "Approval sound",
+                   info: "Play a sound when an agent asks for permission. A burst of requests plays it once.",
+                   aligned: true,
+                   forceStacked: true) {
+            Toggle("", isOn: Binding(
+                get: { approvalSoundEnabled },
+                set: {
+                    Haptics.levelChange()
+                    approvalSoundEnabled = $0
+                    ApprovalSoundPolicy.isEnabled = $0
+                }
+            ))
+            .labelsHidden()
+            .toggleStyle(.switch)
+            .controlSize(.mini)
+            .tint(Tokens.text2)
+        }
+    }
+
+    /// Adds or removes NotchFlow's hooks in `~/.claude/settings.json` and
+    /// `~/.codex/hooks.json`. Remove is also the uninstall step: dragging the
+    /// app to the Trash cannot clean up files in another tool's folder.
+    private var agentTerminalHooksRow: some View {
+        let installed = terminalHooks.terminalHookConsent == .allowed
+        return settingRow(label: "Terminal approvals",
+                          info: "Show approvals from Claude Code and Codex sessions started in Terminal. This adds NotchFlow's hooks to ~/.claude/settings.json and ~/.codex/hooks.json; removing them leaves every other hook as it is.",
+                          aligned: true,
+                          forceStacked: true) {
+            VStack(alignment: .trailing, spacing: 4) {
+                Button(installed ? "Remove terminal hooks" : "Add terminal hooks") {
+                    if installed {
+                        terminalHooks.removeTerminalHooks()
+                    } else {
+                        terminalHooks.allowTerminalHooks()
+                    }
+                }
+                .controlSize(.small)
+                if let status = terminalHooks.terminalHookStatus {
+                    Text(status)
+                        .font(.sf(10.5))
+                        .foregroundStyle(Tokens.text3)
+                        .multilineTextAlignment(.trailing)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
         }
     }
 
@@ -104,11 +161,14 @@ extension InlineSettingsView {
     }
 
     /// How long an unresolved state-changing tool call waits before the notch
-    /// reads it as a permission prompt. Read-only work never raises a cue at any
-    /// setting — the eligible-tool list, not this timer, is what decides that.
+    /// treats it as possibly waiting on a terminal prompt. A slow tool (a long
+    /// test run, `npm install`) looks the same from the transcript, so this is
+    /// only a guess: the roster's "Needs you" comes solely from a real permission
+    /// request reaching an approval bridge (OBS-01), and the info text says so
+    /// rather than promising a cue this timer cannot back up.
     private var agentPermissionDelayRow: some View {
         settingRow(label: "Approval cue after",
-                   info: "How long a tool call that changes state may sit unresolved before the notch offers the terminal handoff.",
+                   info: "How long a tool call that changes state may run before NotchFlow guesses it may be waiting on a terminal prompt. Needs you is shown only for real permission requests, so a slow command never shows it.",
                    aligned: true,
                    forceStacked: true) {
             GlassMenu(title: Self.durationLabel(permissionDelay)) {

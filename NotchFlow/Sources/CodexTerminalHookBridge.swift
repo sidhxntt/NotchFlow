@@ -32,6 +32,17 @@ final class CodexTerminalHookBridge: ObservableObject {
     @Published private(set) var lastError: String?
     @Published private(set) var hookConfigurationMessage: String?
     @Published private(set) var canRepairHookConfiguration = false
+    /// The user's answer to "may NotchFlow add its hooks to ~/.claude and
+    /// ~/.codex?". Nil until asked (see `TerminalHookConsent`).
+    @Published private(set) var terminalHookConsent: TerminalHookConsent?
+    /// What the last Add or Remove did, for Settings to show.
+    @Published private(set) var terminalHookStatus: String?
+
+    /// The Agent tab asks only when there is something to wire: at least one of
+    /// the two CLIs' folders exists and the question is still open.
+    var needsTerminalHookConsent: Bool {
+        terminalHookConsent == nil && Self.terminalCLIFolderExists
+    }
 
     private var queue = AgentApprovalQueue()
     private var connections: [String: HookConnection] = [:]
@@ -76,6 +87,7 @@ final class CodexTerminalHookBridge: ObservableObject {
     var hasPendingApprovals: Bool { !sessionQueues.isEmpty }
 
     private init() {
+        terminalHookConsent = TerminalHookConsent.stored()
         hierarchyObservation = AgentSessionActivityStore.shared.observeCodexHierarchy { [weak self] hierarchy in
             self?.queue.regroup(using: hierarchy)
             self?.publishQueue()
@@ -85,7 +97,10 @@ final class CodexTerminalHookBridge: ObservableObject {
     func startIfNeeded() {
         guard LicenseService.shared.state.allowsProductServices else { return }
         guard listenFD < 0 else { return }
-        Self.ensureGlobalHookInstalled()
+        // Nothing in the user's own CLI configuration is written before they
+        // say yes (APR-08); without it, Terminal sessions keep their own prompts.
+        terminalHookConsent = Self.resolveTerminalHookConsent()
+        if terminalHookConsent == .allowed { Self.ensureGlobalHookInstalled() }
         do {
             listenFD = try Self.bindListener(at: Self.socketPath)
         } catch {
@@ -183,6 +198,110 @@ final class CodexTerminalHookBridge: ObservableObject {
         NSWorkspace.shared.activateFileViewerSelecting([url])
     }
 
+    // MARK: - Consent, add and remove
+
+    private static var terminalCLIFolderExists: Bool {
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        return [".claude", ".codex"].contains { name in
+            var isDirectory: ObjCBool = false
+            return FileManager.default.fileExists(atPath: home.appendingPathComponent(name).path,
+                                                  isDirectory: &isDirectory) && isDirectory.boolValue
+        }
+    }
+
+    /// The consent to act on, recording the one inferred case: hooks that an
+    /// earlier version already installed count as allowed, so updating does
+    /// not quietly turn off approvals someone relies on.
+    static func resolveTerminalHookConsent() -> TerminalHookConsent? {
+        let stored = TerminalHookConsent.stored()
+        if let stored { return stored }
+        let present = globalHookConfigurationURLs.contains { url in
+            guard let data = try? Data(contentsOf: url.resolvingSymlinksInPath()),
+                  let configuration = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+            else { return false }
+            return NotchFlowHookEntries.contains(in: configuration)
+        }
+        let effective = TerminalHookConsent.effective(stored: nil, notchFlowEntriesPresent: present)
+        if effective == .allowed { TerminalHookConsent.store(.allowed) }
+        return effective
+    }
+
+    /// The user said yes: wire both CLIs now rather than at the next launch.
+    func allowTerminalHooks() {
+        TerminalHookConsent.store(.allowed)
+        terminalHookConsent = .allowed
+        Self.ensureGlobalHookInstalled()
+        ClaudeHookBridge.shared.installGlobalPermissionHookIfAllowed()
+        inspectGlobalHookConfiguration()
+        terminalHookStatus = "Terminal hooks added. Codex asks you to trust them with /hooks once."
+    }
+
+    /// "Not now": remembered, so the question is not asked on every launch.
+    /// Settings can still add the hooks later.
+    func declineTerminalHooks() {
+        TerminalHookConsent.store(.declined)
+        terminalHookConsent = .declined
+    }
+
+    /// Removes NotchFlow's entries from `~/.claude/settings.json` and
+    /// `~/.codex/hooks.json`, and the hook scripts it wrote beside them, without
+    /// touching any other entry (`NotchFlowHookEntries`). Also records the
+    /// answer as declined so the next launch does not put them back.
+    ///
+    /// This is the uninstall route (APR-07): dragging the app to the Trash runs
+    /// no code, so the hooks would otherwise stay behind. A file that does not
+    /// parse is left exactly as it is and named in the status, never rewritten.
+    func removeTerminalHooks() {
+        TerminalHookConsent.store(.declined)
+        terminalHookConsent = .declined
+
+        let fileManager = FileManager.default
+        let home = fileManager.homeDirectoryForCurrentUser.path
+        var removed = 0
+        var unreadable: [String] = []
+        for url in Self.globalHookConfigurationURLs {
+            // Edit a dotfiles link's target, never replace the link itself.
+            let target = url.resolvingSymlinksInPath()
+            guard fileManager.fileExists(atPath: target.path) else { continue }
+            let displayPath = url.path.replacingOccurrences(of: home, with: "~")
+            guard let data = try? Data(contentsOf: target),
+                  let configuration = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+            else {
+                unreadable.append(displayPath)
+                continue
+            }
+            let result = NotchFlowHookEntries.removing(from: configuration)
+            guard result.removed > 0 else { continue }
+            do {
+                let updated = try JSONSerialization.data(
+                    withJSONObject: result.value,
+                    options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
+                try updated.write(to: target, options: .atomic)
+                removed += result.removed
+            } catch {
+                unreadable.append(displayPath)
+            }
+        }
+
+        for script in [Self.codexHookScriptURL, Self.claudeLifecycleHookScriptURL] {
+            try? fileManager.removeItem(at: script)
+        }
+        // The folder NotchFlow made for its Claude script, only if now empty.
+        let claudeScriptFolder = Self.claudeLifecycleHookScriptURL.deletingLastPathComponent()
+        if (try? fileManager.contentsOfDirectory(atPath: claudeScriptFolder.path))?.isEmpty == true {
+            try? fileManager.removeItem(at: claudeScriptFolder)
+        }
+
+        inspectGlobalHookConfiguration()
+        if !unreadable.isEmpty {
+            terminalHookStatus = "Could not read \(unreadable.joined(separator: " and ")), so it was left unchanged."
+        } else if removed == 0 {
+            terminalHookStatus = "No NotchFlow hooks were found."
+        } else {
+            terminalHookStatus = "Removed NotchFlow's hooks. Other hooks were left as they were."
+        }
+    }
+
     /// Writes the hook script and wires `~/.codex/hooks.json` so this
     /// machine's Codex terminal sessions reach the socket above without any
     /// separate installer. Runs on every `startIfNeeded`, so it also repairs
@@ -200,19 +319,44 @@ final class CodexTerminalHookBridge: ObservableObject {
     ///    silently zeroed out every hook, including ones nothing here owns.
     ///  - A parse failure on the existing file is treated the same as no
     ///    file: this rebuilds a valid one rather than leaving Codex unable to
-    ///    load any hook at all.
-    private static func ensureGlobalHookInstalled() {
+    ///    load any hook at all. The unreadable original is copied aside first
+    ///    (`hooks.notchflow-backup.json`), so nothing the user wrote is lost.
+    ///  - Only called once the user has allowed it (`TerminalHookConsent`), and
+    ///    each CLI is wired only when its own folder already exists: NotchFlow
+    ///    does not create `~/.codex` or `~/.claude` for a CLI that is not there.
+    static func ensureGlobalHookInstalled() {
+        let fileManager = FileManager.default
+        let home = fileManager.homeDirectoryForCurrentUser
+        func folderExists(_ name: String) -> Bool {
+            var isDirectory: ObjCBool = false
+            return fileManager.fileExists(atPath: home.appendingPathComponent(name).path,
+                                          isDirectory: &isDirectory) && isDirectory.boolValue
+        }
+        // Every hook here runs `/usr/bin/python3`; without developer tools that
+        // is the stub that opens an install dialog each time (APR-12).
+        guard PythonRuntime.isAvailable else { return }
+        if folderExists(".claude") {
+            try? writeManagedHook(claudeLifecycleHookScriptContents, to: claudeLifecycleHookScriptURL)
+        }
+        guard folderExists(".codex") else { return }
         let scriptURL = codexHookScriptURL
-        let configURL = codexHooksConfigURL
+        // A dotfiles link is edited at its target, not replaced by a plain file.
+        let configURL = codexHooksConfigURL.resolvingSymlinksInPath()
         do {
             try writeManagedHook(hookScriptContents, to: scriptURL)
-            try writeManagedHook(claudeLifecycleHookScriptContents, to: claudeLifecycleHookScriptURL)
         } catch { return }
 
         var configuration: [String: Any] = [:]
-        if let data = try? Data(contentsOf: configURL),
-           let parsed = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-            configuration = parsed
+        if let data = try? Data(contentsOf: configURL) {
+            if let parsed = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                configuration = parsed
+            } else {
+                let backup = configURL.deletingLastPathComponent()
+                    .appendingPathComponent("hooks.notchflow-backup.json")
+                if !fileManager.fileExists(atPath: backup.path) {
+                    try? data.write(to: backup, options: .atomic)
+                }
+            }
         }
 
         var hooks = configuration["hooks"] as? [String: Any] ?? [:]
@@ -462,11 +606,15 @@ final class CodexTerminalHookBridge: ObservableObject {
         guard let line = connection.readLine() else { return }
         if let marker = AgentSessionMarker.decode(line) {
             DispatchQueue.main.async {
-                MainActor.assumeIsolated { AgentSessionActivityStore.shared.record(marker: marker) }
+                MainActor.assumeIsolated { AgentSessionActivityStore.shared.recordExternal(marker: marker) }
             }
             return
         }
         guard let request = CodexTerminalHookRequest.decode(line) else { return }
+        // Away from the Mac, or on it over SSH: answer nothing, and the hook
+        // falls back to the terminal's own prompt now rather than after its
+        // thirty-minute wait (APR-11, `TerminalApprovalRouting`).
+        if TerminalPresence.handsBack(connection) { return }
         let identity = TerminalConnectionIdentity()
         DispatchQueue.main.async {
             MainActor.assumeIsolated { bridge.enqueue(request, connection: connection, identity: identity) }
@@ -489,6 +637,17 @@ final class CodexTerminalHookBridge: ObservableObject {
         playApprovalPing()
     }
 
+    /// Every card here belongs to a terminal session; see
+    /// `ClaudeHookBridge.handBackTerminalRequests`.
+    func handBackTerminalRequests() {
+        let ids = Array(connections.keys)
+        for id in ids {
+            connections.removeValue(forKey: id)?.handBack()
+            queue.resolve(id: id)
+        }
+        if !ids.isEmpty { publishQueue() }
+    }
+
     /// The hook process ended without an answer — a cancelled or killed run. The
     /// session settles as Session closed. An *answered* approval never comes
     /// through here: that run continues, so `decide` keeps its working marker.
@@ -501,10 +660,13 @@ final class CodexTerminalHookBridge: ObservableObject {
         publishQueue()
     }
 
-    private func publishQueue() { sessionQueues = queue.sessionQueues }
+    private func publishQueue() {
+        sessionQueues = queue.sessionQueues
+        AgentApprovalAttention.shared.observe(owner: "terminal", queues: sessionQueues)
+    }
 
     private func playApprovalPing() {
-        NSSound(named: NSSound.Name("Ping"))?.play()
+        AgentApprovalAttention.shared.playRequestSound()
     }
 
     private enum SocketError: LocalizedError {
