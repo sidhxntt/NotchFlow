@@ -287,6 +287,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         startFileDragMonitor()
+        // Staged drops whose delayed removal a quit cut short (TRY-10).
+        capabilities.sweepStagedFiles()
 
         // Agent app by default: no Dock icon, no app menu — it's a pure overlay.
         // The user can opt into a Dock icon (Settings → General), which flips this

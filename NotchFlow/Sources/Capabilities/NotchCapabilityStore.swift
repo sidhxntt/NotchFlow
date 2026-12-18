@@ -561,6 +561,10 @@ public final class NotchCapabilityStore: ObservableObject {
             if restoredItems[index].restorePreferredTemporaryFilename() {
                 didMigrate = true
             }
+            // A file renamed or moved since the last launch: keep following it.
+            if restoredItems[index].refreshBookmarkIfNeeded() {
+                didMigrate = true
+            }
         }
         self.shelfItems = restoredItems
         if !storedAgenticMode {
@@ -672,15 +676,36 @@ public final class NotchCapabilityStore: ObservableObject {
     /// are deleted from disk as well, exactly as removing them one at a time does
     /// — anything else would leave orphans in the staging directory.
     public func clearShelf() {
-        for item in shelfItems where item.isTemporary {
-            if let url = item.url { TemporaryShelfStorage.remove(url) }
+        for item in shelfItems {
+            // A conversion still running on a row the user threw away stops
+            // and cleans up after itself (TRY-11); its output must not
+            // reappear in the emptied tray.
+            FileConversionService.shared.cancel(key: item.id.uuidString)
+            if item.isTemporary, let url = item.url { TemporaryShelfStorage.remove(url) }
         }
         shelfItems.removeAll()
         persistence.save(shelfItems)
     }
 
+    /// Deletes staged copies no tray row refers to any more. A removed
+    /// temporary row keeps its file for `TemporaryShelfStorage.removalGracePeriod`
+    /// so an app still reading it is not cut off, and a quit inside that window
+    /// leaves the file behind; this catches it at the next launch. Called by
+    /// the app only, never by tests, because it acts on the real tray folder.
+    public func sweepStagedFiles() {
+        guard persistence.storedItemsAreReadable else { return }
+        let referenced = shelfItems.compactMap { item -> URL? in
+            guard case .file = item.kind else { return nil }
+            return item.url
+        }
+        DispatchQueue.global(qos: .utility).async {
+            TemporaryShelfStorage.sweepUnreferenced(keeping: referenced)
+        }
+    }
+
     public func removeShelfItem(id: UUID) {
         guard let item = shelfItems.first(where: { $0.id == id }) else { return }
+        FileConversionService.shared.cancel(key: id.uuidString)
         if item.isTemporary, let url = item.url { TemporaryShelfStorage.remove(url) }
         shelfItems.removeAll { $0.id == id }
         persistence.save(shelfItems)

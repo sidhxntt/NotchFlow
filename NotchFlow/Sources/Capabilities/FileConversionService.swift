@@ -399,13 +399,20 @@ public final class FileConversionService: ObservableObject {
     public nonisolated static let timeout: TimeInterval = 300
 
     /// The launcher exposes two identical binaries; either will do.
-    /// The specific name is tried first: `auto` is a name other tools also install,
-    /// and whichever is found gets run once for the identity probe below.
+    /// The specific name is tried first: `auto` is a name other tools also
+    /// install (the npm release tool among them), so a binary found under
+    /// either name is executed only once `isMediaAutomationsLauncher` has
+    /// proved, from the files on disk alone, that it belongs to the package.
     nonisolated static let binaryNames = ["my_media_automations", "auto"]
+
+    /// The npm package name the launcher must belong to.
+    nonisolated static let packageName = "my_media_automations"
 
     private var shell: FileConversionShell?
     private var probing = false
     private var clearTasks: [String: Task<Void, Never>] = [:]
+    /// The live process handle per row key, so a removed row can stop its job.
+    private var jobs: [String: ConversionJob] = [:]
 
     public init() {}
 
@@ -431,27 +438,77 @@ public final class FileConversionService: ObservableObject {
         return nil
     }
 
-    /// Find `auto` on the user's login-shell PATH and prove it actually runs.
+    /// Find the launcher on the user's login-shell PATH, prove from disk that
+    /// it is the package's own, and only then prove it actually runs.
     ///
     /// The launcher has no `--version`, and running it bare opens its
-    /// interactive menu — so the smoke test asks for a tool that cannot exist.
-    /// A real launcher answers `Unknown tool "…"` and exits 1 in ~200ms; a
-    /// broken shim does neither.
+    /// interactive menu, so the smoke test asks for a tool that cannot exist
+    /// (see `probe`). The identity check comes first because the probe executes
+    /// the file: a foreign `auto` must be turned away before that.
     nonisolated static func locateBinary(shell: FileConversionShell) -> String? {
-        guard let path = shell.which(binaryNames) else { return nil }
+        for name in binaryNames {
+            guard let path = shell.which([name]), isMediaAutomationsLauncher(at: path) else { continue }
+            if probe(path, shell: shell) { return path }
+        }
+        return nil
+    }
+
+    /// Whether the file at `path` is the Media Automations launcher, decided
+    /// without running it.
+    ///
+    /// npm, `npm link`, bun and yarn install a bin as a symlink into the
+    /// package (`bin/auto -> ../lib/node_modules/my_media_automations/dist/index.js`,
+    /// and `npm link` adds a second symlink to the source folder). The symlinks
+    /// are resolved, then the folders above the script are searched for the
+    /// nearest `package.json` that has a name; that name must be the package's.
+    /// pnpm and Volta install a small shell shim instead of a symlink, so a
+    /// short text file that names the package's own folder is accepted too.
+    /// Anything else, such as another tool's `auto`, is never executed.
+    nonisolated static func isMediaAutomationsLauncher(at path: String) -> Bool {
+        let resolved = URL(fileURLWithPath: path).resolvingSymlinksInPath()
+        var directory = resolved.deletingLastPathComponent()
+        for _ in 0..<8 {
+            let manifest = directory.appendingPathComponent("package.json")
+            if let data = try? Data(contentsOf: manifest),
+               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let name = json["name"] as? String {
+                return name == packageName
+            }
+            let parent = directory.deletingLastPathComponent()
+            guard parent.path != directory.path else { break }
+            directory = parent
+        }
+        return isPackageShim(at: resolved)
+    }
+
+    /// A pnpm or Volta shim: a small text script that execs the package's own
+    /// entry point, named by its `node_modules/<package>/` path.
+    nonisolated private static func isPackageShim(at url: URL) -> Bool {
+        guard let size = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize,
+              size <= 64 * 1024,
+              let data = try? Data(contentsOf: url),
+              data.prefix(2) == Data("#!".utf8),
+              let text = String(data: data, encoding: .utf8) else { return false }
+        return text.contains("node_modules/\(packageName)/")
+    }
+
+    /// Runs the launcher with a tool name that cannot exist. The real launcher
+    /// answers `Unknown tool "…"` and exits 1 in about 200 ms; a broken shim
+    /// does neither.
+    nonisolated private static func probe(_ path: String, shell: FileConversionShell) -> Bool {
         let process = shell.makeProcess(path, ["__notchflow_probe__"], nil)
         let pipe = Pipe()
         process.standardOutput = pipe
         process.standardError = pipe
         process.standardInput = FileHandle.nullDevice
-        do { try process.run() } catch { return nil }
+        do { try process.run() } catch { return false }
         let watchdog = DispatchWorkItem { if process.isRunning { process.terminate() } }
         DispatchQueue.global().asyncAfter(deadline: .now() + 15, execute: watchdog)
         let data = pipe.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
         watchdog.cancel()
         let text = String(data: data, encoding: .utf8) ?? ""
-        return text.contains("Unknown tool") ? path : nil
+        return text.contains("Unknown tool")
     }
 
     // MARK: Running a job
@@ -478,14 +535,28 @@ public final class FileConversionService: ObservableObject {
         outcomes[key] = nil
         running[key] = action
 
+        let job = ConversionJob()
+        jobs[key] = job
         Task.detached(priority: .userInitiated) { [shell, binary] in
-            let outcome = Self.execute(action: action, input: input, binary: binary, shell: shell)
+            let outcome = Self.execute(action: action, input: input, binary: binary, shell: shell, job: job)
             await MainActor.run {
+                if self.jobs[key] === job { self.jobs[key] = nil }
                 self.running[key] = nil
+                // A cancelled job belongs to a row that is gone: nothing to
+                // report on it, and its output must not rejoin the tray.
+                guard !job.isCancelled else { return }
                 self.publish(outcome, for: key)
                 if outcome.kind == .success { onFinish?(outcome.outputs) }
             }
         }
+    }
+
+    /// Stops the job running for `key`, if any. The tray calls this when the
+    /// row is removed or the tray is cleared mid-conversion: the process is
+    /// terminated, whatever it had half-written is deleted, and the finished
+    /// file never lands in a tray the user just emptied.
+    public func cancel(key: String) {
+        jobs[key]?.cancel()
     }
 
     private func publish(_ outcome: FileConversionOutcome, for key: String) {
@@ -514,7 +585,8 @@ public final class FileConversionService: ObservableObject {
     nonisolated static func execute(action: FileConversionAction,
                                     input: URL,
                                     binary: String,
-                                    shell: FileConversionShell) -> FileConversionOutcome {
+                                    shell: FileConversionShell,
+                                    job: ConversionJob = ConversionJob()) -> FileConversionOutcome {
         guard FileManager.default.fileExists(atPath: input.path) else {
             return FileConversionOutcome(kind: .failure, message: "File is missing")
         }
@@ -523,6 +595,17 @@ public final class FileConversionService: ObservableObject {
         // this, which is how a fresh output is told from one left by an earlier
         // run. A second of slack absorbs filesystem timestamp granularity.
         let startedAt = Date().addingTimeInterval(-1)
+        // Whether the tool's output folder was already there, so a folder this
+        // run created only to leave a partial file in can be removed with it.
+        let outputDirectory = FileConversionCatalog.outputDirectory(for: action.tool, input: input)
+        let outputDirectoryExisted = FileManager.default.fileExists(atPath: outputDirectory.path)
+        // The tools re-run a conversion over their own earlier output when the
+        // source has changed since. If that re-run then fails half way, the
+        // earlier good result would be gone, so it is cloned aside first and
+        // put back unless the run succeeds.
+        let expectedOutput = FileConversionCatalog.expectedOutputURL(for: action, input: input)
+        let backup = backUpExistingOutput(expectedOutput)
+        defer { settleBackup(backup, for: expectedOutput) }
 
         let process = shell.makeProcess(binary, action.arguments(input: input),
                                         input.deletingLastPathComponent())
@@ -542,6 +625,7 @@ public final class FileConversionService: ObservableObject {
             return FileConversionOutcome(kind: .failure,
                                          message: "Could not start the CLI: \(error.localizedDescription)")
         }
+        job.attach(process)
 
         let timedOut = TimeoutFlag()
         let watchdog = DispatchWorkItem {
@@ -564,19 +648,33 @@ public final class FileConversionService: ObservableObject {
 
         let output = String(data: data, encoding: .utf8) ?? ""
 
+        // A run that was stopped, or that failed, may have left a half-written
+        // file (ffmpeg writes its output as it goes; a full disk stops it
+        // mid-file). Nothing written by this run is kept then, and the output
+        // folder goes too if this run created it.
+        let discardPartialOutputs = {
+            discardOutputs(for: action, input: input, since: startedAt,
+                           removingEmptyFolder: !outputDirectoryExisted)
+        }
+
+        if job.isCancelled {
+            discardPartialOutputs()
+            return FileConversionOutcome(kind: .failure, message: "Cancelled")
+        }
         if timedOut.tripped {
+            discardPartialOutputs()
             return FileConversionOutcome(
                 kind: .failure,
                 message: "Timed out after \(Int(timeout / 60)) min")
         }
 
-        let outputs = locateOutputs(for: action, input: input, since: startedAt)
-
         guard process.terminationStatus == 0 else {
+            discardPartialOutputs()
             return FileConversionOutcome(kind: .failure,
-                                         message: summarize(output) ?? "Conversion failed",
-                                         outputs: outputs)
+                                         message: summarize(output) ?? "Conversion failed")
         }
+
+        let outputs = locateOutputs(for: action, input: input, since: startedAt)
         guard !outputs.isEmpty else {
             // The launcher exits 0 even when the single job inside it failed —
             // it counts failures and reports them in its own summary rather
@@ -608,9 +706,59 @@ public final class FileConversionService: ObservableObject {
                                           input: URL,
                                           since: Date) -> [URL] {
         let expected = FileConversionCatalog.expectedOutputURL(for: action, input: input)
-        let fm = FileManager.default
-        if fm.fileExists(atPath: expected.path) { return [expected] }
+        if FileManager.default.fileExists(atPath: expected.path) { return [expected] }
+        return freshOutputs(for: action, input: input, since: since)
+    }
 
+    /// Clones an existing output aside as a hidden file in the same folder
+    /// (the folder scan skips hidden files). APFS makes this a clone, not a
+    /// second copy of the bytes. Nil when there is nothing to protect.
+    nonisolated static func backUpExistingOutput(_ output: URL) -> URL? {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: output.path) else { return nil }
+        let backup = output.deletingLastPathComponent()
+            .appendingPathComponent(".\(output.lastPathComponent).notchflow-previous")
+        try? fm.removeItem(at: backup)
+        return (try? fm.copyItem(at: output, to: backup)) != nil ? backup : nil
+    }
+
+    /// Puts the earlier output back if this run left none in its place (it
+    /// failed, was cancelled or timed out, and its partial file was
+    /// discarded), and otherwise drops the clone.
+    nonisolated static func settleBackup(_ backup: URL?, for output: URL) {
+        guard let backup else { return }
+        let fm = FileManager.default
+        if fm.fileExists(atPath: output.path) {
+            try? fm.removeItem(at: backup)
+        } else {
+            try? fm.moveItem(at: backup, to: output)
+        }
+    }
+
+    /// Deletes every file this run wrote (see `freshOutputs`), and the output
+    /// folder when `removingEmptyFolder` is set and nothing else is left in it.
+    /// A file from an earlier run is older than `since` and is never touched.
+    nonisolated static func discardOutputs(for action: FileConversionAction,
+                                           input: URL,
+                                           since: Date,
+                                           removingEmptyFolder: Bool) {
+        let fm = FileManager.default
+        for url in freshOutputs(for: action, input: input, since: since) {
+            try? fm.removeItem(at: url)
+        }
+        let dir = FileConversionCatalog.outputDirectory(for: action.tool, input: input)
+        if removingEmptyFolder, (try? fm.contentsOfDirectory(atPath: dir.path))?.isEmpty == true {
+            try? fm.removeItem(at: dir)
+        }
+    }
+
+    /// Files in the tool's output folder that match the expected name (or one
+    /// of its collision variants) and were modified at or after `since`.
+    nonisolated static func freshOutputs(for action: FileConversionAction,
+                                         input: URL,
+                                         since: Date) -> [URL] {
+        let expected = FileConversionCatalog.expectedOutputURL(for: action, input: input)
+        let fm = FileManager.default
         let dir = FileConversionCatalog.outputDirectory(for: action.tool, input: input)
         guard let entries = try? fm.contentsOfDirectory(
             at: dir,
@@ -661,6 +809,34 @@ public final class FileConversionService: ObservableObject {
             .trimmingCharacters(in: .whitespaces)
         guard !cleaned.isEmpty else { return nil }
         return String(cleaned.prefix(120))
+    }
+
+    /// One running conversion, shared between the main actor (which may cancel
+    /// it) and the background queue that waits on its process.
+    final class ConversionJob: @unchecked Sendable {
+        private let lock = NSLock()
+        private var process: Process?
+        private var cancelled = false
+
+        var isCancelled: Bool { lock.lock(); defer { lock.unlock() }; return cancelled }
+
+        /// Records the started process. A cancel that arrived before the spawn
+        /// finished is honoured here, so the job cannot slip past it.
+        func attach(_ process: Process) {
+            lock.lock()
+            self.process = process
+            let stopNow = cancelled
+            lock.unlock()
+            if stopNow, process.isRunning { process.terminate() }
+        }
+
+        func cancel() {
+            lock.lock()
+            cancelled = true
+            let running = process
+            lock.unlock()
+            if let running, running.isRunning { running.terminate() }
+        }
     }
 
     /// Set from the watchdog queue, read after the wait — needs a lock, however
