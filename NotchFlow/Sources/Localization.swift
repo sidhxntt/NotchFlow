@@ -506,6 +506,7 @@ enum Strings {
         "whatsnew.section.others": "OTHERS",
         "whatsnew.empty": "Release notes aren't available right now.",
         "whatsnew.viewReleases": "View on Releases",
+        "whatsnew.notesOnGitHub": "The notes for version %@ are on GitHub. Earlier highlights follow.",
         "whatsnew.viewAllReleaseNotes": "View all release notes",
 
         // Idle / input

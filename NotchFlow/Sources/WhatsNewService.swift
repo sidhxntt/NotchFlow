@@ -76,6 +76,14 @@ final class WhatsNewService: ObservableObject {
     /// The release notes to render — newest first. Bundled, so always populated.
     @Published private(set) var entries: [Entry]
 
+    /// Whether this build has its own entry in the bundled notes. Releases are
+    /// cut from every merged fix while notes are written by hand, so most builds
+    /// carry none; the panel then points to the full notes on GitHub instead of
+    /// presenting an older release's notes as this one's.
+    var hasNotesForCurrentVersion: Bool {
+        entries.contains { $0.version == currentVersion }
+    }
+
     /// The version (e.g. "1.0.5") to announce in the idle input cue, or `nil` once
     /// the user has seen the notes for this build. Resolved once at launch (a pure
     /// `@Published` the view can read on every render) and cleared by `markSeen()`.
@@ -172,7 +180,20 @@ final class WhatsNewService: ObservableObject {
             UserDefaults.standard.set(current, forKey: key)
             return nil
         }
-        return seen != current ? current : nil
+        guard seen != current else { return nil }
+        // Announce only when the bundled notes hold something the user has not
+        // read: an entry newer than the last version they saw, up to this build.
+        // Otherwise the cue would open on an older release's notes. The baseline
+        // still moves on, so a later build with notes announces normally.
+        let hasUnreadNotes = bundled.contains {
+            UpdaterService.isNewer($0.version, than: seen)
+                && !UpdaterService.isNewer($0.version, than: current)
+        }
+        guard hasUnreadNotes else {
+            UserDefaults.standard.set(current, forKey: key)
+            return nil
+        }
+        return current
     }
 
     /// Record that the user has now seen the notes for the running build, so the
