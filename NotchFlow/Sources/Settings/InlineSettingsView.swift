@@ -35,6 +35,8 @@ struct InlineSettingsView: View {
     /// The one-click OpenRouter OAuth flow. Observed so the Account row tracks
     /// its phases (waiting on the browser, exchanging, failed) live.
     @ObservedObject var orAuth = OpenRouterAuth.shared
+    /// Owns the Terminal hook consent and the add/remove actions in Agent.
+    @ObservedObject var terminalHooks = CodexTerminalHookBridge.shared
 
     /// The provider whose model is in effect — the backend that answers. Changed
     /// only by picking a model; key management never touches it.
@@ -421,6 +423,7 @@ struct InlineSettingsView: View {
     @State var stalledAfter: TimeInterval = AgentSessionTerminal.stalledAfter
     @State var sessionWindow: TimeInterval = AgentSessionObservation.activeFileWindow
     @State var showsSubagents: Bool = AgentDisplayPolicy.showsSubagents
+    @State var approvalSoundEnabled: Bool = ApprovalSoundPolicy.isEnabled
 
     /// The day the Stats grid's pointer is on. Lives here, not in the pane,
     /// because the readout naming it is drawn in the panel header — the pane's

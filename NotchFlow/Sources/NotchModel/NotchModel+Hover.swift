@@ -92,6 +92,11 @@ extension NotchModel {
     func hoverEntered(on display: CGDirectDisplayID?, velocity: CGVector) {
         if open {
             if pointerInsideIsland(on: display, slop: 16) == false { return }
+            // A panel an approval opened hands over the keyboard only to a
+            // pointer that moved here, not to one the island grew under.
+            if keyboardDeferredForApproval, MouseVelocityTracker.shared.cursorMoved(within: 0.2) {
+                keyboardDeferredForApproval = false
+            }
             openPanel(on: display, velocity: velocity)
             return
         }

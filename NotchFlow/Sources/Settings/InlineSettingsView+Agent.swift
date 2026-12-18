@@ -30,6 +30,63 @@ extension InlineSettingsView {
             agentStalledAfterRow
             agentSessionWindowRow
             agentSubagentBadgeRow
+            Text("Approvals")
+                .captionLabel()
+                .padding(.top, 2)
+            agentApprovalSoundRow
+            agentTerminalHooksRow
+        }
+    }
+
+    /// The approval Ping. Rate-limited to one per few seconds whatever this
+    /// says (`ApprovalSoundLimiter`); off silences it entirely, for calls,
+    /// recordings and anyone who would rather just see the card.
+    private var agentApprovalSoundRow: some View {
+        settingRow(label: "Approval sound",
+                   info: "Play a sound when an agent asks for permission. A burst of requests plays it once.",
+                   aligned: true,
+                   forceStacked: true) {
+            Toggle("", isOn: Binding(
+                get: { approvalSoundEnabled },
+                set: {
+                    Haptics.levelChange()
+                    approvalSoundEnabled = $0
+                    ApprovalSoundPolicy.isEnabled = $0
+                }
+            ))
+            .labelsHidden()
+            .toggleStyle(.switch)
+            .controlSize(.mini)
+            .tint(Tokens.text2)
+        }
+    }
+
+    /// Adds or removes NotchFlow's hooks in `~/.claude/settings.json` and
+    /// `~/.codex/hooks.json`. Remove is also the uninstall step: dragging the
+    /// app to the Trash cannot clean up files in another tool's folder.
+    private var agentTerminalHooksRow: some View {
+        let installed = terminalHooks.terminalHookConsent == .allowed
+        return settingRow(label: "Terminal approvals",
+                          info: "Show approvals from Claude Code and Codex sessions started in Terminal. This adds NotchFlow's hooks to ~/.claude/settings.json and ~/.codex/hooks.json; removing them leaves every other hook as it is.",
+                          aligned: true,
+                          forceStacked: true) {
+            VStack(alignment: .trailing, spacing: 4) {
+                Button(installed ? "Remove terminal hooks" : "Add terminal hooks") {
+                    if installed {
+                        terminalHooks.removeTerminalHooks()
+                    } else {
+                        terminalHooks.allowTerminalHooks()
+                    }
+                }
+                .controlSize(.small)
+                if let status = terminalHooks.terminalHookStatus {
+                    Text(status)
+                        .font(.sf(10.5))
+                        .foregroundStyle(Tokens.text3)
+                        .multilineTextAlignment(.trailing)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
         }
     }
 

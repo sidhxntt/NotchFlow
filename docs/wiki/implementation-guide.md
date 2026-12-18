@@ -170,8 +170,9 @@ never impersonated through this private connection.
 
 ### Terminal Codex: additive hook wiring
 
-`CodexTerminalHookBridge.startIfNeeded` writes a narrowly managed Python hook
-in the user's Codex configuration area, creates a per-user Unix listener, and
+`CodexTerminalHookBridge.startIfNeeded` creates a per-user Unix listener and,
+once the person has allowed it from the Agent tab (`TerminalHookConsent`),
+writes a narrowly managed Python hook in the user's Codex configuration area and
 merges only NotchFlow groups into `hooks.json`. It installs `PermissionRequest`
 as the hook's `gate` command and `Stop`/`UserPromptSubmit` as `clear`
 commands to remove stale state. The merge is idempotent, preserves other tools'
@@ -180,7 +181,7 @@ config, and writes atomically. The hook sends a structured request over the
 socket; the bridge stores the live connection by approval ID; the notch action
 replies on the same connection.
 
-The hook configuration makes re-routing automatic on app launch, but Codex's
+Once allowed, the hook configuration re-routes automatically on app launch, but Codex's
 own hook-trust acceptance remains a deliberate user action. NotchFlow does not
 write a trust cache or bypass `/hooks`. It scans for stale NotchFlow hook paths,
 offers an explicit backed-up repair, and leaves unfamiliar commands for review.
@@ -191,8 +192,13 @@ out, the hook emits no decision and Codex retains its normal terminal prompt.
 
 `ClaudeHookBridge` writes an app-owned hook script and settings JSON in managed
 application support, opens a Unix socket, and returns `--settings` only to a
-NotchFlow-launched Claude process. It does not overwrite the user's global
-Claude settings. `AgentTaskManager` adds that argument on initial and resumed
+NotchFlow-launched Claude process. That per-launch file is separate from the
+user's global Claude settings. With the same consent as the Codex hooks,
+`ensureGlobalPermissionHook` also adds one `PermissionRequest` entry to
+`~/.claude/settings.json`, so sessions started in Terminal reach the notch; the
+first change keeps a backup, and Settings → Agent → Remove terminal hooks takes
+NotchFlow's entries out of both files again without touching other hooks.
+`AgentTaskManager` adds the `--settings` argument on initial and resumed
 launches because `--resume` does not carry flags forward.
 
 The generated `PreToolUse` hook gates Bash, Edit, Write, NotebookEdit, and

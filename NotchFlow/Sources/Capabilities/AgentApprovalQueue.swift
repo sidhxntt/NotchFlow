@@ -53,6 +53,11 @@ public struct AgentApproval: Equatable, Identifiable, Sendable {
     /// request detail so the compact UI can show only its final folder name.
     public let workingDirectory: String?
     public let source: AgentApprovalSource
+    /// The exact text being authorized — a shell command with its line breaks
+    /// intact, a file path, a URL — when the transport supplies one. `title` is
+    /// a one-line label and folds whitespace, which hides a command separator;
+    /// the card draws this instead, through `ApprovalDisplayText`.
+    public let requestText: String?
 
     /// `source` defaults to `.codex` only so `CodexAppServerBridge`, which
     /// predates this generalisation, still constructs these unchanged. New
@@ -60,7 +65,8 @@ public struct AgentApproval: Equatable, Identifiable, Sendable {
     public init(id: String, threadID: String, itemID: String, title: String,
                 detail: String? = nil, workingDirectory: String? = nil,
                 source: AgentApprovalSource = .codex,
-                sessionGroupID: String? = nil) {
+                sessionGroupID: String? = nil,
+                requestText: String? = nil) {
         self.id = id
         self.threadID = threadID
         self.sessionGroupID = sessionGroupID ?? threadID
@@ -69,6 +75,23 @@ public struct AgentApproval: Equatable, Identifiable, Sendable {
         self.detail = detail
         self.workingDirectory = workingDirectory
         self.source = source
+        self.requestText = requestText
+    }
+
+    /// What the card shows as the request: the verbatim text when there is
+    /// one, the label otherwise.
+    public var displayRequest: String { requestText ?? title }
+
+    /// A one-line label to show above `displayRequest`, only when it says
+    /// something the request text does not: "Write notes.txt" above the full
+    /// path says which tool is asking, while a command's label is the command
+    /// itself and would only repeat it.
+    public var requestLabel: String? {
+        guard let requestText else { return nil }
+        func folded(_ text: String) -> String {
+            text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        }
+        return folded(requestText) == folded(title) ? nil : title
     }
 
     /// The only directory text shown in the compact approval card.
@@ -86,7 +109,8 @@ public struct AgentApproval: Equatable, Identifiable, Sendable {
     public func grouped(under sessionGroupID: String) -> AgentApproval {
         AgentApproval(id: id, threadID: threadID, itemID: itemID, title: title,
                       detail: detail, workingDirectory: workingDirectory,
-                      source: source, sessionGroupID: sessionGroupID)
+                      source: source, sessionGroupID: sessionGroupID,
+                      requestText: requestText)
     }
 }
 
@@ -991,5 +1015,276 @@ public struct AgentSessionMarker: Equatable, Sendable {
         guard let value = value as? String else { return nil }
         let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? nil : trimmed
+    }
+}
+
+// MARK: - Approval safety
+
+/// What an approval card shows the user, made safe to read.
+///
+/// An approval card asks the user to authorize an exact string. Anything that
+/// makes the string on screen differ from the string that runs is a way to get
+/// a "yes" for something the user never saw:
+///  - a newline or carriage return is a command separator to a shell, but a
+///    single-line label folds it into a space (`echo ok` + newline + `rm -rf ~`);
+///  - right-to-left overrides and other bidi controls reorder what is drawn
+///    without reordering what is executed;
+///  - zero-width characters and other invisible format characters hide text;
+///  - a Cyrillic or Greek letter inside a Latin word looks like its Latin twin
+///    (`сurl` with a Cyrillic `с` is a different program from `curl`).
+///
+/// `make` keeps every character the user is authorizing and adds visible
+/// markers instead of dropping anything, so what is drawn can always be mapped
+/// back to what runs. Pure and UI-free so the rules are tested here.
+public struct ApprovalDisplayText: Equatable, Sendable {
+    /// Why the card adds a caution line under the text.
+    public enum Warning: String, CaseIterable, Equatable, Sendable {
+        case lineBreaks
+        case controlCharacters
+        case directionControls
+        case invisibleCharacters
+        case lookAlikeLetters
+
+        /// One short sentence per warning, in the card's own voice.
+        public var message: String {
+            switch self {
+            case .lineBreaks: return "Runs more than one line"
+            case .controlCharacters: return "Contains control characters"
+            case .directionControls: return "Contains text-direction controls"
+            case .invisibleCharacters: return "Contains invisible characters"
+            case .lookAlikeLetters: return "Contains look-alike letters"
+            }
+        }
+    }
+
+    /// The text to draw. Every marker is printable, so a single `Text` shows it.
+    public let text: String
+    /// Ordered as `Warning.allCases`, without duplicates.
+    public let warnings: [Warning]
+    /// Characters of the source text that were not included because the text
+    /// was longer than `limit`. Zero almost always.
+    public let omittedCharacterCount: Int
+
+    /// The longest request drawn in full. A card is not an editor, and a
+    /// multi-megabyte heredoc would stall layout; past this the card says how
+    /// much more there is and offers the full text to copy instead.
+    public static let defaultLimit = 20_000
+
+    public static func make(_ raw: String, limit: Int = defaultLimit) -> ApprovalDisplayText {
+        var output = ""
+        var found = Set<Warning>()
+        let characters = Array(raw)
+        let shown = characters.prefix(max(0, limit))
+        let suspiciousWords = lookAlikeWordRanges(in: Array(shown))
+
+        for (index, character) in shown.enumerated() {
+            // `\r\n` is one Character in Swift; treat it as a line break.
+            if character == "\r\n" || character == "\n" {
+                found.insert(.lineBreaks)
+                output += "\u{21B5}\n"   // ↵ then a real break, so lines stay readable
+                continue
+            }
+            if character == "\t" {
+                output += "\u{21E5}"     // ⇥
+                continue
+            }
+            let inLookAlikeWord = suspiciousWords.contains { $0.contains(index) }
+            for scalar in character.unicodeScalars {
+                if let marker = marker(for: scalar, found: &found) {
+                    output += marker
+                } else if inLookAlikeWord, isLookAlikeScalar(scalar) {
+                    found.insert(.lookAlikeLetters)
+                    output += "\(Character(scalar))\(codePointTag(scalar))"
+                } else {
+                    output.unicodeScalars.append(scalar)
+                }
+            }
+        }
+
+        return ApprovalDisplayText(
+            text: output,
+            warnings: Warning.allCases.filter(found.contains),
+            omittedCharacterCount: max(0, characters.count - shown.count))
+    }
+
+    /// A printable stand-in for a scalar that would otherwise be drawn wrongly
+    /// or not at all; nil for an ordinary character.
+    private static func marker(for scalar: Unicode.Scalar, found: inout Set<Warning>) -> String? {
+        let value = scalar.value
+        switch value {
+        case 0x0D:
+            // A lone carriage return moves a terminal's cursor back over what it
+            // just printed. Shown, never obeyed.
+            found.insert(.controlCharacters)
+            return "\u{240D}"            // ␍
+        case 0x00...0x1F:
+            found.insert(.controlCharacters)
+            // Unicode's Control Pictures block mirrors C0 one for one.
+            return String(Character(Unicode.Scalar(0x2400 + value)!))
+        case 0x7F:
+            found.insert(.controlCharacters)
+            return "\u{2421}"            // ␡
+        case 0x80...0x9F:
+            found.insert(.controlCharacters)
+            return codePointTag(scalar)
+        case 0x061C, 0x200E, 0x200F, 0x202A...0x202E, 0x2066...0x2069:
+            found.insert(.directionControls)
+            return codePointTag(scalar)
+        case 0x00AD, 0x034F, 0x115F, 0x1160, 0x17B4, 0x17B5, 0x180E,
+             0x200B...0x200D, 0x2060...0x2064, 0x3164, 0xFEFF, 0xFFA0,
+             0xFE00...0xFE0F, 0xE0000...0xE007F:
+            found.insert(.invisibleCharacters)
+            return codePointTag(scalar)
+        default:
+            break
+        }
+        // Any other format or unassigned scalar is drawn as nothing at all.
+        switch scalar.properties.generalCategory {
+        case .format, .unassigned, .privateUse, .surrogate:
+            found.insert(.invisibleCharacters)
+            return codePointTag(scalar)
+        default:
+            return nil
+        }
+    }
+
+    /// `⟨U+202E⟩`: unambiguous, copyable, and impossible to mistake for text
+    /// the agent wrote, since the brackets are not ASCII.
+    private static func codePointTag(_ scalar: Unicode.Scalar) -> String {
+        "\u{27E8}U+\(String(format: "%04X", scalar.value))\u{27E9}"
+    }
+
+    /// Scripts whose letters are routinely mistaken for Latin ones.
+    private static func isLookAlikeScalar(_ scalar: Unicode.Scalar) -> Bool {
+        switch scalar.value {
+        case 0x0370...0x03FF,            // Greek
+             0x0400...0x052F,            // Cyrillic (and supplement)
+             0x0530...0x058F,            // Armenian
+             0x13A0...0x13FF,            // Cherokee
+             0x1D00...0x1D7F,            // phonetic small capitals
+             0xA640...0xA69F,            // Cyrillic Extended-B
+             0xFF21...0xFF3A, 0xFF41...0xFF5A:   // full-width Latin
+            return scalar.properties.isAlphabetic
+        default:
+            return false
+        }
+    }
+
+    private static func isASCIILetter(_ scalar: Unicode.Scalar) -> Bool {
+        (0x41...0x5A).contains(scalar.value) || (0x61...0x7A).contains(scalar.value)
+    }
+
+    /// Words (runs of letters, digits, `-`, `_` and `.`) that mix ASCII Latin
+    /// letters with letters from a look-alike script. A word written wholly in
+    /// Cyrillic or Greek is ordinary text in that language and is left alone;
+    /// it is the mixture that spoofs a command or host name.
+    private static func lookAlikeWordRanges(in characters: [Character]) -> [Range<Int>] {
+        var ranges: [Range<Int>] = []
+        var start: Int?
+        var hasLatin = false
+        var hasLookAlike = false
+
+        func close(at end: Int) {
+            if let begin = start, hasLatin, hasLookAlike { ranges.append(begin..<end) }
+            start = nil; hasLatin = false; hasLookAlike = false
+        }
+
+        for (index, character) in characters.enumerated() {
+            let isWordCharacter = character.isLetter || character.isNumber
+                || character == "-" || character == "_" || character == "."
+            guard isWordCharacter else { close(at: index); continue }
+            if start == nil { start = index }
+            for scalar in character.unicodeScalars {
+                if isASCIILetter(scalar) { hasLatin = true }
+                if isLookAlikeScalar(scalar) { hasLookAlike = true }
+            }
+        }
+        close(at: characters.count)
+        return ranges
+    }
+}
+
+/// Holds Approve and Deny inert for a moment after anything on the approval
+/// surface moves.
+///
+/// Two ways a click lands on a card the user never read:
+///  - a double-click on Approve: the first click resolves the card, the next
+///    request slides into the same place, and the second click approves it;
+///  - a card arriving (or the roster shifting because another session's card
+///    arrived or left) under a pointer that was already on its way down.
+///
+/// So every change to the set or order of visible requests, and every time the
+/// surface appears, restarts a short arming delay. Within it the buttons do
+/// nothing. Half a second is longer than a double-click's second press and
+/// shorter than anyone needs to read a card.
+public struct ApprovalInputGate: Equatable, Sendable {
+    public static let defaultArmingDelay: TimeInterval = 0.5
+
+    public let armingDelay: TimeInterval
+    private var visibleByOwner: [String: [String]] = [:]
+    public private(set) var changedAt: Date?
+
+    public init(armingDelay: TimeInterval = defaultArmingDelay) {
+        self.armingDelay = armingDelay
+    }
+
+    /// Record what one transport currently shows: its visible request ids, in
+    /// screen order. A change from what it showed before re-arms the gate.
+    public mutating func observe(owner: String, visibleIDs: [String], now: Date = Date()) {
+        guard visibleByOwner[owner, default: []] != visibleIDs else { return }
+        visibleByOwner[owner] = visibleIDs
+        changedAt = now
+    }
+
+    /// The surface holding the cards was just shown.
+    public mutating func surfaceAppeared(now: Date = Date()) {
+        changedAt = now
+    }
+
+    /// Whether a press right now may decide a request.
+    public func acceptsInput(now: Date = Date()) -> Bool {
+        guard let changedAt else { return true }
+        let elapsed = now.timeIntervalSince(changedAt)
+        // A clock that went backwards is not evidence the user waited.
+        return elapsed >= armingDelay
+    }
+}
+
+/// The approval sound: whether it plays at all, and how often.
+///
+/// A fan-out of sub-agents can raise a dozen requests in a second, and a Ping
+/// for each is noise, not information: the first one already said "look". The
+/// limiter plays at most one sound per `minimumInterval`; the setting turns it
+/// off entirely, for calls, recordings and anyone who simply prefers quiet.
+public struct ApprovalSoundLimiter: Equatable, Sendable {
+    public static let defaultMinimumInterval: TimeInterval = 3
+
+    public let minimumInterval: TimeInterval
+    public private(set) var lastPlayedAt: Date?
+
+    public init(minimumInterval: TimeInterval = defaultMinimumInterval) {
+        self.minimumInterval = minimumInterval
+    }
+
+    /// Whether to play now; records the play when it says yes.
+    public mutating func shouldPlay(enabled: Bool, now: Date = Date()) -> Bool {
+        guard enabled else { return false }
+        if let lastPlayedAt {
+            let elapsed = now.timeIntervalSince(lastPlayedAt)
+            if elapsed >= 0 && elapsed < minimumInterval { return false }
+        }
+        lastPlayedAt = now
+        return true
+    }
+}
+
+public enum ApprovalSoundPolicy {
+    private static let enabledKey = "agentApprovalSoundEnabled"
+
+    /// On by default: the sound is how a request is noticed while the user is
+    /// looking at another screen.
+    public static var isEnabled: Bool {
+        get { UserDefaults.standard.object(forKey: enabledKey) as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: enabledKey) }
     }
 }

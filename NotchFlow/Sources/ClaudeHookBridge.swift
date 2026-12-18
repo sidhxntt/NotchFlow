@@ -22,10 +22,13 @@ import AppKit
 ///
 /// 1. It generates, under Application Support, a tiny dependency-free Python
 ///    hook script and an **app-owned** settings JSON that points at it. The
-///    user's own `~/.claude/settings.json` is never read or written — the
-///    generated file is passed explicitly with `--settings`, so the hook is
-///    active only for NotchFlow-launched runs, exactly like the Codex bridge
-///    only covers NotchFlow-launched Codex turns.
+///    generated file is passed explicitly with `--settings`, so its
+///    `PreToolUse` gate is active only for NotchFlow-launched runs, exactly
+///    like the Codex bridge only covers NotchFlow-launched Codex turns.
+///    Separately, and only after the user agrees (`TerminalHookConsent`), one
+///    `PermissionRequest` entry is added to `~/.claude/settings.json` so
+///    sessions started in Terminal reach the notch too
+///    (`ensureGlobalPermissionHook`); Settings can remove it again.
 /// 2. It listens on a Unix domain socket beside those files. The hook process
 ///    connects, writes its stdin JSON as one line, and blocks on a read.
 /// 3. The request becomes an `AgentApproval` in the shared queue. When the user
@@ -133,7 +136,10 @@ final class ClaudeHookBridge: ObservableObject {
                                                     withIntermediateDirectories: true)
             try Self.writeScript(to: scriptURL, socketPath: socketURL.path)
             try Self.writeSettings(to: settingsURL, scriptPath: scriptURL.path)
-            Self.ensureGlobalPermissionHook(scriptPath: scriptURL.path)
+            // The user's own settings file is edited only with their consent.
+            if CodexTerminalHookBridge.resolveTerminalHookConsent() == .allowed {
+                Self.ensureGlobalPermissionHook(scriptPath: scriptURL.path)
+            }
             listenFD = try Self.bindListener(at: socketURL.path)
         } catch {
             lastError = error.localizedDescription
@@ -190,6 +196,13 @@ final class ClaudeHookBridge: ObservableObject {
         guard isAvailable, let settings = Self.settingsURL,
               FileManager.default.fileExists(atPath: settings.path) else { return [] }
         return ["--settings", settings.path]
+    }
+
+    /// Adds the Terminal `PermissionRequest` entry right after the user agrees,
+    /// rather than at the next launch.
+    func installGlobalPermissionHookIfAllowed() {
+        guard TerminalHookConsent.stored() == .allowed, let scriptURL = Self.scriptURL else { return }
+        Self.ensureGlobalPermissionHook(scriptPath: scriptURL.path)
     }
 
     // MARK: - Decisions
@@ -337,10 +350,13 @@ final class ClaudeHookBridge: ObservableObject {
         queue.sessionQueues.lazy.flatMap(\.approvals).first { $0.id == id }
     }
 
-    private func publishQueue() { sessionQueues = queue.sessionQueues }
+    private func publishQueue() {
+        sessionQueues = queue.sessionQueues
+        AgentApprovalAttention.shared.observe(owner: "claude", queues: sessionQueues)
+    }
 
     private func playApprovalPing() {
-        NSSound(named: NSSound.Name("Ping"))?.play()
+        AgentApprovalAttention.shared.playRequestSound()
     }
 
     // MARK: - Generated artifacts
@@ -719,5 +735,49 @@ final class HookConnection: @unchecked Sendable {
         guard !closed else { return }
         closed = true
         Darwin.close(fd)
+    }
+}
+
+/// The approval surface's shared input and sound state, fed by all three
+/// transports (Codex app-server, Terminal hooks, Claude hook).
+///
+/// Shared because the hazards are about the screen, not one transport: a Codex
+/// card arriving above the Claude cards moves them under the pointer just as
+/// much as the next Claude card does, and three transports pinging for the same
+/// burst of sub-agent requests is still one burst. See `ApprovalInputGate` and
+/// `ApprovalSoundLimiter` for the rules.
+@MainActor
+final class AgentApprovalAttention {
+    static let shared = AgentApprovalAttention()
+
+    private var gate = ApprovalInputGate()
+    private var sound = ApprovalSoundLimiter()
+
+    private init() {}
+
+    /// Monotonic: a wall-clock change must neither unlock the buttons early nor
+    /// leave them dead until the clock catches up.
+    private var now: Date { Date(timeIntervalSinceReferenceDate: ProcessInfo.processInfo.systemUptime) }
+
+    /// Called by each bridge whenever it publishes its queue.
+    func observe(owner: String, queues: [AgentApprovalSessionQueue]) {
+        gate.observe(owner: owner, visibleIDs: queues.map(\.current.id), now: now)
+    }
+
+    /// The cards were just put on screen (the panel opened, or the Agent tab
+    /// was selected), so whatever the pointer was doing was not aimed at them.
+    func surfaceAppeared() {
+        gate.surfaceAppeared(now: now)
+    }
+
+    /// Whether an Approve or Deny press right now is allowed to decide.
+    func acceptsInput() -> Bool {
+        gate.acceptsInput(now: now)
+    }
+
+    /// The one approval sound, behind the user's setting and the rate limit.
+    func playRequestSound() {
+        guard sound.shouldPlay(enabled: ApprovalSoundPolicy.isEnabled, now: now) else { return }
+        NSSound(named: NSSound.Name("Ping"))?.play()
     }
 }

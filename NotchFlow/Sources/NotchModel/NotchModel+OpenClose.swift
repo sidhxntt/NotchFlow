@@ -533,6 +533,9 @@ extension NotchModel {
         // supersede-cancel can't reach the detached round.
         task = nil
         open = false
+        // After `open`, never before: cleared while still open, the open
+        // observer would take the keyboard just as the panel goes away.
+        keyboardDeferredForApproval = false
         // The two-beat close has landed (or this was a direct hard close): the shell
         // is retracting now, so drop the dissolve flag. Clearing it here also disarms
         // any in-flight `beginClose` timer — its `guard self.closing` then no-ops.

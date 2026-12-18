@@ -198,7 +198,8 @@ public struct ClaudeHookRequest: Equatable, Sendable {
                       detail: detail,
                       workingDirectory: cwd,
                       source: .claude,
-                      sessionGroupID: rootSessionID)
+                      sessionGroupID: rootSessionID,
+                      requestText: command ?? filePath ?? url ?? query)
     }
 
     private static func collapseWhitespace(_ text: String) -> String {
