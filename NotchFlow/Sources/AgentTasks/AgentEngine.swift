@@ -62,6 +62,37 @@ enum AgentEngine: String, CaseIterable {
         self == .codex || self == .claude
     }
 
+    /// What a run on this engine may do without asking, in one line, shown in
+    /// the compose before Enter. Read off the launch flags in
+    /// `AgentTaskManager.launch` and the app-server's `thread/start`, so it has
+    /// to change with them:
+    ///  · Codex (app-server): `sandbox: workspace-write`, `approvalPolicy:
+    ///    on-request` — edits inside the folder, network off, anything beyond
+    ///    that raises an approval here.
+    ///  · Codex with images (`codex exec -s workspace-write`): the same sandbox,
+    ///    but exec has no approval channel, so going beyond it simply fails.
+    ///  · Claude: `acceptEdits` plus the `PreToolUse` hook, which brings every
+    ///    command, edit, web access and out-of-folder read here first — unless
+    ///    the hook bridge could not start, when nothing gates them.
+    ///  · Grok `--always-approve`, Command Code `--yolo`, PI headless: tools run
+    ///    with no prompt and no sandbox.
+    /// `unrestricted` marks the last kind, which the compose draws as a warning.
+    func launchAuthority(withImages: Bool,
+                         claudeHooksAvailable: Bool) -> (text: String, unrestricted: Bool) {
+        switch self {
+        case .codex:
+            return withImages
+                ? ("Edits this folder in Codex's sandbox, no network. With images it can't ask to go further.", false)
+                : ("Edits this folder in Codex's sandbox, no network. Asks here to go further.", false)
+        case .claude:
+            return claudeHooksAvailable
+                ? ("Asks here before commands, file edits and web access.", false)
+                : ("Runs commands and edits files without asking: approvals are unavailable.", true)
+        case .grok, .commandCode, .pi:
+            return ("Runs commands and edits files without asking, outside any sandbox.", true)
+        }
+    }
+
     /// The terminal command that picks this engine's session back up. Neither
     /// CLI is spawned with `--ephemeral` / `--no-session-persistence`, so a run
     /// Notch lost track of (quit, crash) is still resumable by hand — the

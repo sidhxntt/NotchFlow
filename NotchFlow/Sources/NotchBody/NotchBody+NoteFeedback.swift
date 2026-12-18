@@ -91,6 +91,37 @@ extension NotchBody {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
+    /// The agent compose's one quiet line above the input: what the armed
+    /// engine may do in the folder without asking (`AgentEngine.launchAuthority`),
+    /// so Grok's or PI's unsandboxed, unprompted access is stated before Enter
+    /// rather than discovered after. Engines that act unprompted draw it in the
+    /// warning ink. A compose notice (images removed, a task that did not
+    /// start, a folder that moved) takes the line's place until the next edit.
+    var agentAuthorityLine: some View {
+        let engine = model.agentArmedEngine
+        let authority = engine.launchAuthority(
+            withImages: !model.agentComposeImages.isEmpty,
+            claudeHooksAvailable: claudeApprovals.lastError == nil)
+        let notice = model.agentComposeNotice
+        let warns = notice == nil && authority.unrestricted
+        return HStack(alignment: .firstTextBaseline, spacing: 5) {
+            Image(systemName: notice != nil ? "info.circle"
+                  : (authority.unrestricted ? "exclamationmark.shield" : "checkmark.shield"))
+                .font(.sf(10, weight: .semibold))
+                .baselineOffset(-1)
+            Text(notice ?? "\(engine.displayName): \(authority.text)")
+                .font(.sf(11, weight: .medium))
+                .tracking(0.2)
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .foregroundStyle(warns ? Tokens.danger.opacity(0.75) : Tokens.text4)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.bottom, 8)
+        .accessibilityElement(children: .combine)
+        .animation(.easeOut(duration: Tokens.hoverFade), value: notice)
+    }
+
     /// The ↑/↓ recall counter shown above the input while walking history: a small
     /// clock glyph + "pos / total" (newest = 1), so you can see
     /// how far back the current recalled question sits.

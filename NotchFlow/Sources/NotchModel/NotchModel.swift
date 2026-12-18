@@ -649,7 +649,10 @@ final class NotchModel: ObservableObject {
     /// by the compose row's model chip — picking a model picks its engine.
     @Published var agentArmedEngine: AgentEngine =
         AgentEngine.storedPreference ?? .codex {
-        didSet { AgentEngine.rememberPreference(agentArmedEngine) }
+        didSet {
+            AgentEngine.rememberPreference(agentArmedEngine)
+            dropAgentImagesTheEngineCannotTake()
+        }
     }
 
     /// The armed run's explicit model pick — a flag value from the armed
@@ -674,6 +677,11 @@ final class NotchModel: ObservableObject {
     /// via `--input-format stream-json`). Session-only, cleared when the compose
     /// exits — an attachment belongs to the task being written, not the mode.
     @Published var agentComposeImages: [NSImage] = []
+
+    /// A one-line notice in the agent compose, in place of the engine's
+    /// authority line: why attached images were removed, or why a task did not
+    /// start. Cleared by the next edit to the task text.
+    @Published var agentComposeNotice: String? = nil
 
     /// Images explicitly ⌘V-pasted into an ordinary Ask. Kept separate from the
     /// system clipboard: copying an image never changes the UI or silently sends
@@ -807,6 +815,9 @@ final class NotchModel: ObservableObject {
     @Published var text = "" {      // current input (idle prompt or follow-up)
         didSet {
             let empty = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            // An agent compose notice answers the last thing that happened;
+            // writing the task again moves past it.
+            if agentComposeNotice != nil, text != oldValue, !empty { agentComposeNotice = nil }
             // Deleting the hand-typed sigil retires its little explanation beside
             // the caret — but NOT the mode it pinned. The pin is sticky now (see
             // `manualPanelOverride`); switching back is Tab's job, or the pill's.

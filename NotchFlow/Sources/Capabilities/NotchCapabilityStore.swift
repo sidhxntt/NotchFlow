@@ -669,6 +669,11 @@ public enum AgentFolderRisk: Equatable, Sendable {
     case none
     /// The folder is unusually broad; the associated text names it for the alert.
     case broad(String)
+    /// The folder lives in a sync client's tree; the associated text names the
+    /// service. Every file an agent writes there (build output, dependency
+    /// folders, a mistaken deletion) is uploaded and mirrored to the user's other
+    /// devices as it happens, which is a different risk from "too broad".
+    case cloudSynced(String)
 
     public static func assess(
         _ folder: URL,
@@ -687,10 +692,134 @@ public enum AgentFolderRisk: Equatable, Sendable {
         where path == homePath + "/" + child {
             return .broad("your whole \(child) folder")
         }
+        // Checked before the Library rule below, so a project inside
+        // `~/Library/CloudStorage` is named for the service it syncs with.
+        if let service = cloudService(for: path, homePath: homePath) {
+            return .cloudSynced(service)
+        }
         if path.hasPrefix(homePath + "/Library/") { return .broad("a folder inside your Library") }
         // `/Volumes/<name>` is the root of an external or network volume.
         let parts = path.split(separator: "/")
         if parts.count == 2, parts[0] == "Volumes" { return .broad("an entire volume") }
         return .none
+    }
+
+    /// The sync service whose tree holds `path`, or nil. Covers the File
+    /// Provider locations macOS uses today (`~/Library/CloudStorage`, iCloud's
+    /// `~/Library/Mobile Documents`) and the classic folders sync clients still
+    /// create directly in the home folder (`~/Dropbox`, `~/Google Drive`,
+    /// `~/OneDrive - Company`, `~/Box`), plus Google Drive's old volume mount.
+    static func cloudService(for path: String, homePath: String) -> String? {
+        func firstComponent(after prefix: String) -> String? {
+            guard path.hasPrefix(prefix) else { return nil }
+            let rest = path.dropFirst(prefix.count)
+            guard let name = rest.split(separator: "/").first, !name.isEmpty else { return nil }
+            return String(name)
+        }
+        if let provider = firstComponent(after: homePath + "/Library/CloudStorage/") {
+            // Folders there are named `<Provider>-<account>`, e.g.
+            // `GoogleDrive-me@example.com` or `OneDrive-Personal`.
+            let known: [(prefix: String, name: String)] = [
+                ("Dropbox", "Dropbox"), ("GoogleDrive", "Google Drive"),
+                ("OneDrive", "OneDrive"), ("Box", "Box"), ("iCloud", "iCloud Drive")
+            ]
+            return known.first { provider.hasPrefix($0.prefix) }?.name ?? "cloud storage"
+        }
+        if path == homePath + "/Library/Mobile Documents"
+            || path.hasPrefix(homePath + "/Library/Mobile Documents/") {
+            return "iCloud Drive"
+        }
+        if let top = firstComponent(after: homePath + "/") {
+            if top == "Dropbox" || top.hasPrefix("Dropbox (") { return "Dropbox" }
+            if top == "Google Drive" || top.hasPrefix("Google Drive ") { return "Google Drive" }
+            if top == "OneDrive" || top.hasPrefix("OneDrive ") || top.hasPrefix("OneDrive-") {
+                return "OneDrive"
+            }
+            if top == "Box" || top == "Box Sync" || top == "Box Drive" { return "Box" }
+            if top == "iCloud Drive" || top.hasPrefix("iCloud Drive ") { return "iCloud Drive" }
+        }
+        if path == "/Volumes/GoogleDrive" || path.hasPrefix("/Volumes/GoogleDrive/") {
+            return "Google Drive"
+        }
+        return nil
+    }
+
+    /// Whether two agent folders share files: the same folder, or one inside
+    /// the other. Two runs there can overwrite each other's edits and collide
+    /// on the repository's git lock, so starting the second one asks first.
+    public static func overlaps(_ a: URL, _ b: URL) -> Bool {
+        let p = a.standardizedFileURL.path
+        let q = b.standardizedFileURL.path
+        if p == q { return true }
+        func contains(_ outer: String, _ inner: String) -> Bool {
+            inner.hasPrefix(outer.hasSuffix("/") ? outer : outer + "/")
+        }
+        return contains(p, q) || contains(q, p)
+    }
+}
+
+/// Explanations added to an agent run's failure reason when the raw text alone
+/// leaves the user stuck. Pure, so the matching is pinned by tests.
+public enum AgentFailureHint {
+    /// The System Settings pane that grants folder access.
+    public static let filesAndFoldersSettingsURL =
+        URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders")!
+
+    /// macOS attributes an agent CLI's file access to NotchFlow, so a folder
+    /// under Desktop, Documents, Downloads, iCloud Drive, a cloud provider or
+    /// another volume fails with "Operation not permitted" once that prompt was
+    /// declined. The bare error says nothing about where to fix it. Elsewhere
+    /// the same words usually come from the engine's own sandbox, so no hint is
+    /// added there.
+    public static func privacyHint(
+        reason: String, folder: URL,
+        home: URL = FileManager.default.homeDirectoryForCurrentUser
+    ) -> String? {
+        let lowered = reason.lowercased()
+        guard lowered.contains("operation not permitted")
+            || lowered.contains("eperm") else { return nil }
+        guard isPrivacyProtected(folder, home: home) else { return nil }
+        return "macOS blocked access to this folder. Allow NotchFlow in System Settings > Privacy & Security > Files and Folders (or Full Disk Access), then send a follow-up."
+    }
+
+    /// The one stderr line worth showing as a failed run's reason. Usually the
+    /// last line, but argument parsers end a usage error with boilerplate
+    /// ("For more information, try '--help'.", a "Usage:" synopsis), so after
+    /// a CLI update renames a flag the card used to show only that. Then the
+    /// last line that names the error wins.
+    public static func stderrReason(_ stderr: String) -> String {
+        let lines = stderr.split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        guard let last = lines.last else { return "" }
+        let lowered = last.lowercased()
+        let boilerplate = lowered.hasPrefix("for more information")
+            || lowered.hasPrefix("usage:")
+            || lowered.hasPrefix("run with --help")
+            || lowered.hasPrefix("try '") || lowered.hasPrefix("try \"")
+            || (lowered.contains("--help") && !lowered.contains("error"))
+        guard boilerplate else { return last }
+        return lines.last(where: {
+            let l = $0.lowercased()
+            return l.hasPrefix("error") || l.contains("error:")
+                || l.contains("unknown option") || l.contains("unexpected argument")
+        }) ?? last
+    }
+
+    /// Whether macOS asks before an app reads `folder`: the user folders it
+    /// protects, iCloud Drive and File Provider storage, and other volumes.
+    public static func isPrivacyProtected(
+        _ folder: URL,
+        home: URL = FileManager.default.homeDirectoryForCurrentUser
+    ) -> Bool {
+        let path = folder.standardizedFileURL.path
+        let homePath = home.standardizedFileURL.path
+        let protected = ["Desktop", "Documents", "Downloads",
+                         "Library/Mobile Documents", "Library/CloudStorage"]
+        for child in protected {
+            let root = homePath + "/" + child
+            if path == root || path.hasPrefix(root + "/") { return true }
+        }
+        return path.hasPrefix("/Volumes/")
     }
 }
