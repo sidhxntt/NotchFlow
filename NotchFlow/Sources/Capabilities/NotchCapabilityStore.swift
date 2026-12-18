@@ -190,6 +190,33 @@ public enum MediaPresentationPolicy {
     }
 }
 
+/// Keeps one durable way back into the app (SET-02).
+///
+/// The notch, the hover and the summon shortcut are all ways in, but each can
+/// be lost: the shortcut can be cleared, the notch can sit on a closed laptop
+/// lid with only an external display in use, a full-screen app can cover it.
+/// The Dock icon and the menu-bar icon are the two that cannot, so at least one
+/// of them stays shown. Opening the app again from Finder or Spotlight also
+/// opens Settings, which covers anyone who hid both in an older build.
+public enum AppEntryRoutePolicy {
+    /// Whether a combination keeps at least one durable icon.
+    public static func keepsDurableRoute(dockIconShown: Bool, menuBarIconShown: Bool) -> Bool {
+        dockIconShown || menuBarIconShown
+    }
+
+    /// Whether the user may hide the Dock icon now.
+    public static func canHideDockIcon(menuBarIconShown: Bool) -> Bool {
+        keepsDurableRoute(dockIconShown: false, menuBarIconShown: menuBarIconShown)
+    }
+
+    /// Whether the user may hide the menu-bar icon now.
+    public static func canHideMenuBarIcon(dockIconShown: Bool) -> Bool {
+        keepsDurableRoute(dockIconShown: dockIconShown, menuBarIconShown: false)
+    }
+
+    public static let explanation = "Keep the Dock icon or the menu bar icon, so there is always a way back into NotchFlow."
+}
+
 public enum NotchCapabilityPresentation {
     public static func supportsCollapsedPreview(_ media: MediaState) -> Bool {
         MediaPresentationPolicy.showsInClosedNotch && media.isActive

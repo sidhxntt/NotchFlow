@@ -27,6 +27,17 @@ extension InlineSettingsView {
             }
         }
         .task(id: statsFingerprint) { await refreshStats() }
+        // Days are bucketed by the calendar at fold time. Midnight moves
+        // "today" (and the current streak with it) and a time-zone change moves
+        // every day boundary, so either one folds again; otherwise a pane left
+        // open would keep yesterday's today until the archive changed (SET-12).
+        .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in
+            Task { await refreshStats() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .NSSystemTimeZoneDidChange)) { _ in
+            NSTimeZone.resetSystemTimeZone()
+            Task { await refreshStats() }
+        }
     }
 
     /// What has to change for the digest to be stale. Not `history.count` alone:

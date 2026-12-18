@@ -126,7 +126,10 @@ extension InlineSettingsView {
         // Not `aligned`: the shared label column was measured without this
         // row's ⓘ, which then sat on top of the switch. Launch at login and the
         // menu-bar row use the same plain inline layout.
-        settingRow(label: L("general.dockIcon.toggle"),
+        // The last durable icon cannot be switched off (SET-02).
+        let locked = dockIconVisibility == .shown
+            && !AppEntryRoutePolicy.canHideDockIcon(menuBarIconShown: menuBarIconVisibility == .shown)
+        return settingRow(label: L("general.dockIcon.toggle"),
                    info: L("general.dockIcon.footer")) {
             Toggle("", isOn: Binding(
                 get: { dockIconVisibility == .shown },
@@ -136,6 +139,8 @@ extension InlineSettingsView {
             .toggleStyle(.switch)
             .controlSize(.mini)
             .tint(Tokens.text2)
+            .disabled(locked)
+            .help(locked ? AppEntryRoutePolicy.explanation : "")
         }
     }
 
@@ -144,7 +149,9 @@ extension InlineSettingsView {
     /// summon shortcut has been forgotten. The choice applies immediately
     /// (AppDelegate adds/removes the status item).
     var menuBarIconRow: some View {
-        settingRow(label: L("general.menuBarIcon.toggle")) {
+        let locked = menuBarIconVisibility == .shown
+            && !AppEntryRoutePolicy.canHideMenuBarIcon(dockIconShown: dockIconVisibility == .shown)
+        return settingRow(label: L("general.menuBarIcon.toggle")) {
             Toggle("", isOn: Binding(
                 get: { menuBarIconVisibility == .shown },
                 set: { Haptics.levelChange(); selectMenuBarIconVisibility($0 ? .shown : .hidden) }
@@ -153,11 +160,15 @@ extension InlineSettingsView {
             .toggleStyle(.switch)
             .controlSize(.mini)
             .tint(Tokens.text2)
+            .disabled(locked)
+            .help(locked ? AppEntryRoutePolicy.explanation : "")
         }
     }
 
     private func selectMenuBarIconVisibility(_ newValue: MenuBarIconVisibility) {
         guard newValue != menuBarIconVisibility else { return }
+        guard newValue == .shown
+                || AppEntryRoutePolicy.canHideMenuBarIcon(dockIconShown: dockIconVisibility == .shown) else { return }
         menuBarIconVisibility = newValue
         MenuBarIconVisibility.current = newValue
         NotificationCenter.default.post(name: .menuBarIconVisibilityChanged, object: nil)
@@ -165,6 +176,8 @@ extension InlineSettingsView {
 
     private func selectDockIconVisibility(_ newValue: DockIconVisibility) {
         guard newValue != dockIconVisibility else { return }
+        guard newValue == .shown
+                || AppEntryRoutePolicy.canHideDockIcon(menuBarIconShown: menuBarIconVisibility == .shown) else { return }
         dockIconVisibility = newValue
         DockIconVisibility.current = newValue
         NotificationCenter.default.post(name: .dockIconVisibilityChanged, object: nil)

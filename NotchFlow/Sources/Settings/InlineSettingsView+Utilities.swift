@@ -16,7 +16,8 @@ extension InlineSettingsView {
     /// workspace to Media, so a hidden Chat or Agent surface cannot linger.
     var agenticModeRow: some View {
         settingRow(label: "Agentic mode",
-                   info: "Show Chat and Agent alongside Media and Utilities.") {
+                   // SET-07: say where past conversations go while it is off.
+                   info: "Show Chat and Agent alongside Media and Utilities. When it is off, past conversations stay in History, in the menu bar menu.") {
             Toggle("", isOn: agenticModeBinding)
                 .labelsHidden()
                 .toggleStyle(.switch)
