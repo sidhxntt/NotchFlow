@@ -120,6 +120,64 @@ final class MediaPlayerScriptTests: XCTestCase {
                        [101, 105])
     }
 
+    // MARK: - MED-05: short system sessions do not flicker the ear
+
+    func testAShortSystemSessionNeverReachesTheEar() {
+        var gate = MediaEarGate(onsetDelay: 3, releaseDelay: 2)
+        let t0 = Date(timeIntervalSince1970: 1_000)
+        let ad = MediaState(source: .nowPlaying, title: "Ad", isPlaying: true)
+        XCTAssertFalse(gate.observe(ad, at: t0))
+        XCTAssertFalse(gate.observe(ad, at: t0.addingTimeInterval(1)))
+        XCTAssertFalse(gate.observe(.inactive, at: t0.addingTimeInterval(2)))
+    }
+
+    func testASustainedSystemSessionShowsAndSurvivesABriefGap() {
+        var gate = MediaEarGate(onsetDelay: 3, releaseDelay: 2)
+        let t0 = Date(timeIntervalSince1970: 1_000)
+        let video = MediaState(source: .nowPlaying, title: "Video", isPlaying: true)
+        let paused = MediaState(source: .nowPlaying, title: "Video", isPlaying: false)
+        XCTAssertFalse(gate.observe(video, at: t0))
+        XCTAssertTrue(gate.observe(video, at: t0.addingTimeInterval(3)))
+        XCTAssertTrue(gate.observe(paused, at: t0.addingTimeInterval(4)), "a one-second gap keeps the ear")
+        XCTAssertTrue(gate.observe(video, at: t0.addingTimeInterval(5)))
+        XCTAssertTrue(gate.observe(paused, at: t0.addingTimeInterval(6)))
+        XCTAssertFalse(gate.observe(paused, at: t0.addingTimeInterval(8)), "a real stop releases it")
+    }
+
+    func testDedicatedPlayersShowAndHideAtOnce() {
+        var gate = MediaEarGate(onsetDelay: 3, releaseDelay: 2)
+        let t0 = Date(timeIntervalSince1970: 1_000)
+        XCTAssertTrue(gate.observe(MediaState(source: .spotify, title: "Song", isPlaying: true), at: t0))
+        XCTAssertFalse(gate.observe(MediaState(source: .spotify, title: "Song", isPlaying: false),
+                                    at: t0.addingTimeInterval(1)))
+    }
+
+    // MARK: - MED-09: AirPods hopping between devices
+
+    func testAirPodsHoppingAwayAndBackIsAnnouncedOnce() {
+        let airpods = ConnectedAudioDevice(name: "AirPods Pro")
+        var settler = AccessoryConnectionSettler()
+        let t0 = Date(timeIntervalSince1970: 1_000)
+
+        XCTAssertEqual(settler.observe(airpods, at: t0), .connected(airpods))
+        // Hop to the iPhone: the removal settles, but is not announced again so soon.
+        XCTAssertNil(settler.observe(nil, at: t0.addingTimeInterval(5)))
+        XCTAssertNil(settler.observe(nil, at: t0.addingTimeInterval(6)))
+        XCTAssertNil(settler.device, "the state still follows the hop")
+        // And back.
+        XCTAssertNil(settler.observe(airpods, at: t0.addingTimeInterval(10)))
+        XCTAssertEqual(settler.device, airpods)
+        // Much later, a real removal is announced.
+        XCTAssertNil(settler.observe(nil, at: t0.addingTimeInterval(100)))
+        XCTAssertEqual(settler.observe(nil, at: t0.addingTimeInterval(101)), .disconnected(airpods))
+    }
+
+    func testOtherHeadphonesAreNotAnnouncedAsAirPods() {
+        XCTAssertFalse(ConnectedAudioDevice.isAirPodsName("WH-1000XM5"))
+        XCTAssertFalse(ConnectedAudioDevice.isAirPodsName("Beats Studio Pro"))
+        XCTAssertTrue(ConnectedAudioDevice.isAirPodsName("Sid’s AirPods Max"))
+    }
+
     func testVolumeIsClampedIntoTheScript() {
         let script = AppleScriptMediaController.commandScript(for: .appleMusic, command: .setVolume(3))
         XCTAssertTrue(script.contains("set sound volume to 100"))

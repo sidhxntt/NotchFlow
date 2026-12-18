@@ -217,9 +217,59 @@ public enum AppEntryRoutePolicy {
     public static let explanation = "Keep the Dock icon or the menu bar icon, so there is always a way back into NotchFlow."
 }
 
+/// Keeps short system sessions from flickering the resting notch's media ear
+/// (MED-05).
+///
+/// Anything a browser or app publishes as Now Playing becomes a `.nowPlaying`
+/// session: a muted autoplay clip, a video ad, a call tab's ringtone, a short
+/// interface sound. Each of those used to claim the ear for a second and drop
+/// it again. A system session now has to play for `onsetDelay` before it
+/// shows, and a brief gap (`releaseDelay`) does not hide it. Music and Spotify
+/// are only ever music, so they show and hide at once.
+public struct MediaEarGate: Sendable {
+    public let onsetDelay: TimeInterval
+    public let releaseDelay: TimeInterval
+    private var activeSince: Date?
+    private var inactiveSince: Date?
+    private var shown = false
+
+    public init(onsetDelay: TimeInterval = 3, releaseDelay: TimeInterval = 2) {
+        self.onsetDelay = onsetDelay
+        self.releaseDelay = releaseDelay
+    }
+
+    /// Feeds one sample and answers whether the ear should show.
+    public mutating func observe(_ media: MediaState, at now: Date = Date()) -> Bool {
+        let isSystemSession = media.source == .nowPlaying
+        if media.isActive {
+            inactiveSince = nil
+            let since = activeSince ?? now
+            activeSince = since
+            if !shown, now.timeIntervalSince(since) >= (isSystemSession ? onsetDelay : 0) {
+                shown = true
+            }
+        } else {
+            activeSince = nil
+            guard shown else { return false }
+            let since = inactiveSince ?? now
+            inactiveSince = since
+            if !isSystemSession || now.timeIntervalSince(since) >= releaseDelay {
+                shown = false
+                inactiveSince = nil
+            }
+        }
+        return shown
+    }
+}
+
 public enum NotchCapabilityPresentation {
     public static func supportsCollapsedPreview(_ media: MediaState) -> Bool {
         MediaPresentationPolicy.showsInClosedNotch && media.isActive
+    }
+
+    /// The ear decision after `MediaEarGate` has smoothed it.
+    public static func supportsCollapsedPreview(_ media: MediaState, gateOpen: Bool) -> Bool {
+        MediaPresentationPolicy.showsInClosedNotch && gateOpen && media.hasTrack
     }
 
     public static func compactTitle(for activity: NotchActivity) -> String {
@@ -535,6 +585,10 @@ public final class NotchCapabilityStore: ObservableObject {
     private static let agenticModeKey = "agenticModeEnabled"
     @Published public private(set) var media: MediaState = .inactive
     @Published public private(set) var mediaError: String?
+    /// Whether playing media has earned the resting notch's ear; see
+    /// `MediaEarGate`. Updated on the one-second refresh.
+    @Published public private(set) var mediaEarOpen = false
+    private var mediaEarGate = MediaEarGate()
     @Published public private(set) var connectedAudioDevice: ConnectedAudioDevice?
     @Published public private(set) var accessoryConnectionEvent: AccessoryConnectionEvent?
     @Published public private(set) var systemActivity: SystemActivity?
@@ -653,6 +707,8 @@ public final class NotchCapabilityStore: ObservableObject {
     public func refresh() async {
         media = await mediaService.refresh()
         mediaError = mediaService.mediaError
+        let earOpen = mediaEarGate.observe(media)
+        if earOpen != mediaEarOpen { mediaEarOpen = earOpen }
         if let event = accessorySettler.observe(audioDeviceService.connectedAirPods()) {
             accessoryConnectionEvent = event
             accessoryEventExpiresAt = Date().addingTimeInterval(accessoryEventDuration)
