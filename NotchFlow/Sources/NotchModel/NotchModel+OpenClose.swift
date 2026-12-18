@@ -421,10 +421,13 @@ extension NotchModel {
             return
         }
         let sinceEdit = Date().timeIntervalSince(lastEditAt)
-        if sinceEdit < Self.typingGrace {
+        if sinceEdit < Self.typingGrace || PromptField.keyWindowHasMarkedText {
+            // A live input-method composition is typing too, even though marked
+            // text never reaches `text` until it commits: folding now would end
+            // the field's editing and could drop the half-composed word (INP-04).
             armLeaveWatch(LeaveWatch(display: display, sequenced: sequenced,
                                      armedMouse: mouse, movedOut: true),
-                          after: Self.typingGrace - sinceEdit)
+                          after: max(0.35, Self.typingGrace - sinceEdit))
             return
         }
         // Route through the two-beat dissolve so the content fades before the
@@ -462,10 +465,10 @@ extension NotchModel {
             return
         }
         let sinceEdit = Date().timeIntervalSince(lastEditAt)
-        if sinceEdit < Self.typingGrace {
+        if sinceEdit < Self.typingGrace || PromptField.keyWindowHasMarkedText {
             var held = watch
             held.movedOut = true
-            armLeaveWatch(held, after: Self.typingGrace - sinceEdit)
+            armLeaveWatch(held, after: max(0.35, Self.typingGrace - sinceEdit))
             return
         }
         leaveWatch = nil

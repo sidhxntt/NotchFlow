@@ -193,6 +193,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// the user to its privacy pane once this launch.
     private var accessibilityPaneShownThisLaunch = false
 
+    /// Whether `app` has an ordinary window on the Space the user is looking at.
+    /// The window list carries owner and layer without Screen Recording access.
+    private static func hasWindowOnCurrentSpace(_ app: NSRunningApplication) -> Bool {
+        guard let windows = CGWindowListCopyWindowInfo(
+            [.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]]
+        else { return true }
+        return windows.contains { window in
+            (window[kCGWindowOwnerPID as String] as? pid_t) == app.processIdentifier
+                && (window[kCGWindowLayer as String] as? Int) == 0
+        }
+    }
+
     /// Mouse monitors behind `updatePanelPointerGate`.
     private var panelPointerMonitors: [Any] = []
 
@@ -536,11 +548,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     // window down with it (it would look like it closed itself). The
                     // History window is independent of the notch panel — folding the
                     // notch must not disturb it.
+                    //
+                    // The recorded app is skipped when it was hidden meanwhile
+                    // (activating would unhide it) or has no window on the Space
+                    // the user is on now (activating would switch Spaces). Then
+                    // NotchFlow just steps back and macOS picks the frontmost
+                    // window here (INP-06).
                     if NSApp.isActive,
-                       !HistoryArchiveWindowController.shared.isVisible,
-                       let prev = self.appToRestoreOnClose, !prev.isTerminated {
-                        NSApp.yieldActivation(to: prev)
-                        prev.activate()
+                       !HistoryArchiveWindowController.shared.isVisible {
+                        if let prev = self.appToRestoreOnClose, !prev.isTerminated,
+                           !prev.isHidden, Self.hasWindowOnCurrentSpace(prev) {
+                            NSApp.yieldActivation(to: prev)
+                            prev.activate()
+                        } else if self.appToRestoreOnClose != nil {
+                            NSApp.deactivate()
+                        }
                     }
                     self.appToRestoreOnClose = nil
                 }
@@ -1952,7 +1974,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let notched = NSScreen.screens.first(where: { $0.safeAreaInsets.top > 0 }) {
             return notched
         }
-        return NSScreen.main ?? NSScreen.screens.first
+        // No notch (lid closed, a desktop Mac): the primary display, the one
+        // holding the menu bar. `NSScreen.main` follows the key window, which is
+        // the island itself while it is open, so with "Built-in display only"
+        // the island could hop between external screens on every screen change
+        // (DSP-09).
+        return NSScreen.screens.first
     }
 
     /// Where a summoned-from-anywhere open (⌘,) should land: the screen the

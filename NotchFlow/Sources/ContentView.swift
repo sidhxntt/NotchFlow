@@ -75,11 +75,15 @@ struct ContentView: View {
                 .onChange(of: agentDropTargeted) { _, targeted in
                     // The drag reaching the island is the open gesture: unfurl so
                     // the drop lands on the (visible) idle prompt, exactly like a
-                    // hover would have.
-                    if targeted, !model.isOpen(on: metrics.displayID) {
+                    // hover would have. Only a FILE drag opens a resting island:
+                    // selected text, a link or a brush stroke dragged past the
+                    // top of the screen is on its way somewhere else (INP-07).
+                    // An island that is already open still takes those drops.
+                    let carriesFiles = NSPasteboard(name: .drag).types?.contains(.fileURL) == true
+                    if targeted, carriesFiles, !model.isOpen(on: metrics.displayID) {
                         model.openPanel(on: metrics.displayID)
                     }
-                    if targeted {
+                    if targeted, carriesFiles || model.isOpen(on: metrics.displayID) {
                         withAnimation(.spring(response: 0.34, dampingFraction: 0.78)) {
                             capabilities.prepareForIncomingFileDrop()
                         }
@@ -101,6 +105,17 @@ struct ContentView: View {
             // ignores the keyboard entirely — including Esc, which the recorder
             // uses to cancel.
             if ShortcutRecording.isActive { return false }
+            // ⌘Q, ⌘H and ⌘W reach this panel only because opening the island
+            // made NotchFlow the active app, so they were meant for the app the
+            // user was in. Quitting would take running agent tasks with it, and
+            // hiding would hide the overlay itself: all three fold the island
+            // instead (INP-02). Quit stays in the menu bar item.
+            if event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
+               let key = event.charactersIgnoringModifiers?.lowercased(),
+               ["q", "h", "w"].contains(key) {
+                model.beginClose(sequenced: !reduceMotion)
+                return true
+            }
             // In Agent, ⌘↵ starts this task and opens its live detail page.
             // Outside Agent it keeps its original meaning: submit the current line
             // to the *other family* — Ask ⇄ Capture (Note/Remind) — as the
@@ -2120,7 +2135,9 @@ struct KeyEventCatcher: NSViewRepresentable {
                     // This monitor runs before the input method sees the key.
                     // Mid-composition, Return must commit the candidate and Esc
                     // cancel it, never submit, stop a run or close the panel.
-                    if PromptField.keyWindowHasMarkedText { return event }
+                    // Command chords are not composition keys and still pass.
+                    if PromptField.keyWindowHasMarkedText,
+                       !event.modifierFlags.contains(.command) { return event }
                     if self.handler?(event) == true { return nil }
                     return event
                 }
