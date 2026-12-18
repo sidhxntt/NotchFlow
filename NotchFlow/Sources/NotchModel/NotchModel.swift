@@ -1568,11 +1568,6 @@ final class NotchModel: ObservableObject {
     /// can't be filed twice. Cleared if the write fails (the chip then returns as
     /// the retry path — the text is still safe in the clipboard).
     var senseCapturedClip: String?
-    /// True once a read was attempted while the system's pasteboard-privacy state
-    /// is `ask`/`default` (macOS 15.4+). One attempt lets the system surface its
-    /// access alert so the user can decide; after that the watcher stays quiet
-    /// until Settings says always-allow, instead of prompting on every copy.
-    var senseAskAttempted = false
 
     // MARK: - Agent to Codex (XII: agent-to-Codex)
 

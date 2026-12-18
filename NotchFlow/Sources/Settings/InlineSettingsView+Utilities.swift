@@ -154,7 +154,7 @@ extension InlineSettingsView {
     /// by the store's ring buffer — it simply had no control.
     private var clipboardLimitRow: some View {
         settingRow(label: "Keep the last",
-                   info: "How many clipboard entries are retained. Older ones fall off the end; pinned ones stay.",
+                   info: "How many clipboard entries are retained. Older ones fall off the end; pinned ones stay, also after a restart.",
                    aligned: true) {
             GlassMenu(title: "\(clipboardLimit) items") {
                 ForEach(Self.clipboardLimitChoices, id: \.self) { limit in
