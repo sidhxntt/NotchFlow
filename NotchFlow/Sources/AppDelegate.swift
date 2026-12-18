@@ -451,6 +451,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if OnboardingService.shared.showIntro, let screen = preferredScreen() {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
                 guard let self else { return }
+                // Not over a presentation or a full-screen app: the intro stays
+                // pending and plays on a later launch instead.
+                guard !IntroAnimation.shouldDefer(on: screen) else { return }
                 NSApp.activate(ignoringOtherApps: true)
                 IntroAnimation.shared.play(on: screen, veiled: { [weak self] in
                     // Once the veil is opaque the resting island is invisible
