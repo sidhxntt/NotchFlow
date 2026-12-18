@@ -245,7 +245,7 @@ extension InlineSettingsView {
     /// proposes a note/reminder, while history locally retains an item for the
     /// user to restore later from Utilities.
     var clipboardHistoryRow: some View {
-        settingRow(label: "Clipboard history", info: "Save copied text, files, and images locally. Nothing is uploaded.") {
+        settingRow(label: "Clipboard history", info: "Keep recent copied text, files, and images while NotchFlow runs. Pinned text is also saved on this Mac, so it stays after a restart. Nothing is uploaded.") {
             Toggle("", isOn: Binding(
                 get: { clipboardHistory.isEnabled },
                 set: { Haptics.levelChange(); clipboardHistory.isEnabled = $0 }

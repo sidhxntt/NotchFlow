@@ -16,6 +16,15 @@ struct ClipboardHistoryOverlayView: View {
                 .controlSize(.mini)
                 .tint(Tokens.text2)
 
+            // macOS 15.4 and later can deny or ask before NotchFlow reads the
+            // clipboard; say so instead of looking like history stopped working.
+            if history.isEnabled, let reason = history.pausedReason {
+                Text(reason)
+                    .font(.sf(10, weight: .regular))
+                    .foregroundStyle(Tokens.text3)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
             if history.items.isEmpty {
                 Text(history.isEnabled ? "Copy text, files, or images to build history." : "Turn on history to save future copies.")
                     .font(.sf(11, weight: .regular))

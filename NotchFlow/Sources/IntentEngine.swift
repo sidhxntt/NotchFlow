@@ -223,6 +223,10 @@ actor IntentEngine {
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return .empty }
         if let hit = cache[text] { return hit }
+        // The embedding is English only. Hindi, Hinglish or Japanese would still
+        // get a confident-looking score from it, so such a line gets no intent
+        // at all: the caller's Ask default, and never a note hint by guess.
+        guard IntentLanguageGate.readsAsEnglish(text) else { return .empty }
 
         let space = latin
         guard let space, space.state == .ready, let head = space.head,

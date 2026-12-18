@@ -191,6 +191,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// rather than start a second round.
     private var isCapturingSelection = false
 
+    /// The selected-text shortcut found Accessibility missing and already took
+    /// the user to its privacy pane once this launch.
+    private var accessibilityPaneShownThisLaunch = false
+
+    /// Whether `app` has an ordinary window on the Space the user is looking at.
+    /// The window list carries owner and layer without Screen Recording access.
+    private static func hasWindowOnCurrentSpace(_ app: NSRunningApplication) -> Bool {
+        guard let windows = CGWindowListCopyWindowInfo(
+            [.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]]
+        else { return true }
+        return windows.contains { window in
+            (window[kCGWindowOwnerPID as String] as? pid_t) == app.processIdentifier
+                && (window[kCGWindowLayer as String] as? Int) == 0
+        }
+    }
+
+    /// Mouse monitors behind `updatePanelPointerGate`.
+    private var panelPointerMonitors: [Any] = []
+
     /// The app that was frontmost right before the panel opened. The open path
     /// activates Notch (see the `$open` observer) so accessibility-based input
     /// tools can reach the prompt field; this is who gets activation back when
@@ -447,8 +466,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         model.onIslandFrameChange = { [weak self] id, island in
             self?.fitPanel(id, island: island)
+            // The island can grow under a parked pointer (a keyboard summon,
+            // an approval card), so the mouse gate follows the shape too.
+            self?.updatePanelPointerGate()
         }
         rebuildPanels()
+        startPanelPointerGate()
 
         // The one and only first run: the screen goes black, the mark becomes a
         // real 3D object, spins once and flies into the notch — and the panel
@@ -568,11 +591,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     // window down with it (it would look like it closed itself). The
                     // History window is independent of the notch panel — folding the
                     // notch must not disturb it.
+                    //
+                    // The recorded app is skipped when it was hidden meanwhile
+                    // (activating would unhide it) or has no window on the Space
+                    // the user is on now (activating would switch Spaces). Then
+                    // NotchFlow just steps back and macOS picks the frontmost
+                    // window here (INP-06).
                     if NSApp.isActive,
-                       !HistoryArchiveWindowController.shared.isVisible,
-                       let prev = self.appToRestoreOnClose, !prev.isTerminated {
-                        NSApp.yieldActivation(to: prev)
-                        prev.activate()
+                       !HistoryArchiveWindowController.shared.isVisible {
+                        if let prev = self.appToRestoreOnClose, !prev.isTerminated,
+                           !prev.isHidden, Self.hasWindowOnCurrentSpace(prev) {
+                            NSApp.yieldActivation(to: prev)
+                            prev.activate()
+                        } else if self.appToRestoreOnClose != nil {
+                            NSApp.deactivate()
+                        }
                     }
                     self.appToRestoreOnClose = nil
                 }
@@ -1550,8 +1583,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 action(selectedText, triggerPoint, sourceApplication)
             case .permissionRequired:
                 unavailable()
-                // A previous denial suppresses macOS's one-time alert. Always take the
-                // user to the exact privacy pane as the deterministic recovery path.
+                // A previous denial suppresses macOS's one-time alert, so the
+                // exact privacy pane is the deterministic recovery path. It opens
+                // once per launch: after that one explanation a press stays
+                // quiet instead of throwing System Settings up every time (CLP-07).
+                guard !self.accessibilityPaneShownThisLaunch else { return }
+                self.accessibilityPaneShownThisLaunch = true
                 guard let url = URL(string:
                     "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
                 else { return }
@@ -1795,6 +1832,44 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         fileDragMonitor = monitor
     }
 
+    /// Watch the pointer so each panel takes the mouse only over its island
+    /// (DSP-01, `PanelPointerPolicy`). Mouse monitors need no permission. The
+    /// global monitor sees the pointer over other apps (where an ignoring panel
+    /// sends it); the local one sees it over NotchFlow's own windows.
+    private func startPanelPointerGate() {
+        guard panelPointerMonitors.isEmpty else { return }
+        let mask: NSEvent.EventTypeMask = [
+            .mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged,
+            .leftMouseDown, .leftMouseUp, .rightMouseUp, .otherMouseUp,
+        ]
+        if let global = NSEvent.addGlobalMonitorForEvents(matching: mask, handler: { [weak self] _ in
+            MainActor.assumeIsolated { self?.updatePanelPointerGate() }
+        }) {
+            panelPointerMonitors.append(global)
+        }
+        if let local = NSEvent.addLocalMonitorForEvents(matching: mask, handler: { [weak self] event in
+            MainActor.assumeIsolated { self?.updatePanelPointerGate() }
+            return event
+        }) {
+            panelPointerMonitors.append(local)
+        }
+        updatePanelPointerGate()
+    }
+
+    private func updatePanelPointerGate() {
+        let pointer = NSEvent.mouseLocation
+        let buttonHeld = NSEvent.pressedMouseButtons != 0
+        for (id, panel) in panels {
+            let accepts = PanelPointerPolicy.acceptsMouse(
+                pointer: pointer,
+                interactiveRects: model.interactiveScreenRects(on: id),
+                slop: model.isOpen(on: id) ? PanelPointerPolicy.openSlop : PanelPointerPolicy.restingSlop,
+                buttonHeld: buttonHeld,
+                currentlyAccepting: !panel.ignoresMouseEvents)
+            if panel.ignoresMouseEvents == accepts { panel.ignoresMouseEvents = !accepts }
+        }
+    }
+
     private func setPanelsHiddenForSecurePrompt(_ hidden: Bool) {
         guard hidden != panelsHiddenForSecurePrompt else { return }
         panelsHiddenForSecurePrompt = hidden
@@ -2018,7 +2093,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let notched = NSScreen.screens.first(where: { $0.safeAreaInsets.top > 0 }) {
             return notched
         }
-        return NSScreen.main ?? NSScreen.screens.first
+        // No notch (lid closed, a desktop Mac): the primary display, the one
+        // holding the menu bar. `NSScreen.main` follows the key window, which is
+        // the island itself while it is open, so with "Built-in display only"
+        // the island could hop between external screens on every screen change
+        // (DSP-09).
+        return NSScreen.screens.first
     }
 
     /// Where a summoned-from-anywhere open (⌘,) should land: the screen the

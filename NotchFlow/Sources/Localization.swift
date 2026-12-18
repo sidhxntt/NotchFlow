@@ -416,7 +416,7 @@ enum Strings {
         "general.shortcut.needModifier": "Add ⌘, ⌥ or ⌃ — a bare key fires too easily.",
         "general.shortcut.reserved": "⌘, already opens Settings. Pick another.",
         "general.forceClickPressure": "Force click pressure",
-        "general.forceClickPressure.hint": "How firmly you press selected text to open NotchFlow.",
+        "general.forceClickPressure.hint": "How firmly you press selected text to open NotchFlow. Needs a Force Touch trackpad; a mouse or an older trackpad cannot press this way.",
         "general.selectionContext": "Use selected text",
         "general.selectionContext.hint": "Bring selected text into NotchFlow when it opens.",
         "selection.context.hint.off": "You can turn this off in Settings",

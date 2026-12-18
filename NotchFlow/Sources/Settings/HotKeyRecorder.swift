@@ -17,7 +17,9 @@ struct HotKeyRecorder: NSViewRepresentable {
         context.coordinator.onCapture = onCapture
         context.coordinator.onDoubleModifier = onDoubleModifier
         context.coordinator.onCancel = onCancel
-        return NSView(frame: .zero)
+        let view = NSView(frame: .zero)
+        context.coordinator.view = view
+        return view
     }
 
     func updateNSView(_: NSView, context: Context) {
@@ -37,7 +39,9 @@ struct HotKeyRecorder: NSViewRepresentable {
         var onCapture: ((UInt32, NSEvent.ModifierFlags) -> Void)?
         var onDoubleModifier: ((UInt32) -> Void)?
         var onCancel: (() -> Void)?
+        weak var view: NSView?
         private var monitor: Any?
+        private var abandonObservers: [NSObjectProtocol] = []
         private var pendingModifierTap: UInt32?
         private var lastModifierTap: (modifier: UInt32, time: TimeInterval)?
 
@@ -48,6 +52,7 @@ struct HotKeyRecorder: NSViewRepresentable {
                 ShortcutRecording.setActive(true)
                 pendingModifierTap = nil
                 lastModifierTap = nil
+                observeAbandonment()
                 monitor = NSEvent.addLocalMonitorForEvents(
                     matching: [.keyDown, .flagsChanged]
                 ) { [weak self] event in
@@ -72,8 +77,38 @@ struct HotKeyRecorder: NSViewRepresentable {
                 monitor = nil
                 pendingModifierTap = nil
                 lastModifierTap = nil
+                stopObservingAbandonment()
                 ShortcutRecording.setActive(false)
             }
+        }
+
+        /// Recording takes every global shortcut offline, so a recording the
+        /// user walks away from must end on its own (CLP-12). Switching to
+        /// another app or closing the window that hosts the recorder cancels it
+        /// exactly as Esc does; the settings window is not torn down on close,
+        /// so SwiftUI would otherwise never dismantle the recorder.
+        private func observeAbandonment() {
+            stopObservingAbandonment()
+            let center = NotificationCenter.default
+            let abandon: (Notification) -> Void = { [weak self] note in
+                guard let self else { return }
+                if note.name == NSWindow.willCloseNotification,
+                   let window = note.object as? NSWindow,
+                   window !== self.view?.window { return }
+                self.onCancel?()
+                self.setActive(false)
+            }
+            abandonObservers = [
+                center.addObserver(forName: NSApplication.didResignActiveNotification,
+                                   object: nil, queue: .main, using: abandon),
+                center.addObserver(forName: NSWindow.willCloseNotification,
+                                   object: nil, queue: .main, using: abandon),
+            ]
+        }
+
+        private func stopObservingAbandonment() {
+            abandonObservers.forEach(NotificationCenter.default.removeObserver)
+            abandonObservers.removeAll()
         }
 
         /// Recognize two clean Command or Option down/up taps inside the same
@@ -113,6 +148,7 @@ struct HotKeyRecorder: NSViewRepresentable {
         }
 
         deinit {
+            abandonObservers.forEach(NotificationCenter.default.removeObserver)
             if let m = monitor {
                 NSEvent.removeMonitor(m)
                 ShortcutRecording.setActive(false)
