@@ -34,7 +34,7 @@ extension NotchBody {
             return AnyView(feedbackLine(cue))
         }
         if model.noteSaving {
-            return AnyView(feedbackLine(L("input.saving")))
+            return AnyView(feedbackLine(model.noteSavingCue))
         }
         return nil
     }

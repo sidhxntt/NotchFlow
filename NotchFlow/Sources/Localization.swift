@@ -512,6 +512,7 @@ enum Strings {
         // Idle / input
         "input.placeholder": "Type anything…",
         "input.saving": "Saving…",
+        "input.savingNotesWaiting": "Still saving. If macOS asks to let NotchFlow use Notes, choose Allow.",
         "input.copiedPrefix": "Copied: %@",
         "hint.ask": "Ask",
         "hint.note": "Note",
