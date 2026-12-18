@@ -260,7 +260,7 @@ extension NotchBody {
             // "Added to Reminders · Daily" / "Added to Notes" cue, which the model
             // auto-clears after ~1.7s. The error slot above owns the failure case.
             if model.noteSaving {
-                feedbackLine(L("input.saving"))
+                feedbackLine(model.noteSavingCue)
                     .padding(.top, 6)
                     .transition(.opacity)
             } else if let cue = model.lastSavedNote {

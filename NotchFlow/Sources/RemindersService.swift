@@ -84,6 +84,12 @@ enum RemindersService {
     /// Hindi and Hinglish time words ("kal subah 9 baje") are read through their
     /// English phrasing first (`HinglishDatePhrase`); the detector is English
     /// only and would otherwise find no date, or a bare number, in them.
+    ///
+    /// Three corrections around the detector (CAP-05, rules in `ReminderPhrase`):
+    /// "in 90 minutes" is read by hand, since the detector finds nothing there; a
+    /// bare time already gone today ("at 9am" typed at 10) means tomorrow rather
+    /// than "not a reminder"; and "every <weekday>" moves the first alarm onto
+    /// that weekday, keeping the time the line named.
     static func futureDate(in text: String) -> Date? {
         guard !text.isEmpty else { return nil }
         if let english = HinglishDatePhrase.normalize(text),
@@ -95,11 +101,25 @@ enum RemindersService {
 
     private static func detectedFutureDate(in text: String) -> Date? {
         let now = Date()
+        if let offset = ReminderPhrase.relativeOffset(in: text) {
+            return now.addingTimeInterval(offset)
+        }
         guard let detector else { return nil }
-        return detector
-            .matches(in: text, options: [], range: NSRange(text.startIndex..., in: text))
-            .compactMap(\.date)
-            .first { $0 > now }
+        var found: Date?
+        for match in detector.matches(in: text, options: [], range: NSRange(text.startIndex..., in: text)) {
+            guard let date = match.date else { continue }
+            if date > now { found = date; break }
+            let phrase = (text as NSString).substring(with: match.range)
+            if let rolled = ReminderPhrase.rolledForward(date, phrase: phrase, now: now) {
+                found = rolled
+                break
+            }
+        }
+        guard let due = found else { return nil }
+        if let weekday = ReminderPhrase.recurringWeekday(in: text) {
+            return ReminderPhrase.anchor(due, toWeekday: weekday)
+        }
+        return due
     }
 
     // MARK: - Recurrence detection
@@ -128,18 +148,11 @@ enum RemindersService {
             return .monthly
         }
 
-        // Specific weekday must precede the generic weekly check.
-        let weekdayMap: [(needles: [String], day: EKWeekday)] = [
-            (["every monday", "every mon"], .monday),
-            (["every tuesday"], .tuesday),
-            (["every wednesday"], .wednesday),
-            (["every thursday"], .thursday),
-            (["every friday"], .friday),
-            (["every saturday"], .saturday),
-            (["every sunday"], .sunday),
-        ]
-        for entry in weekdayMap where has(entry.needles) {
-            return .weekly(entry.day)
+        // Specific weekday must precede the generic weekly check. Whole words and
+        // every short form ("every fri", "each thurs"), not just "every mon".
+        if let weekday = ReminderPhrase.recurringWeekday(in: text),
+           let day = EKWeekday(rawValue: weekday) {
+            return .weekly(day)
         }
 
         // Generic weekly (no day named) — resolved against the due date in `write`.
@@ -269,7 +282,15 @@ enum RemindersService {
     /// swap the store out between the grant and the save.
     private static func write(_ text: String, due: Date?,
                               store: EKEventStore) -> Result<String?, RemindersError> {
-        guard let list = store.defaultCalendarForNewReminders() else {
+        // NotchFlow has no list picker: reminders go to the system default list.
+        // That list can be one EventKit cannot write to (a read-only shared or
+        // Exchange list, or none after the default was deleted), so fall back to
+        // the first list that accepts new reminders before giving up (CAP-08).
+        let writableDefault = store.defaultCalendarForNewReminders()
+            .flatMap { $0.allowsContentModifications ? $0 : nil }
+        guard let list = writableDefault
+                ?? store.calendars(for: .reminder).first(where: \.allowsContentModifications)
+        else {
             return .failure(.noList)
         }
         let reminder = EKReminder(eventStore: store)

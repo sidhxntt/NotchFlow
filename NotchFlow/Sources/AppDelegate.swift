@@ -433,10 +433,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 try? await Task.sleep(for: .seconds(1))
             }
         }
-        // Request Calendar access at launch so the workspace can populate its event
-        // capability. Camera stays user-initiated: macOS displays that prompt only
-        // when the user turns on the webcam surface, avoiding an unexpected camera
-        // activation every time the notch starts.
+        // Read Calendar at launch if access was already granted, so the workspace
+        // can populate its event capability — but never ask here (UTL-04): the
+        // prompt waits for the Utilities pane, where the calendar is used. Camera
+        // stays user-initiated the same way: macOS displays that prompt only when
+        // the user turns on the webcam surface.
         Task { [utilityCapabilities] in
             await utilityCapabilities.refreshCalendar()
         }

@@ -47,7 +47,13 @@ extension NotchModel {
     /// confirm. People habitually double-tap ⌘C "to make sure it copied" — those
     /// land well under this; a real "saw the hint, pressed again" can't. A re-copy
     /// faster than this refreshes the hint instead of firing it.
-    private static let senseMinReaction: TimeInterval = 0.6
+    ///
+    /// 1.2 s, up from 0.6 (CAP-07): the hint appears as soon as classification
+    /// lands — often within 100 ms of the first copy — so 0.6 s after the hint
+    /// was well inside the slow end of a habitual double copy and of DeepL's
+    /// "⌘C twice" shortcut, and those filed notes nobody asked for. Noticing the
+    /// hint, reading it and pressing again takes longer than this.
+    private static let senseMinReaction: TimeInterval = 1.2
 
     /// Poll cadence for the resting watcher. Each tick is one `changeCount` read
     /// (an Int, no content access) unless the count actually moved.

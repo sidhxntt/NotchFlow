@@ -1098,7 +1098,16 @@ final class NotchModel: ObservableObject {
     /// True while a note write is in flight (the AppleScript runs off-thread and
     /// the first one waits on the TCC prompt), so the record view can show a quiet
     /// "Saving…" cue instead of looking like nothing happened on Enter.
-    @Published var noteSaving = false
+    @Published var noteSaving = false {
+        didSet { if !noteSaving { noteSavingDetail = nil } }
+    }
+    /// A longer "Saving…" for a Notes write that has been waiting a while — almost
+    /// always the first-run Automation prompt sitting unanswered behind another
+    /// window (CAP-01). Cleared with `noteSaving`.
+    @Published var noteSavingDetail: String? = nil
+
+    /// The cue line every save surface shows while a write is in flight.
+    var noteSavingCue: String { noteSavingDetail ?? L("input.saving") }
 
     /// Monotonic id for the *current* capture write (XII-117). `submitNote` /
     /// `submitReminder` bump this and capture the new value; their async callback

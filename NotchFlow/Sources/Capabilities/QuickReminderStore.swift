@@ -209,3 +209,87 @@ public enum IntentLanguageGate {
         return words.filter { hinglishWords.contains($0) }.count < 2
     }
 }
+
+/// The reminder phrasings `NSDataDetector` gets wrong or misses, worked out by
+/// hand so a typed line lands on the moment a person means (CAP-05). Pure and
+/// calendar-injected, so each rule is pinned by a unit test; `RemindersService`
+/// applies them around the detector.
+public enum ReminderPhrase {
+
+    /// "in 90 minutes", "in 2 hours", "in 1 hr", "in 3 days" — the detector
+    /// returns nothing for these. The offset from now, or nil.
+    public static func relativeOffset(in text: String) -> TimeInterval? {
+        let pattern = #"\bin\s+(\d{1,4})\s*(minutes?|mins?|hours?|hrs?|days?)\b"#
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]),
+              let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
+              let amountRange = Range(match.range(at: 1), in: text),
+              let unitRange = Range(match.range(at: 2), in: text),
+              let amount = Double(text[amountRange]), amount > 0
+        else { return nil }
+        let unit = text[unitRange].lowercased()
+        if unit.hasPrefix("m") { return amount * 60 }
+        if unit.hasPrefix("h") { return amount * 3600 }
+        return amount * 86_400
+    }
+
+    /// The weekday a repeat names — "every mon", "each Friday", "every thurs" —
+    /// as a `Calendar` weekday (1 = Sunday … 7 = Saturday), or nil. Whole words
+    /// only, so "every month" is never Monday, and every day takes its short forms
+    /// (only "every mon" used to, which filed "every fri" as a one-off).
+    public static func recurringWeekday(in text: String) -> Int? {
+        let pattern = #"\b(?:every|each)\s+(sun|mon|tue|tues|wed|weds|thu|thur|thurs|fri|sat)(?:day|nesday|rsday|urday|sday)?s?\b"#
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]),
+              let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
+              let stemRange = Range(match.range(at: 1), in: text)
+        else { return nil }
+        switch text[stemRange].lowercased() {
+        case "sun": return 1
+        case "mon": return 2
+        case "tue", "tues": return 3
+        case "wed", "weds": return 4
+        case "thu", "thur", "thurs": return 5
+        case "fri": return 6
+        case "sat": return 7
+        default: return nil
+        }
+    }
+
+    /// Whether a detected phrase names only a time of day ("9am", "at 9:30",
+    /// "noon", "15:00") and no day. Such a time already gone today means the
+    /// next one — tomorrow — not "drop the reminder and file a note".
+    public static func isTimeOnly(_ phrase: String) -> Bool {
+        let words = phrase.lowercased()
+            .components(separatedBy: CharacterSet.letters.inverted)
+            .filter { !$0.isEmpty }
+        let timeWords: Set<String> = ["at", "am", "pm", "a", "p", "m", "noon", "midnight",
+                                      "o", "clock", "by", "around", "about", "h"]
+        return words.allSatisfy { timeWords.contains($0) }
+    }
+
+    /// A time-only phrase that resolved to earlier today, moved to the same
+    /// time tomorrow; nil when the phrase named a day or the date is not today.
+    public static func rolledForward(_ date: Date, phrase: String, now: Date,
+                                     calendar: Calendar = .current) -> Date? {
+        guard date <= now, isTimeOnly(phrase),
+              calendar.isDate(date, inSameDayAs: now),
+              let next = calendar.date(byAdding: .day, value: 1, to: date),
+              next > now
+        else { return nil }
+        return next
+    }
+
+    /// "gym every mon 6pm" typed on a Friday: the detector reads "6pm" as
+    /// today, but the first reminder belongs on the next Monday at 6pm. Keeps the
+    /// time of `due` and moves it to the first `weekday` at or after it.
+    public static func anchor(_ due: Date, toWeekday weekday: Int,
+                              calendar: Calendar = .current) -> Date {
+        guard calendar.component(.weekday, from: due) != weekday else { return due }
+        let time = calendar.dateComponents([.hour, .minute, .second], from: due)
+        var match = DateComponents()
+        match.weekday = weekday
+        match.hour = time.hour
+        match.minute = time.minute
+        match.second = time.second
+        return calendar.nextDate(after: due, matching: match, matchingPolicy: .nextTime) ?? due
+    }
+}

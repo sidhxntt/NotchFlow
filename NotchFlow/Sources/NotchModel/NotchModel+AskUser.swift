@@ -105,7 +105,8 @@ extension NotchModel {
     ///
     /// Gated on `effectiveSubmitPanel == .reminder` (so a Tab-override to Note/Ask drops
     /// it immediately) — and therefore only meaningful once the classifier has fired
-    /// (~140ms after the keystroke). Empty for one-shot lines and non-reminders.
+    /// (~140ms after the keystroke). A one-shot line shows its due moment instead
+    /// (" \u{00B7} Tomorrow, 9:00 AM"); empty for non-reminders.
     ///
     /// NOTE: bare "weekly" (no named day) intentionally shows just " \u{00B7} Weekly" here —
     /// the repeat day is only resolved from the due date at file time, which the pre-Enter
@@ -125,7 +126,22 @@ extension NotchModel {
         case .monthly:
             return L("recur.monthly")
         case nil:
-            return ""
+            // A one-shot reminder names its moment before Enter (CAP-05), so a
+            // phrase the parser read differently from what was meant ("at 9"
+            // landing tomorrow, "next friday" a week out) is visible in time to fix.
+            guard let due = detectedDue else { return "" }
+            return " \u{00B7} " + Self.reminderDueFormatter.string(from: due)
         }
     }
+
+    /// "Tomorrow, 9:00 AM" / "Dec 25, 6:00 PM" — relative where that reads
+    /// naturally, in the app's English interface.
+    private static let reminderDueFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Foundation.Locale(identifier: "en_US")
+        f.dateStyle = .medium
+        f.timeStyle = .short
+        f.doesRelativeDateFormatting = true
+        return f
+    }()
 }

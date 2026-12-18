@@ -88,7 +88,17 @@ public final class FocusTimerStore: ObservableObject {
         completedDays = Self.tallies(from: saved, calendar: calendar)
         completedDayCount = completedDays.count
         refresh(at: now)
+        timeZoneObserver = NotificationCenter.default.addObserver(
+            forName: .NSSystemTimeZoneDidChange, object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                NSTimeZone.resetSystemTimeZone()
+                self?.adoptTimeZone(TimeZone.current)
+            }
+        }
     }
+
+    private var timeZoneObserver: NSObjectProtocol?
 
     public func start(at now: Date = .now) {
         if phase == .ready {
@@ -131,12 +141,24 @@ public final class FocusTimerStore: ObservableObject {
         persist()
     }
 
+    /// Advances through EVERY boundary already behind `now`, not just one (UTL-07):
+    /// a Mac that slept through both the focus block and its break wakes to a
+    /// finished session at once, instead of a break stuck at 00:00 until the
+    /// next tick. Each boundary is stamped at its own end date, so the streak
+    /// lands on the day the focus really ended, even across midnight.
     public func refresh(at now: Date = .now) {
         expireTransition(at: now)
         guard isRunning, let endDate, endDate <= now else {
             syncTicker()
             return
         }
+        advance(pastBoundary: endDate, at: now)
+        if isRunning, let next = self.endDate, next <= now {
+            refresh(at: now)
+        }
+    }
+
+    private func advance(pastBoundary endDate: Date, at now: Date) {
         switch phase {
         case .focus:
             recordFocusCompletion(on: endDate)
@@ -289,7 +311,8 @@ public final class FocusTimerStore: ObservableObject {
             pausedSeconds: pausedSeconds,
             completedDayIntervals: nil,
             completedDayTallies: completedDays.map {
-                DayTally(day: $0.key.timeIntervalSinceReferenceDate, sessions: $0.value)
+                DayTally(day: $0.key.timeIntervalSinceReferenceDate, sessions: $0.value,
+                         date: Self.dayString($0.key, calendar: calendar))
             }
         )
         defaults.set(try? JSONEncoder().encode(state), forKey: key)
@@ -306,8 +329,11 @@ public final class FocusTimerStore: ObservableObject {
         guard let saved else { return [:] }
         if let tallies = saved.completedDayTallies {
             return Dictionary(
-                tallies.map { (calendar.startOfDay(for: Date(timeIntervalSinceReferenceDate: $0.day)),
-                               max(1, $0.sessions)) },
+                tallies.map { tally in
+                    let day = tally.date.flatMap { dayStart(fromDayString: $0, calendar: calendar) }
+                        ?? calendar.startOfDay(for: Date(timeIntervalSinceReferenceDate: tally.day))
+                    return (day, max(1, tally.sessions))
+                },
                 uniquingKeysWith: +)
         }
         return Dictionary(
@@ -317,11 +343,50 @@ public final class FocusTimerStore: ObservableObject {
     }
 
     private static func clamp(_ minutes: Int) -> Int { min(max(minutes, 1), 180) }
+
+    // MARK: - Days across time zones (UTL-07)
+
+    /// The Mac moved to another time zone. Every tallied day keeps its calendar
+    /// date ("18 Dec" stays 18 Dec) and is re-anchored to midnight in the new
+    /// zone, so the grid and the streak do not slide by a day; later completions
+    /// and "today" are then judged in the zone the user is actually in.
+    public func adoptTimeZone(_ zone: TimeZone) {
+        guard zone != calendar.timeZone else { return }
+        var next = calendar
+        next.timeZone = zone
+        let old = calendar
+        completedDays = Dictionary(
+            completedDays.map { day, count in
+                let parts = old.dateComponents([.year, .month, .day], from: day)
+                return (next.date(from: parts) ?? next.startOfDay(for: day), count)
+            },
+            uniquingKeysWith: +)
+        calendar = next
+        completedDayCount = completedDays.count
+        persist()
+    }
+
+    private static func dayString(_ day: Date, calendar: Calendar) -> String {
+        let parts = calendar.dateComponents([.year, .month, .day], from: day)
+        return String(format: "%04d-%02d-%02d", parts.year ?? 0, parts.month ?? 0, parts.day ?? 0)
+    }
+
+    private static func dayStart(fromDayString text: String, calendar: Calendar) -> Date? {
+        let parts = text.split(separator: "-").compactMap { Int($0) }
+        guard parts.count == 3 else { return nil }
+        return calendar.date(from: DateComponents(year: parts[0], month: parts[1], day: parts[2]))
+    }
 }
 
 private struct DayTally: Codable {
+    /// Midnight of the day as an instant, in whatever zone the Mac was in when
+    /// it was written. Kept for older builds; `date` wins when present.
     let day: TimeInterval
     let sessions: Int
+    /// The calendar day itself, "2026-12-18" (UTL-07). An instant alone moved
+    /// every past day back by one after a westward time-zone change, because
+    /// the old zone's midnight falls on the previous day in the new one.
+    var date: String? = nil
 }
 
 private struct PersistedState: Codable {

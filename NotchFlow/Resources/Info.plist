@@ -44,6 +44,13 @@
 	<string>Copyright © 2026 Lofi-Lab</string>
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsLocalNetworking</key>
+		<true/>
+	</dict>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>NotchFlow connects to an AI server on your local network, such as Ollama or LM Studio, when you set one up as a custom endpoint.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string>NotchFlow shows the current temperature under the clock. Your approximate location is rounded before it is sent to the weather service, and nothing else about it is stored or shared.</string>
 	<key>NSRemindersFullAccessUsageDescription</key>

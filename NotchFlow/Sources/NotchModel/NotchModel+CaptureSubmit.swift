@@ -71,7 +71,20 @@ extension NotchModel {
             return
         }
 
+        // The first write waits on the Automation prompt, which macOS can leave
+        // behind another window; an unanswered prompt holds the script until the
+        // Apple Event times out (CAP-01). Past a few seconds, say what it is
+        // waiting for instead of a bare "Saving…".
+        let startedAt = Date()
+        let waitHint = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 4_000_000_000)
+            guard let self, !Task.isCancelled,
+                  self.captureToken == token, self.noteSaving else { return }
+            self.noteSavingDetail = L("input.savingNotesWaiting")
+        }
+
         NotesService.writeNote(noteBody) { [weak self] result in
+            waitHint.cancel()
             guard let self else { return }
             // This write always persists its own Recent row (idempotent, its own
             // data) so a success is never dropped. But the shared UI state is only
@@ -86,14 +99,26 @@ extension NotchModel {
                     self.flashSavedCue(usedClip ? L("feedback.addedNotesClip") : L("feedback.addedNotes"))
                 }
             case .failure(let err):
-                // Only bounce the line back into the input / raise the error when
-                // we still own the shared state; a superseded failure must not
-                // clobber the newer write's success or restore an already-filed line.
+                let message = err.errorDescription ?? L("feedback.notesFailed")
                 if current {
-                    self.reportCaptureFailure(line, message: err.errorDescription ?? L("feedback.notesFailed"))
+                    self.reportCaptureFailure(line, message: message)
+                } else if !self.hasFiledCapture(line, source: .note, since: startedAt) {
+                    // Superseded — another capture, or closing the panel, retired
+                    // our claim while the prompt sat unanswered. The line must
+                    // still come back (CAP-01): `reportCaptureFailure` restores it
+                    // into an empty field or names it in the error, and never
+                    // overwrites anything typed since. Skipped only when the same
+                    // line was filed again after this write began.
+                    self.reportCaptureFailure(line, message: message)
                 }
             }
         }
+    }
+
+    /// Whether `line` reached Recent as a capture of `source` at or after `date` —
+    /// i.e. a retry already filed what a late failure would otherwise restore.
+    private func hasFiledCapture(_ line: String, source: HistoryItem.Source, since date: Date) -> Bool {
+        history.contains { $0.source == source && $0.q == line && $0.t >= date }
     }
     // MARK: - Reminder submit
 
@@ -134,6 +159,7 @@ extension NotchModel {
         // Claim the in-flight slot for THIS write (XII-117) — see submitNote.
         captureToken += 1
         let token = captureToken
+        let startedAt = Date()
 
         RemindersService.createReminder(line, due: due) { [weak self] result in
             guard let self else { return }
@@ -173,10 +199,9 @@ extension NotchModel {
                 }
                 if current { self.flashSavedCue(L("feedback.addedReminders", suffix)) }
             case .failure(let err):
-                // Only bounce the line back / raise the error when we still own the
-                // shared state — a superseded failure must not clobber the newer
-                // write's success or restore an already-filed line (XII-117).
-                if current {
+                // A superseded failure still gives the line back unless it was
+                // filed again since (CAP-01; see the Notes path above).
+                if current || !self.hasFiledCapture(line, source: .reminder, since: startedAt) {
                     self.reportCaptureFailure(line, message: err.errorDescription ?? L("feedback.remindersFailed"))
                 }
             }
@@ -563,8 +588,14 @@ extension NotchModel {
     /// Ask the configured model to summarize the conversation into a short title.
     /// Returns `nil` when offline (stub), unconfigured, or the request fails, so
     /// the UI can always fall back to the first user message.
+    ///
+    /// Never on a CLI provider (ASK-16): there a "title request" is a whole extra
+    /// Codex or Claude Code turn — a process spawn, a sign-in check and a billed
+    /// model call on the user's plan — for a few words the first question
+    /// already supplies.
     private func generateTitle(for thread: [Turn]) async -> String? {
         guard !(ai is StubAIService),
+              !APIKeyStore.selectedProvider.isCLI,
               LicenseService.shared.state
                 .allowsAsyncProductEffect(isCancelled: Task.isCancelled)
         else { return nil }

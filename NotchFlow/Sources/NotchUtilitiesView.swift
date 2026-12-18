@@ -55,7 +55,8 @@ struct NotchUtilitiesView: View {
         .task { await utilities.refreshWeather() }
         // The calendar too: the pane is where the list is looked at, so it is
         // re-read each time the pane appears rather than trusted from launch.
-        .task { await utilities.refreshCalendar() }
+        // It is also the one place allowed to ask for Calendar access (UTL-04).
+        .task { await utilities.refreshCalendar(askIfNeeded: true) }
     }
 
     /// One calm line under the header — never a stale or half-empty list. The

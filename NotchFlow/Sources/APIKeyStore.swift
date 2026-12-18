@@ -460,14 +460,21 @@ enum CustomProvider {
     ///   `http://localhost:11434`              → `…:11434/v1/chat/completions`
     ///   `http://localhost:1234/v1`            → `…/v1/chat/completions`
     ///   `https://host/v1/chat/completions`    → unchanged
-    /// A scheme-less host gets `https://`. `nil` when nothing usable is stored —
-    /// the provider then reads as unconfigured everywhere.
+    /// A scheme-less host gets `https://`, except one on this Mac or the local
+    /// network (`localhost:11434`, `192.168.1.20:1234`, `[::1]:8080`, a bare
+    /// `nas` name), which gets `http://` (SET-06): Ollama and LM Studio serve
+    /// plain HTTP, and guessing TLS there only produced an SSL error that hid
+    /// the real fix. `nil` when nothing usable is stored — the provider then
+    /// reads as unconfigured everywhere.
     static var chatEndpoint: URL? { normalized(baseURL) }
 
     static func normalized(_ raw: String) -> URL? {
         var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !s.isEmpty else { return nil }
-        if !s.contains("://") { s = "https://" + s }
+        if !s.contains("://") {
+            let local = URL(string: "http://" + s).map { ReadPageTool.isLocalOrPrivateHost($0.host) } ?? false
+            s = (local ? "http://" : "https://") + s
+        }
         while s.hasSuffix("/") { s.removeLast() }
         guard let url = URL(string: s), let host = url.host, !host.isEmpty,
               let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https"
