@@ -396,7 +396,7 @@ extension NotchModel {
         // of which providers either reject outright or misread as model speech.
         var context: [ChatMessage] = Self.wireContext(from: turns, excluding: answerID)
 
-        let system = notchSystemPromptDated(customInstructions: customInstructions)
+        let baseSystem = notchSystemPromptDated(customInstructions: customInstructions)
 
         // Explicitly pasted images attach to the newest wire message. The encoded
         // set is also parked on the thread so follow-ups still see every image.
@@ -411,6 +411,11 @@ extension NotchModel {
             context[firstUser].images = parked.images
             imageAttached = true
         }
+        // A round with an image cannot search (ASK-04). Left unsaid, a question
+        // that needs today's facts is answered from memory as if it had been
+        // looked up; told, the model says it could not check and how to get a
+        // searched answer.
+        let system = imageAttached ? baseSystem + "\n\n" + Self.imageRoundToolNote : baseSystem
 
         // Fresh thinking word for this answer's pre-stream wait, rotating slowly
         // while we wait so a long search/compose round doesn't freeze on one word.
@@ -928,6 +933,16 @@ extension NotchModel {
         task = roundTask
         activeRoundTasks[answerID] = roundTask
     }
+
+    /// Appended to the system prompt of a round that carries an image (ASK-04):
+    /// those rounds stream without the tool harness, so no search can run.
+    /// Model-facing, so it stays out of the UI string catalog.
+    static let imageRoundToolNote = """
+    This message includes an image, so web search and the other tools are not \
+    available for this reply. If answering needs current or recent facts, say \
+    plainly that you could not look them up now, answer only from what you \
+    already know, and suggest asking again without the image for a searched answer.
+    """
 
     /// The HTTP status carried by a service error, if any — for the diagnostics
     /// breadcrumb only. Pulls it from `ServiceError.http` without ever touching the
