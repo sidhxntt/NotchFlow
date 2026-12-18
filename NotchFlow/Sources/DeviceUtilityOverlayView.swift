@@ -213,6 +213,11 @@ struct DeviceUtilityOverlayView: View {
                 CameraPreview(session: session)
                     .frame(height: 76)
                     .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+            } else if let notice = capabilities.webcamNotice {
+                Text(notice)
+                    .font(.sf(9.5, weight: .medium))
+                    .foregroundStyle(Tokens.text3)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
     }

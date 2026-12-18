@@ -167,6 +167,13 @@ struct ConverterOverlayView: View {
                     }
                 }
             }
+            // The list is the ECB's reference set, so a currency it does not
+            // publish (AED, BDT, LKR…) is simply absent; say so where people
+            // look for it (UTL-02).
+            if selection.category.usesLiveRates {
+                Divider()
+                Text("Only the \(CurrencyRates.sourceName)’s reference currencies are available.")
+            }
         } label: {
             HStack(spacing: 3) {
                 Text(current.name).font(.sf(10.5, weight: .medium)).lineLimit(1)
@@ -195,6 +202,12 @@ struct ConverterOverlayView: View {
             if let rates = currency.rates,
                let rate = rates.convert(1, from: selection.from.symbol, to: selection.to.symbol) {
                 footnoteText("1 \(selection.from.symbol) = \(UnitConverter.formatCurrency(rate)) \(selection.to.symbol) · \(CurrencyRates.sourceName) rates, \(rates.publishedLabel)")
+            } else if let rates = currency.rates {
+                // Rates are here but this pair is not in them (the bank stopped
+                // publishing one): name it rather than blaming the connection.
+                let missing = [selection.from.symbol, selection.to.symbol]
+                    .first { rates.rate($0) == nil } ?? selection.to.symbol
+                footnoteText("No \(CurrencyRates.sourceName) rate for \(missing) on \(rates.publishedLabel).")
             } else if currency.state == .loading {
                 footnoteText("Fetching today’s rates…")
             } else {

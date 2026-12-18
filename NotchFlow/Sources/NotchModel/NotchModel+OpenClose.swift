@@ -547,6 +547,11 @@ extension NotchModel {
         mode = .idle
         isAnswerPinned = false
         utilityOverlayPresented = false
+        // The Devices overlay stops its camera preview when it disappears, but a
+        // panel that folds away can keep the overlay mounted. Closing is the one
+        // moment the preview can never be wanted, so turn the camera off here too
+        // (UTL-06) — also cancelling a start still waiting on its prompt.
+        UtilityCapabilityService.shared.stopWebcam()
         fromPromptShortcut = false
         promptShortcutContext = nil
         clearSelectionContext()
