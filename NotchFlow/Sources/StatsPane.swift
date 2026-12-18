@@ -938,8 +938,22 @@ enum StatsFormat {
 
     private static var cached: Kit?
 
+    /// English words in the user's own regional formats (SET-09). The app is
+    /// English-only, so month names and weekday initials stay English, but the
+    /// region decides the rest: a 24-hour clock, the day-month order, and the
+    /// digit grouping in the figures. `en_US` everywhere showed "11 PM" and
+    /// "1,234" to someone whose Mac says 23:00 and 1.234. The user's own clock
+    /// override in System Settings carries over too.
+    static var displayLocale: Foundation.Locale {
+        let current = Foundation.Locale.autoupdatingCurrent
+        var components = Foundation.Locale.Components(locale: current)
+        components.languageComponents = Foundation.Locale.Language.Components(
+            languageCode: .english, script: nil, region: current.region)
+        return Foundation.Locale(components: components)
+    }
+
     private static var kit: Kit {
-        let locale = Foundation.Locale(identifier: "en_US")
+        let locale = displayLocale
         if let cached, cached.locale == locale { return cached }
         let fresh = Kit(locale)
         cached = fresh

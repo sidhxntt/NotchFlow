@@ -145,7 +145,10 @@ NotchFlow needs permission for Notes automation, Reminders, and notifications. S
 
 **How do I uninstall NotchFlow?**
 
-Drag `NotchFlow.app` from `/Applications` to the Trash.
+1. While NotchFlow is still installed, open Settings and choose **Remove terminal hooks**, so Claude Code and Codex stop calling NotchFlow's approval hook. If you hold a licence you want to use on another Mac, deactivate it in Settings → About.
+2. Quit NotchFlow and drag `NotchFlow.app` from `/Applications` to the Trash.
+3. To remove the data it keeps, run `./scripts/uninstall.sh` from this repository. On its own it only lists what it would remove; add `--delete` to remove it. That covers `~/Library/Application Support/NotchFlow` (history, attached images, agent run logs, File tray copies, diagnostics), `~/Library/Caches/com.notchflow.app`, the app's preferences, and its Keychain items (API keys, licence, trial). Older builds kept history in `~/Library/Application Support/Notch`; add `--include-legacy` to remove NotchFlow's files there too.
+4. If NotchFlow opened at login, remove it in System Settings → General → Login Items.
 
 ## Developers
 

@@ -161,7 +161,11 @@ struct NotchNowPlayingView: View {
         }
     }
 
+    /// `Int(_:)` traps on a non-finite or huge value. `MediaState` already
+    /// sanitizes its times, but a pending seek comes straight from the slider,
+    /// so the label clamps too.
     private func time(_ value: TimeInterval) -> String {
-        String(format: "%d:%02d", Int(value) / 60, Int(value) % 60)
+        let seconds = value.isFinite ? Int(min(max(value, 0), MediaState.maximumUnboundedPosition)) : 0
+        return String(format: "%d:%02d", seconds / 60, seconds % 60)
     }
 }

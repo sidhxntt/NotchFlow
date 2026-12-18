@@ -180,6 +180,13 @@ final class AgentSessionActivityStore: ObservableObject {
             rebuild(from: scannedSessions, at: now)
             return
         }
+        // Generic mode promises no AI activity (SET-03). The roster is only
+        // drawn in Agentic mode, so the two-second walk of every agent CLI's
+        // transcript folders, and the Codex usage import, wait until it is on.
+        guard NotchCapabilityStore.shared.agenticModeEnabled else {
+            rebuild(from: scannedSessions, at: now)
+            return
+        }
         scanInFlight = true
         let importIsDue = lastCodexUsageImportAt.map {
             now.timeIntervalSince($0) >= Self.codexUsageImportInterval

@@ -1066,7 +1066,8 @@ struct NotchIsland: View {
             accessoryEvent: capabilities.accessoryConnectionEvent != nil,
             focusTransition: focusTimer.transition != nil,
             agentSteady: agentSteadySession != nil,
-            nowPlaying: NotchCapabilityPresentation.supportsCollapsedPreview(capabilities.media),
+            nowPlaying: NotchCapabilityPresentation.supportsCollapsedPreview(
+                capabilities.media, gateOpen: capabilities.mediaEarOpen),
             clipboardSense: model.clipboardSense != .idle)
     }
 

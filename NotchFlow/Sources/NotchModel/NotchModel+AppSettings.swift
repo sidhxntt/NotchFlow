@@ -109,6 +109,17 @@ extension NotchModel {
             return "No change was needed; those settings already have the requested values."
         }
 
+        // SET-02: a batch may not hide both the Dock and the menu-bar icon.
+        var dockShown = DockIconVisibility.current == .shown
+        var menuBarShown = MenuBarIconVisibility.current == .shown
+        for change in effective {
+            if case .dockIcon(let value) = change.payload { dockShown = value == .shown }
+            if case .menuBarIcon(let value) = change.payload { menuBarShown = value == .shown }
+        }
+        guard AppEntryRoutePolicy.keepsDurableRoute(dockIconShown: dockShown, menuBarIconShown: menuBarShown) else {
+            throw AppSettingValidationError.message(AppEntryRoutePolicy.explanation)
+        }
+
         let copy = appSettingsConfirmationCopy()
         let lines = effective.map(\.summary).joined(separator: "\n")
         let choice = try await awaitUserChoice(

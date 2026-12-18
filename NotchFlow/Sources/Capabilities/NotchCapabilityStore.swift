@@ -73,12 +73,39 @@ public struct MediaState: Equatable, Sendable {
         self.artist = artist
         self.album = album
         self.isPlaying = isPlaying
-        self.position = position
-        self.duration = duration
-        self.volume = volume
+        let timeline = Self.sanitizedTimeline(position: position, duration: duration)
+        self.position = timeline.position
+        self.duration = timeline.duration
+        self.volume = volume.isFinite ? min(max(volume, 0), 1) : 0.5
         self.artworkData = artworkData
         self.lastAudibleAt = lastAudibleAt
         self.originatingApplicationBundleIdentifier = originatingApplicationBundleIdentifier
+    }
+
+    /// Longest position kept for a stream with no duration: about 115 days. A
+    /// live stream can report hours of elapsed time, but nothing real reaches
+    /// this, and a bogus huge value would otherwise trap the `Int` conversion
+    /// that formats the time label.
+    public static let maximumUnboundedPosition: TimeInterval = 10_000_000
+
+    /// Player times as the UI can safely use them. A live stream reports a
+    /// zero or unknown duration, a browser can send a negative or non-finite
+    /// value, and a scrub past the end or a fast playback rate can put the
+    /// position beyond the duration. Duration becomes 0 (unknown) unless it is
+    /// a positive finite number; position becomes finite, non-negative, and no
+    /// later than a known duration, so progress always stays within 0…1.
+    public static func sanitizedTimeline(position: TimeInterval,
+                                         duration: TimeInterval) -> (position: TimeInterval, duration: TimeInterval) {
+        let safeDuration = duration.isFinite && duration > 0 ? min(duration, maximumUnboundedPosition) : 0
+        var safePosition = position.isFinite && position > 0 ? position : 0
+        safePosition = min(safePosition, safeDuration > 0 ? safeDuration : maximumUnboundedPosition)
+        return (safePosition, safeDuration)
+    }
+
+    /// Fraction played, or nil when the duration is unknown (a live stream).
+    public var progress: Double? {
+        guard duration > 0 else { return nil }
+        return min(max(position / duration, 0), 1)
     }
 
     public static let inactive = MediaState(source: .nowPlaying)
@@ -163,9 +190,86 @@ public enum MediaPresentationPolicy {
     }
 }
 
+/// Keeps one durable way back into the app (SET-02).
+///
+/// The notch, the hover and the summon shortcut are all ways in, but each can
+/// be lost: the shortcut can be cleared, the notch can sit on a closed laptop
+/// lid with only an external display in use, a full-screen app can cover it.
+/// The Dock icon and the menu-bar icon are the two that cannot, so at least one
+/// of them stays shown. Opening the app again from Finder or Spotlight also
+/// opens Settings, which covers anyone who hid both in an older build.
+public enum AppEntryRoutePolicy {
+    /// Whether a combination keeps at least one durable icon.
+    public static func keepsDurableRoute(dockIconShown: Bool, menuBarIconShown: Bool) -> Bool {
+        dockIconShown || menuBarIconShown
+    }
+
+    /// Whether the user may hide the Dock icon now.
+    public static func canHideDockIcon(menuBarIconShown: Bool) -> Bool {
+        keepsDurableRoute(dockIconShown: false, menuBarIconShown: menuBarIconShown)
+    }
+
+    /// Whether the user may hide the menu-bar icon now.
+    public static func canHideMenuBarIcon(dockIconShown: Bool) -> Bool {
+        keepsDurableRoute(dockIconShown: dockIconShown, menuBarIconShown: false)
+    }
+
+    public static let explanation = "Keep the Dock icon or the menu bar icon, so there is always a way back into NotchFlow."
+}
+
+/// Keeps short system sessions from flickering the resting notch's media ear
+/// (MED-05).
+///
+/// Anything a browser or app publishes as Now Playing becomes a `.nowPlaying`
+/// session: a muted autoplay clip, a video ad, a call tab's ringtone, a short
+/// interface sound. Each of those used to claim the ear for a second and drop
+/// it again. A system session now has to play for `onsetDelay` before it
+/// shows, and a brief gap (`releaseDelay`) does not hide it. Music and Spotify
+/// are only ever music, so they show and hide at once.
+public struct MediaEarGate: Sendable {
+    public let onsetDelay: TimeInterval
+    public let releaseDelay: TimeInterval
+    private var activeSince: Date?
+    private var inactiveSince: Date?
+    private var shown = false
+
+    public init(onsetDelay: TimeInterval = 3, releaseDelay: TimeInterval = 2) {
+        self.onsetDelay = onsetDelay
+        self.releaseDelay = releaseDelay
+    }
+
+    /// Feeds one sample and answers whether the ear should show.
+    public mutating func observe(_ media: MediaState, at now: Date = Date()) -> Bool {
+        let isSystemSession = media.source == .nowPlaying
+        if media.isActive {
+            inactiveSince = nil
+            let since = activeSince ?? now
+            activeSince = since
+            if !shown, now.timeIntervalSince(since) >= (isSystemSession ? onsetDelay : 0) {
+                shown = true
+            }
+        } else {
+            activeSince = nil
+            guard shown else { return false }
+            let since = inactiveSince ?? now
+            inactiveSince = since
+            if !isSystemSession || now.timeIntervalSince(since) >= releaseDelay {
+                shown = false
+                inactiveSince = nil
+            }
+        }
+        return shown
+    }
+}
+
 public enum NotchCapabilityPresentation {
     public static func supportsCollapsedPreview(_ media: MediaState) -> Bool {
         MediaPresentationPolicy.showsInClosedNotch && media.isActive
+    }
+
+    /// The ear decision after `MediaEarGate` has smoothed it.
+    public static func supportsCollapsedPreview(_ media: MediaState, gateOpen: Bool) -> Bool {
+        MediaPresentationPolicy.showsInClosedNotch && gateOpen && media.hasTrack
     }
 
     public static func compactTitle(for activity: NotchActivity) -> String {
@@ -481,6 +585,10 @@ public final class NotchCapabilityStore: ObservableObject {
     private static let agenticModeKey = "agenticModeEnabled"
     @Published public private(set) var media: MediaState = .inactive
     @Published public private(set) var mediaError: String?
+    /// Whether playing media has earned the resting notch's ear; see
+    /// `MediaEarGate`. Updated on the one-second refresh.
+    @Published public private(set) var mediaEarOpen = false
+    private var mediaEarGate = MediaEarGate()
     @Published public private(set) var connectedAudioDevice: ConnectedAudioDevice?
     @Published public private(set) var accessoryConnectionEvent: AccessoryConnectionEvent?
     @Published public private(set) var systemActivity: SystemActivity?
@@ -534,6 +642,10 @@ public final class NotchCapabilityStore: ObservableObject {
             if restoredItems[index].restorePreferredTemporaryFilename() {
                 didMigrate = true
             }
+            // A file renamed or moved since the last launch: keep following it.
+            if restoredItems[index].refreshBookmarkIfNeeded() {
+                didMigrate = true
+            }
         }
         self.shelfItems = restoredItems
         if !storedAgenticMode {
@@ -556,7 +668,7 @@ public final class NotchCapabilityStore: ObservableObject {
 
     public var primaryActivity: NotchActivity? {
         if media.isActive {
-            return NotchActivity(kind: .media, title: media.title, detail: media.artist, progress: media.duration > 0 ? media.position / media.duration : nil)
+            return NotchActivity(kind: .media, title: media.title, detail: media.artist, progress: media.progress)
         }
         guard let systemActivity else { return nil }
         return NotchActivity(kind: systemActivity.kind, title: systemActivity.title, detail: systemActivity.detail, progress: systemActivity.progress)
@@ -595,6 +707,8 @@ public final class NotchCapabilityStore: ObservableObject {
     public func refresh() async {
         media = await mediaService.refresh()
         mediaError = mediaService.mediaError
+        let earOpen = mediaEarGate.observe(media)
+        if earOpen != mediaEarOpen { mediaEarOpen = earOpen }
         if let event = accessorySettler.observe(audioDeviceService.connectedAirPods()) {
             accessoryConnectionEvent = event
             accessoryEventExpiresAt = Date().addingTimeInterval(accessoryEventDuration)
@@ -645,15 +759,36 @@ public final class NotchCapabilityStore: ObservableObject {
     /// are deleted from disk as well, exactly as removing them one at a time does
     /// — anything else would leave orphans in the staging directory.
     public func clearShelf() {
-        for item in shelfItems where item.isTemporary {
-            if let url = item.url { TemporaryShelfStorage.remove(url) }
+        for item in shelfItems {
+            // A conversion still running on a row the user threw away stops
+            // and cleans up after itself (TRY-11); its output must not
+            // reappear in the emptied tray.
+            FileConversionService.shared.cancel(key: item.id.uuidString)
+            if item.isTemporary, let url = item.url { TemporaryShelfStorage.remove(url) }
         }
         shelfItems.removeAll()
         persistence.save(shelfItems)
     }
 
+    /// Deletes staged copies no tray row refers to any more. A removed
+    /// temporary row keeps its file for `TemporaryShelfStorage.removalGracePeriod`
+    /// so an app still reading it is not cut off, and a quit inside that window
+    /// leaves the file behind; this catches it at the next launch. Called by
+    /// the app only, never by tests, because it acts on the real tray folder.
+    public func sweepStagedFiles() {
+        guard persistence.storedItemsAreReadable else { return }
+        let referenced = shelfItems.compactMap { item -> URL? in
+            guard case .file = item.kind else { return nil }
+            return item.url
+        }
+        DispatchQueue.global(qos: .utility).async {
+            TemporaryShelfStorage.sweepUnreferenced(keeping: referenced)
+        }
+    }
+
     public func removeShelfItem(id: UUID) {
         guard let item = shelfItems.first(where: { $0.id == id }) else { return }
+        FileConversionService.shared.cancel(key: id.uuidString)
         if item.isTemporary, let url = item.url { TemporaryShelfStorage.remove(url) }
         shelfItems.removeAll { $0.id == id }
         persistence.save(shelfItems)

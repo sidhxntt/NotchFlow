@@ -24,6 +24,7 @@ struct NotchShelfView: View {
                 if capabilities.shelfItems.isEmpty {
                     Label("Drop files, folders, links, or text here", systemImage: "tray.and.arrow.down")
                         .font(.sf(11, weight: .regular)).foregroundStyle(Tokens.text3)
+                        .help("Files stay where they are: the tray links to the original rather than keeping a copy.")
                 } else {
                     if capabilities.shelfItems.count > NotchUtilitiesLayout.maximumVisibleRows {
                         ScrollViewReader { proxy in
@@ -230,11 +231,17 @@ struct NotchShelfView: View {
         }
     }
 
+    private func isFolder(_ item: NotchShelfItem) -> Bool {
+        guard let url = item.url else { return false }
+        return (try? url.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true
+    }
+
     private func itemTypeLabel(_ item: NotchShelfItem) -> String {
         switch item.kind {
         case .file:
             let extensionName = item.url?.pathExtension.uppercased() ?? "FILE"
-            return extensionName.isEmpty ? "FILE" : extensionName
+            let type = extensionName.isEmpty ? (isFolder(item) ? "FOLDER" : "FILE") : extensionName
+            return item.isTemporary ? "\(type) · Copy" : "\(type) · Linked"
         case .link: return "LINK"
         case .text: return "TEXT"
         }
@@ -267,9 +274,32 @@ struct NotchShelfView: View {
                 .foregroundStyle(outcome.kind == .failure ? Tokens.danger : Tokens.text3)
                 .lineLimit(1).truncationMode(.tail)
                 .help(outcome.message)
+        } else if item.isMissingFile {
+            // The tray holds a reference, so a deleted original or an ejected
+            // disk leaves a row with nothing behind it. Say so instead of
+            // offering a drag that would hand over a dead path.
+            Text("Missing · moved, deleted or on an ejected disk")
+                .font(.sf(9.5, weight: .medium)).foregroundStyle(Tokens.danger)
+                .lineLimit(1).truncationMode(.tail)
+                .help("The original file can't be found. Remove this row, or reconnect the disk it was on.")
         } else {
             Text(itemTypeLabel(item))
                 .font(.sf(9.5, weight: .medium)).foregroundStyle(Tokens.text3)
+                .help(itemTypeHelp(item))
+        }
+    }
+
+    /// The tray does not copy dropped files (TRY-01): a file row is a reference
+    /// to the original, wherever it is. The type line says which kind of row
+    /// this is, so nobody mistakes the tray for a safe place to keep a file.
+    private func itemTypeHelp(_ item: NotchShelfItem) -> String {
+        switch item.kind {
+        case .file where item.isTemporary:
+            return "A copy kept by NotchFlow. Removing the row deletes the copy."
+        case .file:
+            return "A reference to the original file, not a copy. Moving it keeps the row working; deleting it empties the row."
+        case .link, .text:
+            return ""
         }
     }
 
@@ -526,7 +556,8 @@ struct ShelfDragPayload {
     init?(_ item: NotchShelfItem) {
         switch item.kind {
         case .file:
-            guard let url = item.url else { return nil }
+            // A missing original would hand the target a dead path.
+            guard let url = item.url, !item.isMissingFile else { return nil }
             writer = url as NSURL
             image = NSWorkspace.shared.icon(forFile: url.path)
         case let .link(url):

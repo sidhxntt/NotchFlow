@@ -504,6 +504,13 @@ extension NotchModel {
         // after the patch above so a failed round mirrors the reason, not a blank.
         detachedThreadStores[threadID]?.settle(with: thread)
 
+        // The user cleared or deleted this row while the answer streamed. The
+        // answer still finishes on screen, but the row stays gone (STO-07).
+        if consumeClearedInFlightThread(threadID) {
+            history.removeAll { $0.id == threadID }
+            return
+        }
+
         let firstQ = thread.first(where: { $0.role == "user" })?.text ?? ""
         // One history entry per conversation: if this thread already has a row
         // (a follow-up), update it in place instead of inserting a duplicate, so

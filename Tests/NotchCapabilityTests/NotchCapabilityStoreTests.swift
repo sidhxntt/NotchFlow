@@ -397,7 +397,7 @@ final class NotchCapabilityStoreTests: XCTestCase {
         let url = TemporaryShelfStorage.create(data: Data("fixture".utf8), suggestedName: "Quarterly report.pdf")
 
         XCTAssertEqual(url?.lastPathComponent, "Quarterly report.pdf")
-        if let url { TemporaryShelfStorage.remove(url) }
+        if let url { TemporaryShelfStorage.remove(url, after: 0) }
     }
 
     func testDropServiceResolvesEncodedItemURLBeforeCreatingTemporaryData() async throws {

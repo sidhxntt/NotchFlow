@@ -102,7 +102,8 @@ public final class MediaCapabilityService {
         }
         mediaError = controllers.compactMap { ($0 as? any MediaErrorReporting)?.mediaError }.first
         candidates = enrichingArtwork(in: candidates)
-        if let pinnedSource, let pinned = candidates.first(where: { $0.source == pinnedSource }) {
+        if let pinnedSource = Self.effectivePin(pinnedSource, isInstalled: Self.isInstalled),
+           let pinned = candidates.first(where: { $0.source == pinnedSource }) {
             state = pinned
         } else {
             let playing = candidates.filter(\.isActive)
@@ -132,6 +133,21 @@ public final class MediaCapabilityService {
             return lhsDedicated ? !dedicatedWins : dedicatedWins
         }
         return lhs.lastAudibleAt < rhs.lastAudibleAt
+    }
+
+    /// The pin that still means something. A player pinned in Settings and
+    /// later uninstalled can never report a track, so honouring the pin would
+    /// leave the notch blank while a browser plays. Such a pin falls back to
+    /// automatic; it is kept in storage, so reinstalling the player restores it.
+    static func effectivePin(_ pinned: MediaSource?, isInstalled: (MediaSource) -> Bool) -> MediaSource? {
+        guard let pinned else { return nil }
+        guard pinned.applicationBundleIdentifier != nil else { return pinned }
+        return isInstalled(pinned) ? pinned : nil
+    }
+
+    private static func isInstalled(_ source: MediaSource) -> Bool {
+        guard let identifier = source.applicationBundleIdentifier else { return true }
+        return NSWorkspace.shared.urlForApplication(withBundleIdentifier: identifier) != nil
     }
 
     public func select(_ source: MediaSource?) async {
@@ -261,6 +277,48 @@ public struct MediaRemoteStreamEnvelope: Decodable, Sendable {
     }
 }
 
+/// Decides whether a now-playing helper that exited should be started again.
+///
+/// A helper that ran for a while and then died (a crash, a stray `pkill`) is
+/// restarted. One that dies within seconds of every start cannot run on this
+/// system at all, and restarting it every two seconds forever would only burn
+/// CPU behind a "reconnecting" line that never resolves.
+public struct MediaHelperRestartPolicy: Sendable {
+    /// A run shorter than this counts as a failure to start.
+    public let minimumHealthyRun: TimeInterval
+    /// Consecutive failures to start before giving up.
+    public let maximumQuickExits: Int
+    public private(set) var quickExits = 0
+
+    public init(minimumHealthyRun: TimeInterval = 10, maximumQuickExits: Int = 5) {
+        self.minimumHealthyRun = minimumHealthyRun
+        self.maximumQuickExits = maximumQuickExits
+    }
+
+    /// Records one exit and answers whether to restart.
+    public mutating func recordExit(afterRunning runtime: TimeInterval) -> Bool {
+        quickExits = runtime < minimumHealthyRun ? quickExits + 1 : 0
+        return quickExits < maximumQuickExits
+    }
+}
+
+/// Finds now-playing helpers left behind by a NotchFlow run that crashed.
+public enum MediaRemoteHelperCleanup {
+    /// Pids from `ps -axo pid=,ppid=,command=` output whose parent is launchd
+    /// (pid 1, so their app is gone) and whose command line runs the adapter
+    /// script named by `marker`.
+    public static func orphanedHelperPIDs(inProcessListing listing: String, marker: String) -> [Int32] {
+        listing.split(whereSeparator: \.isNewline).compactMap { line in
+            let fields = line.split(separator: " ", maxSplits: 2, omittingEmptySubsequences: true)
+            guard fields.count == 3,
+                  let pid = Int32(fields[0]), let parent = Int32(fields[1]),
+                  parent == 1, pid > 1,
+                  fields[2].contains(marker) else { return nil }
+            return pid
+        }
+    }
+}
+
 /// The MediaRemote adapter gives us macOS Now Playing sessions,
 /// including supported Safari/Chromium web players, without browser-specific
 /// scripting. It is intentionally a cache: `refresh()` remains instant while
@@ -279,6 +337,7 @@ public final class MediaRemoteAdapterController: MediaControlling, MediaArtworkP
     /// deliberate stop.
     private var wantsStreaming = true
     private var terminationObserver: NSObjectProtocol?
+    private var restartPolicy = MediaHelperRestartPolicy()
 
     public init() {
         scriptURL = Bundle.main.url(forResource: "mediaremote-adapter", withExtension: "pl")
@@ -289,7 +348,10 @@ public final class MediaRemoteAdapterController: MediaControlling, MediaArtworkP
         // change. Seed from disk so the cover the app had is the cover it opens
         // with.
         seedArtworkFromDisk()
-        if scriptURL != nil, frameworkURL != nil { beginStreaming() }
+        if scriptURL != nil, frameworkURL != nil {
+            Self.terminateOrphanedHelpers(bundleName: Bundle.main.bundleURL.lastPathComponent)
+            beginStreaming()
+        }
         // `deinit` never runs at quit — the controller lives as long as the
         // app — so without this every quit left the helper running, reparented
         // to launchd, and each relaunch added another.
@@ -331,7 +393,7 @@ public final class MediaRemoteAdapterController: MediaControlling, MediaArtworkP
         }
         mediaError = await Task.detached(priority: .userInitiated) {
             let task = Process()
-            task.executableURL = URL(fileURLWithPath: "/usr/bin/perl")
+            task.executableURL = URL(fileURLWithPath: MediaRemoteAdapterController.perlPath)
             task.arguments = [scriptURL.path, frameworkURL.path] + arguments
             do {
                 try task.run()
@@ -347,7 +409,7 @@ public final class MediaRemoteAdapterController: MediaControlling, MediaArtworkP
         guard let scriptURL, let frameworkURL else { return }
         let task = Process()
         let pipe = Pipe()
-        task.executableURL = URL(fileURLWithPath: "/usr/bin/perl")
+        task.executableURL = URL(fileURLWithPath: Self.perlPath)
         task.arguments = [scriptURL.path, frameworkURL.path, "stream", "--no-diff", "--debounce=250"]
         task.standardOutput = pipe
         pipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
@@ -362,15 +424,31 @@ public final class MediaRemoteAdapterController: MediaControlling, MediaArtworkP
         // nothing else brings it back, and the media surface stays frozen on its
         // last payload for the rest of the app's life. So it is restarted, with
         // a pause so a helper that cannot start does not spin.
+        //
+        // A helper that dies straight after every start is a different case: a
+        // macOS update removed `/usr/bin/perl` or closed MediaRemote to it.
+        // `restartPolicy` stops the loop after a few such exits and leaves a
+        // lasting "unavailable" line instead of respawning every two seconds.
+        let startedAt = Date()
         task.terminationHandler = { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self, wantsStreaming, process === task else { return }
                 process = nil
-                self.mediaError = "Browser now-playing helper stopped; reconnecting."
+                guard restartPolicy.recordExit(afterRunning: Date().timeIntervalSince(startedAt)) else {
+                    self.mediaError = Self.unavailableMessage
+                    return
+                }
+                self.mediaError = Self.reconnectingMessage
                 try? await Task.sleep(for: .seconds(2))
                 guard wantsStreaming, process == nil else { return }
                 beginStreaming()
             }
+        }
+        guard FileManager.default.isExecutableFile(atPath: Self.perlPath) else {
+            pipe.fileHandleForReading.readabilityHandler = nil
+            task.terminationHandler = nil
+            mediaError = Self.unavailableMessage
+            return
         }
         do {
             try task.run()
@@ -382,12 +460,48 @@ public final class MediaRemoteAdapterController: MediaControlling, MediaArtworkP
         }
     }
 
+    nonisolated static let perlPath = "/usr/bin/perl"
+    nonisolated static let reconnectingMessage = "Browser now-playing helper stopped; reconnecting."
+
+    /// Shown in the empty player when the helper cannot run at all. Music and
+    /// Spotify are scripted directly, so they keep working without it.
+    nonisolated static let unavailableMessage =
+        "System Now Playing is unavailable on this version of macOS. Music and Spotify still work."
+
+    /// Ends helpers left behind by an earlier run that crashed or was force
+    /// quit. The quit observer above cannot run then, so the helper is
+    /// reparented to launchd and keeps streaming into a closed pipe. Only
+    /// orphans (parent pid 1) launched from a NotchFlow bundle are signalled; a
+    /// second running copy keeps its own helper, and other apps that bundle the
+    /// same adapter are never touched.
+    private static func terminateOrphanedHelpers(bundleName: String) {
+        let marker = "\(bundleName)/Contents/Resources/mediaremote-adapter.pl"
+        Task.detached(priority: .utility) {
+            let ps = Process()
+            ps.executableURL = URL(fileURLWithPath: "/bin/ps")
+            ps.arguments = ["-axo", "pid=,ppid=,command="]
+            let pipe = Pipe()
+            ps.standardOutput = pipe
+            ps.standardError = FileHandle.nullDevice
+            guard (try? ps.run()) != nil else { return }
+            let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            ps.waitUntilExit()
+            let listing = String(decoding: data, as: UTF8.self)
+            for pid in MediaRemoteHelperCleanup.orphanedHelperPIDs(inProcessListing: listing, marker: marker) {
+                kill(pid, SIGTERM)
+            }
+        }
+    }
+
     private func consume(_ data: Data) {
         lineBuffer += String(decoding: data, as: UTF8.self)
         while let newline = lineBuffer.firstIndex(of: "\n") {
             let line = String(lineBuffer[..<newline])
             lineBuffer.removeSubrange(...newline)
             guard let payload = try? MediaRemoteStreamEnvelope.decodePayload(from: Data(line.utf8)) else { continue }
+            // A payload proves the restarted helper is streaming again, so the
+            // "reconnecting" line must not outlive the reconnect.
+            if mediaError == Self.reconnectingMessage { mediaError = nil }
             let payloadState = payload.mediaState(previous: state)
             // The adapter emits an empty payload when every now-playing session
             // has stopped. It is a state transition, not malformed data: keeping
@@ -488,9 +602,72 @@ public final class AppleScriptMediaController: MediaControlling, MediaErrorRepor
         self.state = MediaState(source: source)
     }
 
-    public func refresh() async -> MediaState {
+    private var isPlayerRunning: Bool {
         let bundleID = source == .spotify ? "com.spotify.client" : "com.apple.Music"
-        guard NSWorkspace.shared.runningApplications.contains(where: { $0.bundleIdentifier == bundleID }) else {
+        return NSWorkspace.shared.runningApplications.contains { $0.bundleIdentifier == bundleID }
+    }
+
+    /// Wraps a `tell` block so it only runs while the player is open.
+    ///
+    /// A bare `tell application "Music"` LAUNCHES Music when it is closed. The
+    /// Swift-side `isPlayerRunning` check runs first, but the script executes
+    /// on a background task a moment later, and a player quit in between would
+    /// be relaunched by the next one-second poll. `is running` is answered
+    /// without launching anything, so the check travels with the work. When the
+    /// player is closed the script returns nothing, which every caller already
+    /// reads as "no track" or "no artwork".
+    nonisolated static func guardedScript(for source: MediaSource, body: String) -> String {
+        let appName = source == .spotify ? "Spotify" : "Music"
+        return """
+        if application "\(appName)" is running then
+            tell application "\(appName)"
+        \(body)
+            end tell
+        end if
+        """
+    }
+
+    nonisolated static func playbackScript(for source: MediaSource) -> String {
+        // Spotify reports duration in milliseconds, Music in seconds.
+        let duration = source == .spotify ? "(duration of t) / 1000" : "duration of t"
+        return guardedScript(for: source, body: """
+                try
+                    set t to current track
+                    return {(player state is playing), name of t, artist of t, album of t, player position, \(duration), sound volume}
+                on error errMsg number errNum
+                    return {"__notch_error__", errNum, errMsg}
+                end try
+        """)
+    }
+
+    nonisolated static func artworkScript(for source: MediaSource) -> String {
+        if source == .spotify {
+            return guardedScript(for: source, body: """
+                    return artwork url of current track
+            """)
+        }
+        return guardedScript(for: source, body: """
+                try
+                    return raw data of artwork 1 of current track
+                on error
+                    return missing value
+                end try
+        """)
+    }
+
+    nonisolated static func commandScript(for source: MediaSource, command: MediaCommand) -> String {
+        let action: String = switch command {
+        case .playPause: "playpause"
+        case .next: "next track"
+        case .previous: "previous track"
+        case .seek(let time): "set player position to \(max(0, time))"
+        case .setVolume(let volume): "set sound volume to \(Int(max(0, min(1, volume)) * 100))"
+        }
+        return guardedScript(for: source, body: "        \(action)")
+    }
+
+    public func refresh() async -> MediaState {
+        guard isPlayerRunning else {
             state = MediaState(source: source)
             artwork = nil
             artworkTrack = nil
@@ -501,30 +678,7 @@ public final class AppleScriptMediaController: MediaControlling, MediaErrorRepor
             return state
         }
         lastPolledAt = .now
-        let script: String
-        if source == .spotify {
-            script = """
-            tell application "Spotify"
-                try
-                    set t to current track
-                    return {(player state is playing), name of t, artist of t, album of t, player position, (duration of t) / 1000, sound volume}
-                on error errMsg number errNum
-                    return {"__notch_error__", errNum, errMsg}
-                end try
-            end tell
-            """
-        } else {
-            script = """
-            tell application "Music"
-                try
-                    set t to current track
-                    return {(player state is playing), name of t, artist of t, album of t, player position, duration of t, sound volume}
-                on error errMsg number errNum
-                    return {"__notch_error__", errNum, errMsg}
-                end try
-            end tell
-            """
-        }
+        let script = Self.playbackScript(for: source)
         // NSAppleScript performs a synchronous Apple event. It may wait for a
         // busy player or Automation consent, so never run it on the UI actor.
         let result = await Task.detached(priority: .userInitiated) {
@@ -573,7 +727,8 @@ public final class AppleScriptMediaController: MediaControlling, MediaErrorRepor
     /// Spotify hands out an image URL (`https://i.scdn.co/image/…`), so the cover
     /// is one small download — cached against the track above.
     private func spotifyArtwork() async -> Data? {
-        let script = "tell application \"Spotify\" to return artwork url of current track"
+        guard isPlayerRunning else { return nil }
+        let script = Self.artworkScript(for: .spotify)
         let raw = await Task.detached(priority: .utility) {
             Self.runScalar(script)?.stringValue
         }.value
@@ -585,15 +740,8 @@ public final class AppleScriptMediaController: MediaControlling, MediaErrorRepor
     /// Music keeps the image locally, so its bytes come straight back over the
     /// Apple event — no network at all.
     private func musicArtwork() async -> Data? {
-        let script = """
-        tell application "Music"
-            try
-                return raw data of artwork 1 of current track
-            on error
-                return missing value
-            end try
-        end tell
-        """
+        guard isPlayerRunning else { return nil }
+        let script = Self.artworkScript(for: .appleMusic)
         let data = await Task.detached(priority: .utility) {
             Self.runScalar(script)?.data
         }.value
@@ -602,15 +750,14 @@ public final class AppleScriptMediaController: MediaControlling, MediaErrorRepor
     }
 
     public func perform(_ command: MediaCommand) async {
-        let appName = source == .spotify ? "Spotify" : "Music"
-        let action: String = switch command {
-        case .playPause: "playpause"
-        case .next: "next track"
-        case .previous: "previous track"
-        case .seek(let time): "set player position to \(max(0, time))"
-        case .setVolume(let volume): "set sound volume to \(Int(max(0, min(1, volume)) * 100))"
+        // A card can outlive its player by up to one poll. Pressing a control
+        // on it must not reopen an app the user just quit; the card's open
+        // action is the deliberate way to launch a player.
+        guard isPlayerRunning else {
+            lastPolledAt = nil
+            return
         }
-        let script = "tell application \"\(appName)\" to \(action)"
+        let script = Self.commandScript(for: source, command: command)
         let error = await Task.detached(priority: .userInitiated) {
             Self.automationError(from: script)
         }.value

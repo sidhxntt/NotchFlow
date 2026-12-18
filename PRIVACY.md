@@ -156,8 +156,10 @@ files, the CLI hook entries described above, content already saved to Apple
 Notes or Reminders, or data held by a provider, CLI, Apple app or Dodo
 Payments. To remove what remains, use the in-app deletion controls first, then
 move `NotchFlow.app` to the Trash and delete its Application Support folder,
-Keychain entries and hook entries if you no longer want them. Data held by
-another service must be deleted through that service.
+Keychain entries and hook entries if you no longer want them. The uninstall
+steps in the README, and `scripts/uninstall.sh` in the source repository, cover
+each of these. Data held by another service must be deleted through that
+service.
 
 ## Support and changes
 

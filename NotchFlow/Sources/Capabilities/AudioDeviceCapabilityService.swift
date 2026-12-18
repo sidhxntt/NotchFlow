@@ -58,8 +58,16 @@ public struct AccessoryConnectionSettler: Sendable {
     /// refresh loop's one-second cadence, outlasts the flap above.
     public static let samplesToConfirmRemoval = 2
 
+    /// How long after one announcement for a device another one for the same
+    /// device stays quiet (MED-09). AirPods that hop between the Mac and an
+    /// iPhone, or a call that moves the route back and forth, would otherwise
+    /// announce "disconnected", "connected" on every hop. The settled state
+    /// still follows each change; only the announcement is held back.
+    public static let repeatCooldown: TimeInterval = 30
+
     private var settled: ConnectedAudioDevice?
     private var vanishedSamples = 0
+    private var lastAnnouncedAt: [String: Date] = [:]
 
     public init(settled: ConnectedAudioDevice? = nil) {
         self.settled = settled
@@ -67,7 +75,7 @@ public struct AccessoryConnectionSettler: Sendable {
 
     public var device: ConnectedAudioDevice? { settled }
 
-    public mutating func observe(_ device: ConnectedAudioDevice?) -> AccessoryConnectionEvent? {
+    public mutating func observe(_ device: ConnectedAudioDevice?, at now: Date = Date()) -> AccessoryConnectionEvent? {
         guard device != settled else {
             vanishedSamples = 0
             return nil
@@ -76,14 +84,26 @@ public struct AccessoryConnectionSettler: Sendable {
             vanishedSamples = 0
             let previous = settled
             settled = device
-            return AccessoryConnectionEvent.transition(from: previous, to: device)
+            return announce(AccessoryConnectionEvent.transition(from: previous, to: device), at: now)
         }
         vanishedSamples += 1
         guard vanishedSamples >= Self.samplesToConfirmRemoval else { return nil }
         vanishedSamples = 0
         let previous = settled
         settled = nil
-        return AccessoryConnectionEvent.transition(from: previous, to: nil)
+        return announce(AccessoryConnectionEvent.transition(from: previous, to: nil), at: now)
+    }
+
+    private mutating func announce(_ event: AccessoryConnectionEvent?, at now: Date) -> AccessoryConnectionEvent? {
+        guard let event else { return nil }
+        let name: String = switch event {
+        case let .connected(device), let .disconnected(device): device.name
+        }
+        if let last = lastAnnouncedAt[name], now.timeIntervalSince(last) < Self.repeatCooldown {
+            return nil
+        }
+        lastAnnouncedAt[name] = now
+        return event
     }
 }
 

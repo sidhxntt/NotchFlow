@@ -35,6 +35,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var licenseObserver: AnyCancellable?
     private var agenticModeObserver: AnyCancellable?
     private var productServicesStarted = false
+    /// Set once the shell environment warm-up has been queued, which the CLI
+    /// warm-ups depend on; see `warmUpAgenticServicesIfNeeded`.
+    private var agenticWarmUpsArmed = false
+    private var agenticWarmUpsDone = false
     /// True once the product has run in this process and then been torn down by
     /// a blocked entitlement. Starting it a second time in the same process would
     /// register every observer in `startProductServices` again, so the next
@@ -321,6 +325,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    /// Opening NotchFlow again while it runs (double-clicking it in Finder,
+    /// Spotlight, Launchpad, or the Dock icon with no window open) brings up
+    /// Settings. An accessory app otherwise ignores the reopen, and that left no
+    /// way back in for someone who had cleared the summon shortcut and hidden
+    /// both icons, or whose notch sits on a closed lid (SET-02). Settings is
+    /// already narrowed to About while the licence is blocked. `flag` is not
+    /// consulted: the notch panels are always "visible windows", so it would
+    /// never be false.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        // Before product services start, `model` must not be built here; the
+        // menu bar's own Settings route is used instead.
+        if productServicesStarted {
+            SettingsWindowController.shared.present(model: model)
+        } else {
+            NotificationCenter.default.post(name: .openSettingsRequested, object: nil)
+        }
+        return false
+    }
+
     /// Product construction is intentionally below the entitlement boundary.
     /// While the license is checking or blocked, no notch, agent bridge, global
     /// shortcut, updater, utility poller, or AI service is started.
@@ -346,6 +369,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         startFileDragMonitor()
+        // Staged drops whose delayed removal a quit cut short (TRY-10).
+        capabilities.sweepStagedFiles()
 
         // Agent app by default: no Dock icon, no app menu — it's a pure overlay.
         // The user can opt into a Dock icon (Settings → General), which flips this
@@ -408,11 +433,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // the first time Settings asks `isAvailable` (a SwiftUI render) it reads a
         // warm cache instead of paying the smoke-test spawn on the main thread.
         // Command Code is not among them any more — it is retired, so `cmd` is never
-        // spawned at all (see `CommandCodeCLIService.isRetired`).
-        CodexCLIService.warmUp()
-        ClaudeCLIService.warmUp()
-        GrokCLIService.warmUp()
-        PiCLIService.warmUp()
+        // spawned at all (see `CommandCodeCLIService.isRetired`). Only in Agentic
+        // mode: Generic mode spawns no AI tool and fetches no model list (SET-03);
+        // turning Agentic mode on later runs the same warm-ups then.
+        agenticWarmUpsArmed = true
+        warmUpAgenticServicesIfNeeded()
         // Same reason: resolving the proxy may spawn a login shell, and the first
         // agent run must not wait on it.
         ProxyConfig.warmUp()
@@ -460,9 +485,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // cue (and records the first-launch baseline) off the launch path.
             // Notes are bundled into the app — there's nothing to fetch.
             _ = WhatsNewService.shared
-            // Refresh the curated model manifest (shortlists + default models,
-            // hot-updated from the website) on the same quiet cadence.
-            await RemoteModelManifest.refreshIfDue()
         }
 
         model.onIslandFrameChange = { [weak self] id, island in
@@ -1212,9 +1234,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// closing the sockets makes existing terminal hooks fail open to their
     /// native prompts; with it on, the same bridges resume their normal Notch
     /// approval route.
+    /// The AI-only launch work: resolving the agent CLIs (each one spawned once
+    /// for a smoke test) and refreshing the remote model manifest. Runs once,
+    /// at launch in Agentic mode or when Agentic mode is first turned on, and
+    /// never while it is off (SET-03).
+    private func warmUpAgenticServicesIfNeeded() {
+        guard agenticWarmUpsArmed, !agenticWarmUpsDone, capabilities.agenticModeEnabled else { return }
+        agenticWarmUpsDone = true
+        CodexCLIService.warmUp()
+        ClaudeCLIService.warmUp()
+        GrokCLIService.warmUp()
+        PiCLIService.warmUp()
+        // Refresh the curated model manifest (shortlists + default models,
+        // hot-updated from the website), deferred past launch so it never
+        // competes with first paint.
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            await RemoteModelManifest.refreshIfDue()
+        }
+    }
+
     private func applyAgenticMode(_ enabled: Bool) {
         guard productServicesStarted else { return }
         if enabled {
+            warmUpAgenticServicesIfNeeded()
             AgentTaskManager.shared.resumeAfterEntitlementRestored()
             ClaudeHookBridge.shared.startIfNeeded()
             CodexTerminalHookBridge.shared.startIfNeeded()
