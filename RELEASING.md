@@ -34,9 +34,14 @@ Before merging an app change into `main`:
   Never place a Dodo Payments API key or webhook secret in the app or
   repository.
 - Publish the exact tracked [Privacy Policy](PRIVACY.md) at
-  `https://www.notch.website/privacy`, verify the live page matches this file,
-  and only then advertise the in-app Privacy link. This repository does not
-  deploy that website.
+  `https://sidhxntt.github.io/NotchFlow/privacy/` (the `privacyURL` in
+  `NotchFlow/Resources/input.json`, deployed from `web/` by
+  [pages.yml](.github/workflows/pages.yml)), and verify the live page matches
+  this file before a release that changes it. The product site that About,
+  the README and the OpenRouter referer name is `https://notchflow.netlify.app/`
+  (the `website` in `input.json`); `Tests/verify_site_urls.sh` keeps these in
+  agreement. Do not use the `notch.website` domain: it serves an unrelated
+  product.
 - Verify every public raw GitHub installer URL uses `/main/`, never `/master/`.
 
 ## Apple and GitHub Actions setup

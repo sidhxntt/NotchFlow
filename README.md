@@ -12,7 +12,7 @@
 ![macOS 14+](https://img.shields.io/badge/macOS-14%2B-black?logo=apple)
 ![Apple silicon](https://img.shields.io/badge/Apple%20silicon-arm64-black?logo=apple)
 
-[notch.website](https://notch.website) ·
+[notchflow.netlify.app](https://notchflow.netlify.app/) ·
 [Release Notes](CHANGELOG.md)
 
 Direct download · Apple silicon · macOS 14+
