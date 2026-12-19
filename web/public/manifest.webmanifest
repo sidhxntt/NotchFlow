@@ -1,0 +1,13 @@
+{
+  "name": "NotchFlow",
+  "short_name": "NotchFlow",
+  "description": "A Mac notch app for AI, notes, reminders, files and coding agents.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "browser",
+  "background_color": "#f6f5f1",
+  "theme_color": "#8ea4b9",
+  "icons": [
+    { "src": "icon.png", "sizes": "1024x1024", "type": "image/png", "purpose": "any" }
+  ]
+}
