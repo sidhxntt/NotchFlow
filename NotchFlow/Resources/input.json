@@ -7,8 +7,8 @@
   "privacyURL": "https://sidhxntt.github.io/NotchFlow/privacy/",
   "feedbackURL": "mailto:siddhantg2002@gmail.com",
   "licensing": {
-    "checkoutURL": "https://test.checkout.dodopayments.com/buy/pdt_0NsTyiZpevPuk3gjFLADu",
-    "productID": "pdt_0NsTyiZpevPuk3gjFLADu",
-    "environment": "test"
+    "checkoutURL": "https://checkout.dodopayments.com/buy/pdt_0NuQTKOVcQFHbRncthOEd",
+    "productID": "pdt_0NuQTKOVcQFHbRncthOEd",
+    "environment": "live"
   }
 }
