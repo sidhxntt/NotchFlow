@@ -1,20 +1,115 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" dir="ltr">
   <head>
     <meta charset="UTF-8" />
-    <link rel="icon" type="image/png" href="./icon.png" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="theme-color" content="#030f15" />
-    <meta name="description" content="NotchFlow puts AI chat, Apple Notes and Reminders, a File tray with file conversion, Now Playing and your Codex and Claude Code sessions in your Mac's notch. Your data stays on your Mac." />
-    <title>NotchFlow: AI, files and coding agents in your Mac's notch</title>
+    <title>NotchFlow: Mac notch app for AI, notes and coding agents</title>
+    <meta name="description" content="NotchFlow turns your Mac’s notch into a small command bar: ask AI, save notes, set reminders, convert files and approve Codex or Claude Code agents. 7-day free trial." />
+    <meta name="keywords" content="Mac notch app, macOS notch, notch utility, Dynamic Island for Mac, AI on Mac, Codex, Claude Code, coding agents, Apple Notes, Apple Reminders, file converter, menu bar app" />
+    <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1" />
+    <meta name="author" content="sidhxntt" />
+    <meta name="application-name" content="NotchFlow" />
+    <meta name="apple-mobile-web-app-title" content="NotchFlow" />
+    <meta name="theme-color" content="#8ea4b9" />
+    <meta name="color-scheme" content="light" />
+    <link rel="canonical" href="https://sidhxntt.github.io/NotchFlow/" />
+    <link rel="alternate" hreflang="en" href="https://sidhxntt.github.io/NotchFlow/" />
+    <link rel="alternate" hreflang="x-default" href="https://sidhxntt.github.io/NotchFlow/" />
+    <link rel="sitemap" type="application/xml" href="./sitemap.xml" />
+
+    <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
+    <link rel="icon" type="image/png" href="./icon.png" />
+    <link rel="apple-touch-icon" href="./icon.png" />
+    <link rel="manifest" href="./manifest.webmanifest" />
+
+    <!-- Fonts are self-hosted (bundled from @fontsource-variable), so there is no
+         third-party, render-blocking stylesheet. -->
+    <link rel="preconnect" href="https://api.github.com" crossorigin />
+
     <meta property="og:type" content="website" />
-    <meta property="og:title" content="NotchFlow: AI, files and coding agents in your Mac's notch" />
-    <meta property="og:description" content="Ask, save a note, set a reminder, convert files or approve an agent's request from your Mac's notch. Bring your own model. Seven-day free trial." />
-    <meta property="og:image" content="./icon.png" />
-    <meta name="twitter:card" content="summary" />
+    <meta property="og:site_name" content="NotchFlow" />
+    <meta property="og:locale" content="en_US" />
+    <meta property="og:url" content="https://sidhxntt.github.io/NotchFlow/" />
+    <meta property="og:title" content="NotchFlow: a small notch that does the most" />
+    <meta property="og:description" content="Type into your Mac’s notch. It answers, saves notes, sets reminders and runs your coding agents. 7-day free trial." />
+    <meta property="og:image" content="https://sidhxntt.github.io/NotchFlow/og.jpg" />
+    <meta property="og:image:secure_url" content="https://sidhxntt.github.io/NotchFlow/og.jpg" />
+    <meta property="og:image:type" content="image/jpeg" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="NotchFlow: “A small notch that does the most.” over flowing contour lines, beside a notch panel answering a tip calculation." />
+
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="NotchFlow: a small notch that does the most" />
+    <meta name="twitter:description" content="Type into your Mac’s notch. It answers, saves notes, sets reminders and runs your coding agents." />
+    <meta name="twitter:image" content="https://sidhxntt.github.io/NotchFlow/og.jpg" />
+    <meta name="twitter:image:alt" content="NotchFlow: “A small notch that does the most.” over flowing contour lines." />
+
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "WebSite",
+            "@id": "https://sidhxntt.github.io/NotchFlow/#website",
+            "url": "https://sidhxntt.github.io/NotchFlow/",
+            "name": "NotchFlow",
+            "description": "A Mac notch app for AI, notes, reminders, files and coding agents.",
+            "inLanguage": "en",
+            "publisher": { "@id": "https://sidhxntt.github.io/NotchFlow/#author" }
+          },
+          {
+            "@type": "WebPage",
+            "@id": "https://sidhxntt.github.io/NotchFlow/#webpage",
+            "url": "https://sidhxntt.github.io/NotchFlow/",
+            "name": "NotchFlow: Mac notch app for AI, notes and coding agents",
+            "isPartOf": { "@id": "https://sidhxntt.github.io/NotchFlow/#website" },
+            "about": { "@id": "https://sidhxntt.github.io/NotchFlow/#app" },
+            "primaryImageOfPage": { "@type": "ImageObject", "url": "https://sidhxntt.github.io/NotchFlow/og.jpg", "width": 1200, "height": 630 },
+            "inLanguage": "en"
+          },
+          {
+            "@type": "SoftwareApplication",
+            "@id": "https://sidhxntt.github.io/NotchFlow/#app",
+            "name": "NotchFlow",
+            "alternateName": "Notch Flow",
+            "url": "https://sidhxntt.github.io/NotchFlow/",
+            "description": "NotchFlow turns your Mac’s notch into a small command bar: ask AI, save notes, set reminders, convert files and approve Codex or Claude Code agents.",
+            "applicationCategory": "ProductivityApplication",
+            "applicationSubCategory": "Mac notch utility",
+            "operatingSystem": "macOS 14 Sonoma or later",
+            "processorRequirements": "Apple silicon",
+            "downloadUrl": "https://github.com/sidhxntt/notchflow/releases/latest",
+            "installUrl": "https://github.com/sidhxntt/notchflow/releases/latest",
+            "image": "https://sidhxntt.github.io/NotchFlow/og.jpg",
+            "screenshot": "https://sidhxntt.github.io/NotchFlow/og.jpg",
+            "featureList": [
+              "AI chat in the notch with your own model, a local model or a CLI",
+              "Notes to Apple Notes or Markdown, reminders to Apple Reminders",
+              "File tray with image, video, data and document conversion",
+              "Codex and Claude Code sessions with Approve and Deny in the notch",
+              "Now Playing, calendar, Pomodoro, calculator and unit and currency converter",
+              "Works on Macs without a notch and on external displays"
+            ],
+            "isAccessibleForFree": false,
+            "sameAs": ["https://github.com/sidhxntt/notchflow"],
+            "author": { "@id": "https://sidhxntt.github.io/NotchFlow/#author" },
+            "publisher": { "@id": "https://sidhxntt.github.io/NotchFlow/#author" }
+          },
+          {
+            "@type": "Person",
+            "@id": "https://sidhxntt.github.io/NotchFlow/#author",
+            "name": "sidhxntt",
+            "url": "https://sidhxntt.dev",
+            "sameAs": ["https://github.com/sidhxntt"]
+          }
+        ]
+      }
+    </script>
   </head>
   <body>
     <div id="root"></div>
+    <noscript><p style="padding:24px;font-family:system-ui;color:#141414;background:#f6f5f1">NotchFlow is a Mac notch app for AI, notes, reminders, files and coding agents. <a style="color:#2f6fe0" href="https://github.com/sidhxntt/notchflow/releases/latest">Download the latest release</a>.</p></noscript>
     <script type="module" src="/src/main.jsx"></script>
   </body>
 </html>

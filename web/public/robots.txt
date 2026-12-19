@@ -1,0 +1,8 @@
+# Crawlers only read robots.txt at a host's root, so on a GitHub Pages project
+# site (sidhxntt.github.io/NotchFlow/) this file is a reference copy. It takes
+# effect as-is if the site moves to its own domain. Until then, submit the
+# sitemap below in Google Search Console and Bing Webmaster Tools.
+User-agent: *
+Allow: /
+
+Sitemap: https://sidhxntt.github.io/NotchFlow/sitemap.xml
