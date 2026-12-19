@@ -93,6 +93,8 @@ export type AskelProps = {
   flow?: boolean;
   sound?: boolean;
   onCta?: (which: "start" | "intro") => void;
+  /** a link beside the closing button, e.g. the checkout */
+  buy?: { label: string; href: string };
 };
 
 /* ------------------------------------------------------------------ content */
@@ -410,6 +412,7 @@ export default function Askel({
   flow = false,
   sound = true,
   onCta,
+  buy,
 }: AskelProps) {
   const rootRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -1010,10 +1013,15 @@ export default function Askel({
             <div className="ask-endcard ask-rv" style={{ "--d": 1 } as CSSProperties}>
               <GlassSlide marks={PRICE.map(([n]) => n)} slides={PRICE.map(([, label]) => label)} autoplay={autoplay} sound={sound} />
             </div>
-            <div className="ask-rv" style={{ "--d": 2 } as CSSProperties}>
+            <div className="ask-endctas ask-rv" style={{ "--d": 2 } as CSSProperties}>
               <button type="button" className="ask-pill ask-pill-w ask-pill-l" onClick={() => press("start")}>
                 {cta}
               </button>
+              {buy && (
+                <a className="ask-pill ask-pill-o ask-pill-l" href={buy.href}>
+                  {buy.label}
+                </a>
+              )}
             </div>
           </div>
           <img className="ask-endimg" src={ridge} alt="" width={2000} height={273} loading="lazy" decoding="async" />
@@ -1390,6 +1398,9 @@ const CSS = `
 .ask-fogend{left:-30%;top:auto;bottom:16%;width:90%;height:24%}
 .ask-endc{position:absolute;left:0;right:0;top:16%;display:flex;flex-direction:column;align-items:center;z-index:2}
 /* the pricing card keeps its own proportions and is scaled whole to the room there is, so its lines wrap the same everywhere */
+.ask-endctas{display:flex;flex-wrap:wrap;justify-content:center;gap:0 .7cqi}
+.ask-endctas .ask-pill-o{color:#2f4257;box-shadow:inset 0 0 0 1px rgba(47,66,87,.6)}
+.ask-endctas .ask-pill-o:hover{color:#1d2b3a;box-shadow:inset 0 0 0 1px rgba(29,43,58,.85)}
 .ask-endcard{width:370px;margin-top:2.8cqi;zoom:1.15}
 @container ask (min-width: 1500px){.ask-endcard{zoom:1.4}}
 @container ask (max-width: 640px){.ask-endcard{zoom:1}}
@@ -1430,6 +1441,7 @@ const CSS = `
   .ask-sub{max-width:84cqi;font-size:4cqi;margin-top:6cqi}
   .ask-br{display:none}
   .ask-ctas{margin-top:6cqi;gap:2.4cqi}
+  .ask-endctas{gap:0 2.4cqi}
   .ask-ctas .ask-pill{height:10.6cqi;font-size:3.6cqi;padding:0 5cqi}
   .ask-stage{position:relative;top:auto;left:-38cqi;width:176cqi;margin-top:6cqi;--u:1.42cqi}
   .ask-side{display:none}
