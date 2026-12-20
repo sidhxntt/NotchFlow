@@ -46,6 +46,8 @@
  *   front      the near hills, transparent above the crest               "/design/websites/askel/front.webp"
  *   ridge      the low ridge in fog (agents band, closing)               "/design/websites/askel/ridge.webp"
  *   skies      the three cloud pictures in the cards                     sky-1, sky-2, sky-3
+ *   film       a video the window's play button opens in a popup          none
+ *   poster     the film's first picture                                  none
  *   accent     the link and bar colour                                   "#2f6fe0"
  *   fog        how much drifting mist (0 to 1)                           0.7
  *   pace       a speed multiplier for every loop and the tour            1
@@ -85,6 +87,9 @@ export type AskelProps = {
   front?: string;
   ridge?: string;
   skies?: string[];
+  /** a video behind a play button on the window: it opens in a popup, plays with sound and closes back to the window */
+  film?: string;
+  poster?: string;
   accent?: string;
   fog?: number;
   pace?: number;
@@ -402,6 +407,8 @@ export default function Askel({
   front = "/design/websites/askel/front.webp",
   ridge = "/design/websites/askel/ridge.webp",
   skies = ["/design/websites/askel/sky-1.webp", "/design/websites/askel/sky-2.webp", "/design/websites/askel/sky-3.webp"],
+  film,
+  poster,
   accent = "#2f6fe0",
   fog = 0.7,
   pace = 1,
@@ -414,6 +421,8 @@ export default function Askel({
   const rootRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const potRef = useRef<HTMLSpanElement>(null);
+  const filmRef = useRef<HTMLVideoElement>(null);
+  const dlgRef = useRef<HTMLDialogElement>(null);
   const statRefs = useRef<(HTMLSpanElement | null)[]>([]);
   const [armed, setArmed] = useState(false);
   const [done, setDone] = useState(2); // recent articles published so far (0..4)
@@ -542,6 +551,27 @@ export default function Askel({
     }, 2600 / k);
     return () => window.clearInterval(id);
   }, [autoplay, k]);
+
+  /* ---------------------------------------------------------- the film: the window's play button opens it, closing returns to the window */
+  const openFilm = () => {
+    const d = dlgRef.current, v = filmRef.current;
+    if (!d || !v || d.open) return;
+    held.current.hero = performance.now();
+    d.showModal();
+    v.currentTime = 0;
+    void v.play().catch(() => undefined); // the click is the gesture, so it plays with sound
+  };
+  const closeFilm = () => {
+    const d = dlgRef.current;
+    if (!d?.open || d.dataset.closing) return;
+    filmRef.current?.pause();
+    if (reduce()) return d.close();
+    d.dataset.closing = "";
+    window.setTimeout(() => {
+      delete d.dataset.closing;
+      d.close();
+    }, 200);
+  };
 
   /* ---------------------------------------------------------- the answers: assistant, sources, overview, hold */
   useEffect(() => {
@@ -736,11 +766,15 @@ export default function Askel({
             {/* the app window */}
             <div
               className="ask-win"
-              role="img"
-              aria-label={`An illustration of ${brand}: three coding sessions in example projects, how full each context is, and four permission requests waiting in one list`}
+              role={film ? undefined : "img"}
+              aria-label={
+                film
+                  ? undefined
+                  : `An illustration of ${brand}: three coding sessions in example projects, how full each context is, and four permission requests waiting in one list`
+              }
               onPointerDown={() => (held.current.hero = performance.now())}
             >
-              <div className="ask-chrome">
+              <div className="ask-chrome" aria-hidden={film ? true : undefined}>
                 <span className="ask-dots">
                   <i />
                   <i />
@@ -761,7 +795,7 @@ export default function Askel({
                   <i />
                 </span>
               </div>
-              <div className="ask-body">
+              <div className="ask-body" aria-hidden={film ? true : undefined}>
                 <aside className="ask-side">
                   <div className="ask-sidetop">
                     <Mark className="ask-smark" src={logo} />
@@ -850,6 +884,18 @@ export default function Askel({
                   </ul>
                 </div>
               </div>
+              {film && (
+                <button type="button" className="ask-play" onClick={openFilm} aria-haspopup="dialog">
+                  <span className="ask-playb">
+                    <i className="ask-playi">
+                      <svg viewBox="0 0 12 12" aria-hidden="true">
+                        <path d="M3.5 2.2v7.6L10 6z" fill="currentColor" />
+                      </svg>
+                    </i>
+                    Watch the film
+                  </span>
+                </button>
+              )}
             </div>
             <img className="ask-near" src={front} alt="" width={2000} height={333} decoding="async" />
             <i className="ask-fog ask-fog3" aria-hidden="true" />
@@ -1031,6 +1077,30 @@ export default function Askel({
           </footer>
         </section>
       </div>
+
+      {/* the film pops up over the page; a click outside, Esc or the close button returns to the window */}
+      {film && (
+        <dialog
+          ref={dlgRef}
+          className="ask-dlg"
+          aria-label={`${brand} launch film`}
+          onCancel={(e) => {
+            e.preventDefault();
+            closeFilm();
+          }}
+          onClose={() => filmRef.current?.pause()}
+          onClick={(e) => e.target === e.currentTarget && closeFilm()}
+        >
+          <div className="ask-dlgbox">
+            <video ref={filmRef} src={film} poster={poster} controls playsInline preload="none" />
+            <button type="button" className="ask-dlgx" onClick={closeFilm} aria-label="Close the film">
+              <svg viewBox="0 0 14 14" aria-hidden="true">
+                <path d="M3 3l8 8M11 3l-8 8" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+              </svg>
+            </button>
+          </div>
+        </dialog>
+      )}
     </div>
   );
 }
@@ -1084,6 +1154,7 @@ const CSS = `
 .ask-links a{white-space:nowrap;transition:color .2s}
 .ask-links a:hover{color:#fff}
 .ask-navcta{height:max(28px,2.15cqi);font-size:max(11px,.76cqi)}
+/* frosted beside the white Download: dark ink on a light veil keeps it readable on the sky */
 .ask-copy{position:absolute;left:0;right:0;top:10.4cqi;display:flex;flex-direction:column;align-items:center;z-index:3;text-align:center;
   transform:translate3d(0,calc(var(--p)*-6cqi),0);opacity:calc(1 - var(--p)*1.6)}
 .ask-h1{display:flex;flex-direction:column;align-items:center;color:#fff;font-weight:500;font-size:7.15cqi;line-height:.9;letter-spacing:-.062em;text-shadow:0 .2cqi 2cqi rgba(70,90,110,.12)}
@@ -1140,6 +1211,37 @@ const CSS = `
 .ask-ctools{width:calc(var(--u)*4.2);gap:calc(var(--u)*.7);background:none}
 .ask-ctools i{width:calc(var(--u)*.7);height:calc(var(--u)*.7);border:1px solid #9a9a9a;border-radius:2px}
 .ask-body{flex:1;display:flex;gap:calc(var(--u)*.6);padding:0 calc(var(--u)*.5) calc(var(--u)*.5)}
+/* the play button over the window, centred on the part above the hills */
+.ask-play{position:absolute;inset:calc(var(--u)*2.5) 0 0;z-index:5;display:flex;justify-content:center;align-items:flex-start;padding:calc(var(--u)*6.5) 0 0;border:0;background:rgba(8,8,8,0);font:inherit;cursor:pointer;transition:background .35s ease}
+.ask-play:hover{background:rgba(8,8,8,.32)}
+.ask-playb{display:inline-flex;align-items:center;gap:calc(var(--u)*.75);height:calc(var(--u)*3.6);padding:0 calc(var(--u)*1.6) 0 calc(var(--u)*.6);border-radius:999px;background:#fff;color:#111;
+  font-size:max(13px,calc(var(--u)*1));font-weight:500;letter-spacing:-.01em;box-shadow:0 calc(var(--u)*.8) calc(var(--u)*2.4) rgba(0,0,0,.35);transition:transform .45s var(--ask-spring,cubic-bezier(.3,1.5,.5,1))}
+.ask-play:hover .ask-playb{transform:scale(1.05)}
+.ask-play:active .ask-playb{transform:scale(.97)}
+.ask-play:focus-visible{outline:none}
+.ask-play:focus-visible .ask-playb{outline:2px solid var(--ask-a);outline-offset:3px}
+.ask-playi{display:grid;place-items:center;width:calc(var(--u)*2.4);height:calc(var(--u)*2.4);min-width:24px;min-height:24px;border-radius:50%;background:#111;color:#fff}
+.ask-playi svg{width:42%;margin-left:8%}
+
+/* the film's popup */
+.ask-dlg{position:fixed;inset:0;width:100%;height:100%;max-width:none;max-height:none;margin:0;padding:clamp(16px,4vw,56px);border:0;background:transparent;overflow:hidden}
+.ask-dlg[open]{display:grid;place-items:center}
+.ask-dlg::backdrop{background:rgba(12,14,12,.8);-webkit-backdrop-filter:blur(10px);backdrop-filter:blur(10px)}
+.ask-dlgbox{position:relative;width:min(100%,1280px,calc((100svh - 2 * clamp(16px,4vw,56px)) * 16 / 9));aspect-ratio:16/9;border-radius:14px;overflow:hidden;background:#000;box-shadow:0 30px 90px rgba(0,0,0,.55)}
+.ask-dlgbox video{display:block;width:100%;height:100%;background:#000}
+.ask-dlgx{position:absolute;top:12px;right:12px;display:grid;place-items:center;width:40px;height:40px;border:0;border-radius:50%;background:rgba(0,0,0,.55);color:#fff;cursor:pointer;-webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px);transition:background .2s ease}
+.ask-dlgx:hover{background:rgba(0,0,0,.8)}
+.ask-dlgx:focus-visible{outline:2px solid #fff;outline-offset:2px}
+.ask-dlgx svg{width:14px}
+.ask-dlg[open] .ask-dlgbox{animation:ask-pop .45s cubic-bezier(.2,.8,.2,1) both}
+.ask-dlg[open]::backdrop{animation:ask-fade .3s ease both}
+.ask-dlg[data-closing] .ask-dlgbox{animation:ask-unpop .2s ease-in both}
+.ask-dlg[data-closing]::backdrop{animation:ask-fade .2s ease-in reverse both}
+@keyframes ask-pop{from{opacity:0;transform:translateY(16px) scale(.94)}to{opacity:1;transform:none}}
+@keyframes ask-unpop{to{opacity:0;transform:translateY(10px) scale(.96)}}
+@keyframes ask-fade{from{opacity:0}to{opacity:1}}
+:root:has(.ask-dlg[open]){overflow:hidden}
+@media (max-width:640px){.ask-dlgx{top:8px;right:8px;width:34px;height:34px}.ask-dlgbox{border-radius:10px}}
 .ask-side{width:calc(var(--u)*10);flex:none;padding:calc(var(--u)*.4) calc(var(--u)*.2);color:#cfcfcf;font-size:calc(var(--u)*.52)}
 .ask-sidetop{display:flex;justify-content:space-between;align-items:center;padding:0 calc(var(--u)*.35);height:calc(var(--u)*1.6)}
 .ask-smark{width:calc(var(--u)*.95);color:#fff}
@@ -1433,6 +1535,7 @@ const CSS = `
   .ask-ctas .ask-pill{height:10.6cqi;font-size:3.6cqi;padding:0 5cqi}
   .ask-stage{position:relative;top:auto;left:-38cqi;width:176cqi;margin-top:6cqi;--u:1.42cqi}
   .ask-side{display:none}
+  .ask-play{padding-top:calc(var(--u)*3)}
   .ask-main{padding:calc(var(--u)*1.2) calc(var(--u)*1.2) 0}
   .ask-url{margin:0 calc(var(--u)*1)}
   .ask-cside,.ask-cnav{display:none}
@@ -1517,7 +1620,7 @@ const CSS = `
 }
 
 @media (prefers-reduced-motion: reduce){
-  .ask-root *,.ask-root *::before,.ask-root *::after{animation:none!important;transition:none!important}
+  .ask-root *,.ask-root *::before,.ask-root *::after,.ask-dlg::backdrop{animation:none!important;transition:none!important}
   .ask-fog{display:none}
 }
 `;
