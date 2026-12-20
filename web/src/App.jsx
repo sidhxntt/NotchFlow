@@ -66,6 +66,8 @@ export default function App() {
       front={picture('front')}
       ridge={picture('ridge')}
       skies={[picture('sky-1'), picture('sky-2'), picture('sky-3')]}
+      film={baseAsset('launch-film.mp4')}
+      poster={baseAsset('launch-film-poster.jpg')}
       cta={narrow ? sendLabel : 'Download for macOS'}
       navCta={narrow ? sendLabel : 'Download'}
       onCta={(which) => {

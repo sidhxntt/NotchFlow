@@ -1,29 +1,38 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:image="http://www.google.com/schemas/sitemap-image/1.1">
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:image="http://www.google.com/schemas/sitemap-image/1.1" xmlns:video="http://www.google.com/schemas/sitemap-video/1.1">
   <url>
     <loc>https://sidhxntt.github.io/NotchFlow/</loc>
-    <lastmod>2026-12-18</lastmod>
+    <lastmod>2026-12-20</lastmod>
     <changefreq>weekly</changefreq>
     <priority>1.0</priority>
     <image:image>
-      <image:loc>https://sidhxntt.github.io/NotchFlow/og.jpg</image:loc>
+      <image:loc>https://sidhxntt.github.io/NotchFlow/og-card.jpg</image:loc>
     </image:image>
+    <video:video>
+      <video:thumbnail_loc>https://sidhxntt.github.io/NotchFlow/launch-film-poster.jpg</video:thumbnail_loc>
+      <video:title>NotchFlow launch film</video:title>
+      <video:description>One minute of NotchFlow: two coding agents ask for permission and you answer from the Mac’s notch, with notes, music, a calculator, a converter and the clipboard one hover away.</video:description>
+      <video:content_loc>https://sidhxntt.github.io/NotchFlow/launch-film.mp4</video:content_loc>
+      <video:duration>63</video:duration>
+      <video:publication_date>2026-12-20</video:publication_date>
+      <video:family_friendly>yes</video:family_friendly>
+    </video:video>
   </url>
   <url>
     <loc>https://sidhxntt.github.io/NotchFlow/help/</loc>
-    <lastmod>2026-12-18</lastmod>
+    <lastmod>2026-12-20</lastmod>
     <changefreq>monthly</changefreq>
     <priority>0.6</priority>
   </url>
   <url>
     <loc>https://sidhxntt.github.io/NotchFlow/changelog/</loc>
-    <lastmod>2026-12-18</lastmod>
+    <lastmod>2026-12-20</lastmod>
     <changefreq>monthly</changefreq>
     <priority>0.5</priority>
   </url>
   <url>
     <loc>https://sidhxntt.github.io/NotchFlow/privacy/</loc>
-    <lastmod>2026-11-22</lastmod>
+    <lastmod>2026-12-20</lastmod>
     <changefreq>yearly</changefreq>
     <priority>0.3</priority>
   </url>
