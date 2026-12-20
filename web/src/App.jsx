@@ -69,9 +69,11 @@ export default function App() {
       front={picture('front')}
       ridge={picture('ridge')}
       skies={[picture('sky-1'), picture('sky-2'), picture('sky-3')]}
+      film={baseAsset('launch-film.mp4')}
+      poster={baseAsset('launch-film-poster.jpg')}
       cta={narrow ? sendLabel : 'Download for macOS'}
       navCta={narrow ? sendLabel : 'Download'}
-      buy={{ label: 'Buy a license, $9.99', href: CHECKOUT }}
+      buy={{ label: 'Buy a license, $9.99', nav: 'Buy for $9.99', href: CHECKOUT }}
       onCta={(which) => {
         if (which !== 'start') document.getElementById('how')?.scrollIntoView()
         else if (narrow) sendLink()
