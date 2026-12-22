@@ -5,8 +5,8 @@ every feature group, see the [Engineering implementation guide](implementation-g
 
 ## Smart capture and assistant
 
-- Automatic intent suggestions for Ask, Note, Reminder, and Agent tasks
-- Manual intent selection before submission
+- Ask by default; Capture, Remind, and Agent chosen by the user before submission
+- Captured lines that name a time go to Reminders, the rest to Notes
 - Streaming answers, local conversation history, and copy/reopen actions
 - Bring-your-own-key support for hosted and OpenAI-compatible endpoints
 - Signed-in local CLI options for supported agent providers
@@ -16,9 +16,9 @@ every feature group, see the [Engineering implementation guide](implementation-g
 
 Ask is for quick answers that fit naturally in the notch. Responses stream into the interface, can be retained in local history, and can be reopened or copied. A configured hosted provider receives the prompt directly; an OpenAI-compatible endpoint may be a local model server. When the selected backend is a local signed-in CLI, authentication remains with that CLI instead of being copied into NotchFlow.
 
-### Intent suggestions
+### Choosing a destination
 
-The composer can recognize whether text reads more like a question or a capture. This keeps common tasks fast without silently changing their destination. The suggestion is visible, editable, and designed to degrade safely when on-device classification is not ready or is uncertain.
+The composer never reads the text to pick a destination: Enter asks, and the user switches to Capture with Tab, a leading `:` or `"`, or `/capture` (`/remind` and the Agent bucket pin the other two). Under Capture, a line that names a time is filed in Reminders and everything else in Notes. The on-device classifier is used only by copy sensing, which offers a copied line as a note or reminder and files it only when the user copies it again.
 
 ## Notes and reminders
 

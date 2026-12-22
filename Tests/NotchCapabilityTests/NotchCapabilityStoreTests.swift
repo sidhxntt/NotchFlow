@@ -874,7 +874,7 @@ final class NotchCapabilityStoreTests: XCTestCase {
         var written: (text: String, due: Date?)?
         let store = QuickReminderStore(defaults: makeDefaults(named: #function)) { text, due, done in
             written = (text, due)
-            done(true)
+            done(.saved)
         }
         let parsed = Date(timeIntervalSinceReferenceDate: 900_000)
         store.draft = "  Call the dentist  "
@@ -892,7 +892,7 @@ final class NotchCapabilityStoreTests: XCTestCase {
         var writes = 0
         let store = QuickReminderStore(defaults: makeDefaults(named: #function)) { _, _, done in
             writes += 1
-            done(true)
+            done(.saved)
         }
         store.draft = "   \n "
 
@@ -906,7 +906,7 @@ final class NotchCapabilityStoreTests: XCTestCase {
     @MainActor
     func testAFailedReminderKeepsTheLineAndClearsTheBadgeOnTheNextKeystroke() {
         let defaults = makeDefaults(named: #function)
-        let store = QuickReminderStore(defaults: defaults) { _, _, done in done(false) }
+        let store = QuickReminderStore(defaults: defaults) { _, _, done in done(.failed(reason: nil)) }
         store.draft = "Water the plants"
 
         store.save()
@@ -919,17 +919,17 @@ final class NotchCapabilityStoreTests: XCTestCase {
 
         // The panel folds the moment the pointer leaves, so the line has to be
         // waiting in the next store the panel builds.
-        let restored = QuickReminderStore(defaults: defaults) { _, _, done in done(true) }
+        let restored = QuickReminderStore(defaults: defaults) { _, _, done in done(.saved) }
         XCTAssertEqual(restored.draft, "Water the plants tonight")
     }
 
     @MainActor
     func testQuickReminderRestoresTheChosenSchedule() {
         let defaults = makeDefaults(named: #function)
-        let store = QuickReminderStore(defaults: defaults) { _, _, done in done(true) }
+        let store = QuickReminderStore(defaults: defaults) { _, _, done in done(.saved) }
         store.schedule = .tomorrowMorning
 
-        let restored = QuickReminderStore(defaults: defaults) { _, _, done in done(true) }
+        let restored = QuickReminderStore(defaults: defaults) { _, _, done in done(.saved) }
 
         XCTAssertEqual(restored.schedule, .tomorrowMorning)
     }
@@ -948,7 +948,7 @@ final class NotchCapabilityStoreTests: XCTestCase {
     @MainActor
     func testQuickNoteSaveFailureRetainsTheDraft() {
         let store = QuickNoteStore(defaults: makeDefaults(named: #function)) { _, completion in
-            completion(false)
+            completion(.failed(reason: nil))
         }
         store.draft = "Keep this"
 
@@ -969,6 +969,98 @@ final class NotchCapabilityStoreTests: XCTestCase {
         store.saveNow()
 
         XCTAssertEqual(writes, 0)
+    }
+
+    @MainActor
+    func testTypingDuringAQuickNoteSaveNeverWritesTheOpeningTwice() {
+        var written: [String] = []
+        var finish: (@MainActor (QuickSaveOutcome) -> Void)?
+        let store = QuickNoteStore(defaults: makeDefaults(named: #function)) { text, completion in
+            written.append(text)
+            finish = completion
+        }
+        store.draft = "Buy milk"
+        store.saveNow()
+        XCTAssertEqual(store.saveState, .saving)
+
+        // The user keeps typing while the first write waits (the Automation
+        // prompt on first use). No second write starts on top of it.
+        store.draft = "Buy milk, eggs"
+        store.saveNow()
+        XCTAssertEqual(written, ["Buy milk"])
+
+        finish?(.saved)
+
+        XCTAssertEqual(store.saveState, .saved, "a landed write always leaves .saving")
+        XCTAssertEqual(store.draft, ", eggs", "only the unsaved remainder stays")
+        XCTAssertTrue(store.hasPendingSave, "the remainder is saved on its own")
+        store.saveNow()
+        XCTAssertEqual(written, ["Buy milk", ", eggs"])
+    }
+
+    @MainActor
+    func testAQuickNoteEditedDuringItsSaveKeepsTheWholeDraft() {
+        var finish: (@MainActor (QuickSaveOutcome) -> Void)?
+        let store = QuickNoteStore(defaults: makeDefaults(named: #function)) { _, completion in
+            finish = completion
+        }
+        store.draft = "Buy milk"
+        store.saveNow()
+        store.draft = "Buy oat milk"
+
+        finish?(.saved)
+
+        XCTAssertEqual(store.draft, "Buy oat milk")
+        XCTAssertTrue(store.hasPendingSave)
+    }
+
+    @MainActor
+    func testARestoredQuickNoteDraftIsScheduledAndFlushedOnClose() {
+        let defaults = makeDefaults(named: #function)
+        defaults.set("Left over", forKey: "notchflow.quickNote.draft.v1")
+        var written: [String] = []
+        let store = QuickNoteStore(defaults: defaults) { text, completion in
+            written.append(text)
+            completion(.saved)
+        }
+
+        XCTAssertTrue(store.hasPendingSave, "a restored draft is not left unsaved")
+        store.flushPendingSave()
+
+        XCTAssertEqual(written, ["Left over"])
+        XCTAssertEqual(store.draft, "")
+        XCTAssertFalse(store.hasPendingSave)
+        store.flushPendingSave()
+        XCTAssertEqual(written.count, 1, "nothing pending, nothing written")
+    }
+
+    @MainActor
+    func testQuickSaveFailuresCarryTheirReason() {
+        let note = QuickNoteStore(defaults: makeDefaults(named: #function + "note")) { _, completion in
+            completion(.failed(reason: "Allow access to Notes"))
+        }
+        note.draft = "Keep this"
+        note.saveNow()
+        XCTAssertEqual(note.failureReason, "Allow access to Notes")
+
+        let reminder = QuickReminderStore(defaults: makeDefaults(named: #function + "reminder")) { _, _, done in
+            done(.failed(reason: "Allow access to Reminders"))
+        }
+        reminder.draft = "Call mom"
+        reminder.save()
+        XCTAssertEqual(reminder.failureReason, "Allow access to Reminders")
+        reminder.draft = "Call mom tonight"
+        reminder.draftChanged()
+        XCTAssertNil(reminder.failureReason)
+    }
+
+    func testOnlyAColonTriggerIsStrippedFromACapturedLine() {
+        XCTAssertEqual(CaptureTriggerGlyph.strippingSwitch(from: ":buy milk", trigger: ":"), "buy milk")
+        XCTAssertEqual(CaptureTriggerGlyph.strippingSwitch(from: "： 买牛奶", trigger: "："), "买牛奶")
+        XCTAssertEqual(CaptureTriggerGlyph.strippingSwitch(from: "\"to be or not\"", trigger: "\""),
+                       "\"to be or not\"", "a quote is part of what is filed")
+        XCTAssertEqual(CaptureTriggerGlyph.strippingSwitch(from: ":)", trigger: nil), ":)")
+        XCTAssertEqual(CaptureTriggerGlyph.strippingSwitch(from: ":", trigger: ":"), ":")
     }
 
     func testSharePickerUsesTheFileButtonBoundsAsItsAnchor() {

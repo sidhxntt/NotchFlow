@@ -109,7 +109,10 @@ extension NotchModel {
         case .hinting(let panel) where clip == senseClip:
             // The same text copied again while its hint is up. Fast enough to be a
             // habitual double-tap → refresh the hint; a beat later → the confirm.
-            if let shown = senseHintShownAt,
+            // A hint the notch is not drawing (music or agent work holds the
+            // strip) was never offered, so a re-copy then only refreshes it: the
+            // clock restarts, and the confirm needs a beat after it shows.
+            if senseHintVisible, let shown = senseHintShownAt,
                Date().timeIntervalSince(shown) >= Self.senseMinReaction {
                 senseConfirm(clip: clip, panel: panel)
             } else {
@@ -164,10 +167,13 @@ extension NotchModel {
         // The busy dots own the strip while a detached answer streams; a hint on
         // top would be two voices in one mouth. The copy simply goes unsensed.
         guard roundsInFlight == 0, !noteSaving else { return }
+        // Live activity off mutes the strip, so a hint could never be seen.
+        guard liveActivityEnabled else { return }
         senseClassifyTask?.cancel()
         senseClassifyTask = Task { [weak self] in
             let reading = await IntentEngine.shared.classify(clip)
-            guard !Task.isCancelled, let self, !self.open, self.copySenseEnabled else { return }
+            guard !Task.isCancelled, let self, !self.open, self.copySenseEnabled,
+                  self.liveActivityEnabled else { return }
             guard reading.intent == .note, reading.confidence >= Self.senseActionFloor else {
                 self.senseCancelHint()
                 return
@@ -203,8 +209,8 @@ extension NotchModel {
                 switch result {
                 case .success(let link):
                     self?.senseWriteLanded(clip: clip, panel: panel, source: .reminder, link: link)
-                case .failure:
-                    self?.senseWriteFailed()
+                case .failure(let error):
+                    self?.senseWriteFailed(reason: error.errorDescription ?? L("feedback.remindersFailed"))
                 }
             }
         case .note, .chat:
@@ -215,8 +221,8 @@ extension NotchModel {
                     switch result {
                     case .success(let path):
                         self?.senseWriteLanded(clip: clip, panel: panel, source: .note, link: path)
-                    case .failure:
-                        self?.senseWriteFailed()
+                    case .failure(let error):
+                        self?.senseWriteFailed(reason: error.errorDescription ?? L("feedback.fileFailed"))
                     }
                 }
             } else {
@@ -224,8 +230,8 @@ extension NotchModel {
                     switch result {
                     case .success(let noteID):
                         self?.senseWriteLanded(clip: clip, panel: panel, source: .note, link: noteID)
-                    case .failure:
-                        self?.senseWriteFailed()
+                    case .failure(let error):
+                        self?.senseWriteFailed(reason: error.errorDescription ?? L("feedback.notesFailed"))
                     }
                 }
             }
@@ -241,9 +247,13 @@ extension NotchModel {
         senseDismiss(after: 1.4)
     }
 
-    private func senseWriteFailed() {
-        // Release the claim: the text is still safe in the clipboard, and the
-        // in-panel capture chip becomes the retry path.
+    private func senseWriteFailed(reason: String) {
+        // Release the claim: the text is still safe in the clipboard, so copying
+        // it again (or pasting it into the prompt) is the retry. The strip only
+        // has room for "Couldn't save"; the reason (Automation or Reminders
+        // access, the notes folder) waits in `noteError` for the next open, the
+        // same line a typed capture's failure shows.
+        noteError = reason
         senseCapturedClip = nil
         senseClip = nil
         clipboardSense = copySenseEnabled ? .failed : .idle

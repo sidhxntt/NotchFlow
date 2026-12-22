@@ -53,6 +53,30 @@ final class PanelInputEdgeCaseTests: XCTestCase {
         XCTAssertNil(HinglishDatePhrase.normalize("call mom tomorrow at 6pm"))
     }
 
+    func testRaatTwelveIsMidnightAndEarlyNightHoursAreAM() {
+        XCTAssertEqual(HinglishDatePhrase.normalize("raat 12 baje dawai"), "12 am dawai")
+        XCTAssertEqual(HinglishDatePhrase.normalize("raat 2 baje alarm"), "2 am alarm")
+        XCTAssertEqual(HinglishDatePhrase.normalize("kal raat 12 baje dawai"), "tomorrow midnight dawai")
+        XCTAssertEqual(HinglishDatePhrase.normalize("aaj raat 9 baje call"), "today 9 pm call")
+    }
+
+    func testHinglishWordsWithPunctuationAttachedStillCount() {
+        XCTAssertEqual(HinglishDatePhrase.normalize("kal, doctor ko call"), "tomorrow doctor ko call")
+        XCTAssertEqual(HinglishDatePhrase.normalize("dawai kal subah 9 baje."), "dawai tomorrow 9 am")
+        XCTAssertEqual(HinglishDatePhrase.normalize("parso 10:30 baje, meeting"),
+                       "the day after tomorrow 10:30 meeting")
+    }
+
+    func testMidnightPhrasingResolvesToTheMidnightThatEndsTheDay() throws {
+        let detector = try NSDataDetector(types: NSTextCheckingResult.CheckingType.date.rawValue)
+        let phrase = try XCTUnwrap(HinglishDatePhrase.normalize("aaj raat 12 baje dawai"))
+        let date = try XCTUnwrap(detector.matches(in: phrase, range: NSRange(phrase.startIndex..., in: phrase))
+            .compactMap(\.date).first)
+        let calendar = Calendar.current
+        let tomorrow = try XCTUnwrap(calendar.date(byAdding: .day, value: 1, to: calendar.startOfDay(for: .now)))
+        XCTAssertEqual(date, tomorrow, "tonight at 12 is the start of tomorrow, not noon")
+    }
+
     func testNormalizedHinglishIsReadAsTomorrowAtNine() throws {
         let phrase = try XCTUnwrap(HinglishDatePhrase.normalize("kal subah 9 baje doctor ko call karna"))
         let detector = try NSDataDetector(types: NSTextCheckingResult.CheckingType.date.rawValue)

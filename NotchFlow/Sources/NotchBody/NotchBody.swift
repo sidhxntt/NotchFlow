@@ -164,8 +164,11 @@ struct NotchBody: View {
     /// App-lifetime, not view-owned: the panel unmounts on close and the focus
     /// session has to keep counting (and keep announcing) while it is folded.
     @ObservedObject var focusTimer = FocusTimerStore.shared
-    @StateObject var quickNote: QuickNoteStore
-    @StateObject var quickReminder: QuickReminderStore
+    /// App-lifetime for the same reason: a save still out when the panel folds
+    /// (the Notes or Reminders permission prompt) must finish in the store that
+    /// holds the draft.
+    @ObservedObject var quickNote = QuickNoteStore.shared
+    @ObservedObject var quickReminder = QuickReminderStore.shared
     @Namespace var workspaceTabNamespace
 
     /// Seed `measuredAnswerHeight` from the model's parked measurement, so a
@@ -186,36 +189,6 @@ struct NotchBody: View {
         self.utilities = utilities
         _conversation = ObservedObject(wrappedValue: model.conversation)
         _measuredAnswerHeight = State(initialValue: model.lastMeasuredAnswerHeight)
-        // Quick note files where every other note does: "Save notes to" is read
-        // per write (`NoteDestination.current`), the same switch the prompt's
-        // note capture and copy sensing use. It used to go to Apple Notes
-        // whatever that setting said.
-        _quickNote = StateObject(wrappedValue: QuickNoteStore { text, completion in
-            switch NoteDestination.current {
-            case .markdownFolder:
-                FileNotesService.writeNote(text) { result in
-                    switch result {
-                    case .success: completion(true)
-                    case .failure: completion(false)
-                    }
-                }
-            case .appleNotes:
-                NotesService.writeNote(text) { result in
-                    switch result {
-                    case .success: completion(true)
-                    case .failure: completion(false)
-                    }
-                }
-            }
-        })
-        _quickReminder = StateObject(wrappedValue: QuickReminderStore { text, due, completion in
-            RemindersService.createReminder(text, due: due) { result in
-                switch result {
-                case .success: completion(true)
-                case .failure: completion(false)
-                }
-            }
-        })
     }
 
     /// The panel's content inset — the SAME on all four sides, so the follow-up

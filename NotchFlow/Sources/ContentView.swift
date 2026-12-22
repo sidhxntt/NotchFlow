@@ -1539,6 +1539,7 @@ struct NotchIsland: View {
                 }
             }
             .frame(height: metrics.restHeight + topBleed)
+            .onChange(of: sensing, initial: true) { _, shown in model.senseHintVisible = shown }
             // THE transaction the ear transitions ride. Every occupant is chosen
             // by `restingSlot`, so keying here animates every possible swap —
             // including the ones nobody enumerated (a call landing on top of a

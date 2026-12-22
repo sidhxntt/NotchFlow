@@ -1605,6 +1605,15 @@ final class NotchModel: ObservableObject {
     var senseClip: String?
     /// When the current hint appeared (the `senseMinReaction` anchor).
     var senseHintShownAt: Date?
+    /// Whether the resting notch is actually drawing the copy-sense strip, as
+    /// ContentView resolved it. Music, agent work or Live activity off can hold
+    /// the slot, and a re-copy must never file a hint nobody could see. A hint
+    /// that comes into view only now is timed from now.
+    var senseHintVisible = false {
+        didSet {
+            if senseHintVisible, !oldValue, case .hinting = clipboardSense { senseHintShownAt = Date() }
+        }
+    }
     /// The clip a sense confirm has (or is currently) filing — suppresses both a
     /// re-hint and the in-panel capture chip for the same text, so one copied line
     /// can't be filed twice. Cleared if the write fails (the chip then returns as

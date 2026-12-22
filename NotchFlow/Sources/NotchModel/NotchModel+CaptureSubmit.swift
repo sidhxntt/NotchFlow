@@ -20,8 +20,16 @@ extension NotchModel {
     /// granted, or the user clicking "Don't Allow") — **restores the exact line** so
     /// nothing typed is lost, and surfaces the recovery hint.
     func submitNote() {
-        let line = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let line = capturedLine()
         guard !line.isEmpty else { return }
+        // Capture's leaf is decided by the line, read now. Callers pick Notes from
+        // `detectedDue` (or, in a detached compose window, its own debounced read),
+        // which lags the last keystroke: "call mom tomorrow 6pm" + a quick Enter
+        // used to land in Notes with no alarm.
+        if RemindersService.futureDate(in: line) ?? RemindersService.recurrenceDate(in: line) != nil {
+            submitReminder()
+            return
+        }
 
         // A deictic note ("save this") points at the clipboard, not at
         // itself — fold the copied URL/snippet into the note body so what gets filed
@@ -115,6 +123,14 @@ extension NotchModel {
         }
     }
 
+    /// The box's line as it should be filed: trimmed, and without a typed `:`
+    /// that only switched it to Capture (a typed quote mark stays).
+    private func capturedLine() -> String {
+        CaptureTriggerGlyph.strippingSwitch(
+            from: text.trimmingCharacters(in: .whitespacesAndNewlines),
+            trigger: typedNoteTriggerPrefix)
+    }
+
     /// Whether `line` reached Recent as a capture of `source` at or after `date` —
     /// i.e. a retry already filed what a late failure would otherwise restore.
     private func hasFiledCapture(_ line: String, source: HistoryItem.Source, since date: Date) -> Bool {
@@ -131,17 +147,17 @@ extension NotchModel {
     /// recomputes `detectedDue` to nil on the clear, so reading it after would
     /// file a dateless reminder.
     func submitReminder() {
-        let line = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let line = capturedLine()
         guard !line.isEmpty else { return }
-        // `detectedDue` is computed asynchronously (off-main Task). On the clipboard
-        // path the submit can run in the same call stack that just kicked that Task
-        // off, so it can still be nil here even though the line names a time (XII-97).
-        // Fall back to a synchronous parse so a timed reminder never silently lands
-        // with no due date. A line with no parseable time (incl. a pure "every day"
-        // recurring reminder) legitimately stays nil — EventKit's repeat rule carries
-        // it — so we don't force a date on those.
-        var due = detectedDue
-            ?? RemindersService.futureDate(in: line)
+        // Read the date from the line itself, synchronously (well under a
+        // millisecond). `detectedDue` is the same parse run asynchronously over the
+        // PANEL's text: it can still be nil right after a keystroke (XII-97), and a
+        // detached compose window borrows this path with a line that is not the
+        // panel's text at all, so the panel's date must never stand in for it.
+        // A line with no parseable time (incl. a pure "every day" recurring
+        // reminder) legitimately stays nil — EventKit's repeat rule carries it —
+        // so we don't force a date on those.
+        var due = RemindersService.futureDate(in: line)
             ?? RemindersService.recurrenceDate(in: line)
         // Guard against a due that resolves into the PAST (a stale async value, or a
         // DST/clock-skew edge in the synthesized recurrence date): EventKit accepts it

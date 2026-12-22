@@ -66,11 +66,13 @@ public enum QuickReminderSchedule: String, CaseIterable, Codable, Identifiable, 
 public final class QuickReminderStore: ObservableObject {
     /// `(text, due, completion)`. The app layer supplies the EventKit write; the
     /// store stays free of it so it can be driven straight from tests.
-    public typealias Writer = (String, Date?, @escaping @MainActor (Bool) -> Void) -> Void
+    public typealias Writer = (String, Date?, @escaping @MainActor (QuickSaveOutcome) -> Void) -> Void
 
     @Published public var draft: String { didSet { persist() } }
     @Published public var schedule: QuickReminderSchedule { didSet { persist() } }
     @Published public private(set) var saveState: QuickReminderSaveState = .idle
+    /// Why the last save failed, when the writer could say. Nil otherwise.
+    @Published public private(set) var failureReason: String?
 
     private let defaults: UserDefaults
     private let draftKey = "notchflow.quickReminder.draft.v1"
@@ -96,14 +98,21 @@ public final class QuickReminderStore: ObservableObject {
         guard !text.isEmpty, saveState != .saving else { return }
         let due = schedule.fireDate(from: now, calendar: calendar, parsed: parsed)
         saveState = .saving
-        writer(text, due) { [weak self] success in
+        failureReason = nil
+        writer(text, due) { [weak self] outcome in
             guard let self else { return }
-            if success {
-                draft = ""
-                schedule = .whenTyped
-                defaults.removeObject(forKey: draftKey)
+            switch outcome {
+            case .saved:
+                // Only clear the line that was saved; anything typed while the
+                // write was out stays for its own Save.
+                if draft.trimmingCharacters(in: .whitespacesAndNewlines) == text {
+                    draft = ""
+                    schedule = .whenTyped
+                    defaults.removeObject(forKey: draftKey)
+                }
                 saveState = .saved
-            } else {
+            case .failed(let reason):
+                failureReason = reason
                 saveState = .failed
             }
         }
@@ -114,6 +123,7 @@ public final class QuickReminderStore: ObservableObject {
     public func draftChanged() {
         guard saveState == .saved || saveState == .failed else { return }
         saveState = .idle
+        failureReason = nil
     }
 
     private func persist() {
@@ -151,13 +161,21 @@ public enum HinglishDatePhrase {
     /// "baje" is "o'clock": the number before it is the hour.
     private static let oclock: Set<String> = ["baje", "bje", "बजे"]
 
+    /// Night words: an hour of 12 or 1–4 next to one is after midnight, not
+    /// afternoon ("raat 12 baje" is midnight, "raat 2 baje" is 2 am).
+    private static let nightWords: Set<String> = ["raat", "रात"]
+
     public static func normalize(_ text: String) -> String? {
         let tokens = text.split(whereSeparator: \.isWhitespace).map(String.init)
-        let lowered = tokens.map { $0.lowercased() }
+        // Punctuation stuck to a word ("kal," or "baje.") must not hide it.
+        let lowered = tokens.map { $0.lowercased().trimmingCharacters(in: .punctuationCharacters) }
         guard lowered.contains(where: { days[$0] != nil || periods[$0] != nil || oclock.contains($0) })
         else { return nil }
 
-        let meridiem = lowered.compactMap { periods[$0] }.first
+        let period = lowered.first { periods[$0] != nil }
+        let meridiem = period.flatMap { periods[$0] }
+        let atNight = period.map(nightWords.contains) ?? false
+        let namesDay = lowered.contains { days[$0] != nil }
         var out: [String] = []
         for (index, word) in lowered.enumerated() {
             if let day = days[word] {
@@ -170,10 +188,17 @@ public enum HinglishDatePhrase {
                       (1...12).contains(hour) {
                 // "9 baje" → "9 am", or "9 pm" after shaam or raat; "9:30" keeps
                 // its minutes.
-                if let meridiem {
-                    out.append("\(tokens[index]) \(meridiem)")
+                if atNight, hour == 12, !word.contains(":"), namesDay {
+                    // "kal raat 12 baje": the midnight that ends that day. The
+                    // detector reads "tomorrow midnight" that way, and "tomorrow
+                    // 12 am" as the midnight that starts it.
+                    out.append("midnight")
+                } else if atNight, hour == 12 || hour <= 4 {
+                    out.append("\(word) am")
+                } else if let meridiem {
+                    out.append("\(word) \(meridiem)")
                 } else {
-                    out.append(word.contains(":") ? tokens[index] : "\(hour) o'clock")
+                    out.append(word.contains(":") ? word : "\(hour) o'clock")
                 }
             } else {
                 out.append(tokens[index])
@@ -291,5 +316,21 @@ public enum ReminderPhrase {
         match.minute = time.minute
         match.second = time.second
         return calendar.nextDate(after: due, matching: match, matchingPolicy: .nextTime) ?? due
+    }
+}
+
+/// The glyph typed first in the prompt that switched the line to Capture.
+public enum CaptureTriggerGlyph {
+    /// Colon forms only switch the mode; a quotation mark opens a quote and
+    /// belongs to what is filed.
+    private static let colons: Set<String> = [":", "：", "﹕", "︓"]
+
+    /// `line` without the leading colon that switched it to Capture, so ":buy
+    /// milk" is filed as "buy milk". Unchanged when `trigger` is nil, a quote,
+    /// not what the line starts with, or the whole line.
+    public static func strippingSwitch(from line: String, trigger: String?) -> String {
+        guard let trigger, colons.contains(trigger), line.hasPrefix(trigger) else { return line }
+        let rest = String(line.dropFirst(trigger.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+        return rest.isEmpty ? line : rest
     }
 }
