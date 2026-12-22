@@ -609,7 +609,10 @@ final class ClaudeHookBridge: ObservableObject {
     ///    replaced rather than left to fail;
     ///  - an older NotchFlow global `PreToolUse` gate is removed: it took every
     ///    call of every Terminal session, auto mode included
-    ///    (`NotchFlowHookEntries.removingLegacyClaudePreToolUseGate`).
+    ///    (`NotchFlowHookEntries.removingLegacyClaudePreToolUseGate`);
+    ///  - the lifecycle entries (`NotchFlowHookEntries.claudeLifecycleHooks`)
+    ///    are added beside it, so a Terminal session's question, plan, idle and
+    ///    done reach the notch. They only report; none of them decides anything.
     /// Fail-open still holds: with NotchFlow quit or Agentic mode off, the
     /// socket is gone, the script prints nothing, and Claude shows its own prompt.
     /// Returns whether the entry is in the file afterwards (already there, or
@@ -637,6 +640,14 @@ final class ClaudeHookBridge: ObservableObject {
         let legacy = NotchFlowHookEntries.removingLegacyClaudePreToolUseGate(from: configuration)
         configuration = legacy.value
 
+        // The lifecycle markers (question, plan, idle, done) for Terminal
+        // sessions. `CodexTerminalHookBridge.ensureGlobalHookInstalled` writes
+        // the script they run; each command is a no-op until it exists.
+        let lifecycleScript = claudeDirectory.appendingPathComponent("notchflow/notchflow-hook.py").path
+        let lifecycle = NotchFlowHookEntries.ensuringClaudeLifecycleHooks(
+            in: configuration, scriptPath: lifecycleScript)
+        configuration = lifecycle.value
+
         // Guarded by a file test: if NotchFlow and its support folder are removed,
         // a bare `python3 <missing file>` exits 2, which Claude Code reads as a
         // blocking hook error. The guard makes a missing script a silent no-op.
@@ -653,7 +664,7 @@ final class ClaudeHookBridge: ObservableObject {
                 .compactMap { ($0 as? [String: Any])?["command"] as? String }
         }
         let permissionHookPresent = groups.contains(where: { commands($0).contains(command) })
-        if permissionHookPresent && legacy.removed == 0 { return true }
+        if permissionHookPresent && legacy.removed == 0 && lifecycle.added == 0 { return true }
         if !permissionHookPresent {
             // Our own entry from a previous script location — superseded, not kept.
             groups.removeAll { group in

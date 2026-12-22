@@ -243,6 +243,68 @@ public enum NotchFlowHookEntries {
         return command.contains("NotchFlow") && command.contains("claude-hook.py")
     }
 
+    /// The Claude Code events the lifecycle bridge (`notchflow-hook.py`) needs
+    /// in `~/.claude/settings.json` for a Terminal session to show a question
+    /// (with its options), a plan, idle and finished in the notch. None of them
+    /// decides anything: the script only reports and prints nothing.
+    public static let claudeLifecycleHooks: [(event: String, matcher: String?, action: String)] = [
+        ("PreToolUse", "AskUserQuestion|ExitPlanMode", "ask"),
+        ("PostToolUse", "AskUserQuestion|ExitPlanMode", "busydone"),
+        ("Notification", "idle_prompt", "idle"),
+        ("Stop", nil, "done"),
+        ("UserPromptSubmit", nil, "start")
+    ]
+
+    /// One lifecycle hook command. Guarded like the approval hook: a missing
+    /// script (NotchFlow removed) or a Python that is only the install stub
+    /// makes it a silent no-op instead of an error or an install dialog.
+    public static func claudeLifecycleCommand(scriptPath: String, action: String) -> String {
+        let quoted = "'" + scriptPath.replacingOccurrences(of: "'", with: "'\\''") + "'"
+        return "if [ -f \(quoted) ] && /usr/bin/xcode-select -p >/dev/null 2>&1; then /usr/bin/python3 \(quoted) \(action); fi"
+    }
+
+    /// Adds every `claudeLifecycleHooks` entry the configuration lacks, after
+    /// any hooks already under that event. An event that already runs the
+    /// lifecycle script with the same action, in whatever form an earlier
+    /// version or a hand install wrote it, is left alone, so nothing fires twice.
+    public static func ensuringClaudeLifecycleHooks(
+        in configuration: [String: Any], scriptPath: String
+    ) -> (value: [String: Any], added: Int) {
+        var hooks = configuration["hooks"] as? [String: Any] ?? [:]
+        var added = 0
+        for spec in claudeLifecycleHooks {
+            var groups = hooks[spec.event] as? [Any] ?? []
+            let present = groups.contains { group in
+                ((group as? [String: Any])?["hooks"] as? [Any] ?? []).contains { hook in
+                    ((hook as? [String: Any])?["command"] as? String)
+                        .map { runsLifecycleScript($0, action: spec.action) } ?? false
+                }
+            }
+            guard !present else { continue }
+            var group: [String: Any] = ["hooks": [[
+                "type": "command",
+                "command": claudeLifecycleCommand(scriptPath: scriptPath, action: spec.action)
+            ]]]
+            if let matcher = spec.matcher { group["matcher"] = matcher }
+            groups.append(group)
+            hooks[spec.event] = groups
+            added += 1
+        }
+        guard added > 0 else { return (configuration, 0) }
+        var result = configuration
+        result["hooks"] = hooks
+        return (result, added)
+    }
+
+    /// Whether `command` runs the lifecycle script with `action` as its last
+    /// argument (`… notchflow-hook.py" idle`, or the guarded `… idle; fi`).
+    static func runsLifecycleScript(_ command: String, action: String) -> Bool {
+        guard command.contains("notchflow-hook.py") else { return false }
+        var text = command.trimmingCharacters(in: .whitespaces)
+        if text.hasSuffix("; fi") { text = String(text.dropLast(4)) }
+        return text.trimmingCharacters(in: .whitespaces).hasSuffix(" " + action)
+    }
+
     /// Removes the global `PreToolUse` approval gate an earlier NotchFlow wrote
     /// into `~/.claude/settings.json`. It sent every Bash/Edit/Write call of
     /// every Terminal session to the notch, whatever the session's mode, so

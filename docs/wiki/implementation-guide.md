@@ -195,7 +195,9 @@ application support, opens a Unix socket, and returns `--settings` only to a
 NotchFlow-launched Claude process. That per-launch file is separate from the
 user's global Claude settings. With the same consent as the Codex hooks,
 `ensureGlobalPermissionHook` also adds one `PermissionRequest` entry to
-`~/.claude/settings.json`, so sessions started in Terminal reach the notch; the
+`~/.claude/settings.json`, so sessions started in Terminal reach the notch, plus
+the lifecycle entries (`NotchFlowHookEntries.claudeLifecycleHooks`) that run
+`~/.claude/notchflow/notchflow-hook.py` for question, plan, idle and done; the
 first change keeps a backup, and Settings → Agent → Remove terminal hooks takes
 NotchFlow's entries out of both files again without touching other hooks.
 `AgentTaskManager` adds the `--settings` argument on initial and resumed
