@@ -14,8 +14,9 @@ extension InlineSettingsView {
     /// The Agent category used to be a keyboard reference and nothing else — a
     /// first-class page that could not change a single thing about how agent runs
     /// behave. These are the knobs the agent surface actually reads: what a run is
-    /// armed with, and the three timings the roster judges sessions by. All four
-    /// existed already; none of them had a control.
+    /// armed with, the two timings the roster judges sessions by, and how
+    /// approvals reach the notch. The keyboard reference lives on Global, which
+    /// stays reachable with agentic mode off.
     var agentSettingsSection: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("Runner")
@@ -26,7 +27,6 @@ extension InlineSettingsView {
             Text("Sessions")
                 .captionLabel()
                 .padding(.top, 2)
-            agentPermissionDelayRow
             agentStalledAfterRow
             agentSessionWindowRow
             agentSubagentBadgeRow
@@ -44,10 +44,10 @@ extension InlineSettingsView {
     /// answers overrides them, so every decision used to land in the notch.
     private var agentRespectAutoModeRow: some View {
         settingRow(label: "Respect auto mode",
-                   info: "When Claude Code is in auto mode or Codex uses auto-review, let the agent decide its own approvals. The notch still shows each session and anything the agent asks you. Runs you start from the notch use auto mode too. Turn off to approve every command of those runs, and of Codex auto-review sessions, in the notch.",
+                   info: "When on, Claude Code's auto mode and Codex's auto-review decide their own approvals, and the notch shows only what they would ask you. Runs you start from the notch use auto mode too. Turn off to approve Claude's commands and Codex's out-of-sandbox requests in the notch. Applies from the next task. Grok and PI never ask.",
                    aligned: true,
                    forceStacked: true) {
-            Toggle("", isOn: Binding(
+            Toggle("Respect auto mode", isOn: Binding(
                 get: { respectsAutoMode },
                 set: {
                     Haptics.levelChange()
@@ -70,7 +70,7 @@ extension InlineSettingsView {
                    info: "Play a sound when an agent asks for permission. A burst of requests plays it once.",
                    aligned: true,
                    forceStacked: true) {
-            Toggle("", isOn: Binding(
+            Toggle("Approval sound", isOn: Binding(
                 get: { approvalSoundEnabled },
                 set: {
                     Haptics.levelChange()
@@ -88,8 +88,12 @@ extension InlineSettingsView {
     /// Adds or removes NotchFlow's hooks in `~/.claude/settings.json` and
     /// `~/.codex/hooks.json`. Remove is also the uninstall step: dragging the
     /// app to the Trash cannot clean up files in another tool's folder.
+    ///
+    /// The button follows what is in those files (`terminalHooksPresent`), not
+    /// the stored consent: consent recorded for a write that never landed used
+    /// to offer Remove for hooks that were not there.
     private var agentTerminalHooksRow: some View {
-        let installed = terminalHooks.terminalHookConsent == .allowed
+        let installed = terminalHooks.terminalHooksPresent
         return settingRow(label: "Terminal approvals",
                           info: "Show approvals from Claude Code and Codex sessions started in Terminal. This adds NotchFlow's hooks to ~/.claude/settings.json and ~/.codex/hooks.json; removing them leaves every other hook as it is.",
                           aligned: true,
@@ -103,14 +107,40 @@ extension InlineSettingsView {
                     }
                 }
                 .controlSize(.small)
-                if let status = terminalHooks.terminalHookStatus {
-                    Text(status)
-                        .font(.sf(10.5))
-                        .foregroundStyle(Tokens.text3)
-                        .multilineTextAlignment(.trailing)
-                        .fixedSize(horizontal: false, vertical: true)
+                terminalHookStatusLine
+            }
+        }
+        .onAppear { terminalHooks.refreshTerminalHooksPresence() }
+    }
+
+    /// The uninstall half of `agentTerminalHooksRow`, for Global while agentic
+    /// mode is off: the Agent page is gone then, but hooks added earlier are
+    /// still in the CLIs' files and dragging the app to the Trash will not take
+    /// them out. Shown only while there is something to remove: a removal that
+    /// works takes the row away, one that cannot read a file keeps it, with the
+    /// reason under the button.
+    @ViewBuilder
+    var terminalHooksRemovalRow: some View {
+        if terminalHooks.terminalHooksPresent {
+            settingRow(label: "Terminal hooks",
+                       info: "NotchFlow's hooks are still in ~/.claude/settings.json or ~/.codex/hooks.json. Remove them before uninstalling; every other hook stays as it is.") {
+                VStack(alignment: .trailing, spacing: 4) {
+                    Button("Remove terminal hooks") { terminalHooks.removeTerminalHooks() }
+                        .controlSize(.small)
+                    terminalHookStatusLine
                 }
             }
+        }
+    }
+
+    @ViewBuilder
+    private var terminalHookStatusLine: some View {
+        if let status = terminalHooks.terminalHookStatus {
+            Text(status)
+                .font(.sf(10.5))
+                .foregroundStyle(Tokens.text3)
+                .multilineTextAlignment(.trailing)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 
@@ -126,8 +156,10 @@ extension InlineSettingsView {
                     Button {
                         selectAgentEngine(engine)
                     } label: {
+                        // Unavailable means not installed OR not signed in; the
+                        // services cannot tell the two apart for every engine.
                         menuOption(engine.isKnownUnavailable
-                                       ? "\(engine.displayName) — not installed"
+                                       ? "\(engine.displayName) — not set up"
                                        : engine.displayName,
                                    selected: engine == model.agentArmedEngine)
                     }
@@ -184,35 +216,11 @@ extension InlineSettingsView {
         }
     }
 
-    /// How long an unresolved state-changing tool call waits before the notch
-    /// treats it as possibly waiting on a terminal prompt. A slow tool (a long
-    /// test run, `npm install`) looks the same from the transcript, so this is
-    /// only a guess: the roster's "Needs you" comes solely from a real permission
-    /// request reaching an approval bridge (OBS-01), and the info text says so
-    /// rather than promising a cue this timer cannot back up.
-    private var agentPermissionDelayRow: some View {
-        settingRow(label: "Approval cue after",
-                   info: "How long a tool call that changes state may run before NotchFlow guesses it may be waiting on a terminal prompt. Needs you is shown only for real permission requests, so a slow command never shows it.",
-                   aligned: true,
-                   forceStacked: true) {
-            GlassMenu(title: Self.durationLabel(permissionDelay)) {
-                ForEach(AgentPermissionPolicy.delayChoices, id: \.self) { seconds in
-                    Button {
-                        permissionDelay = seconds
-                        AgentPermissionPolicy.delay = seconds
-                    } label: {
-                        menuOption(Self.durationLabel(seconds), selected: seconds == permissionDelay)
-                    }
-                }
-            }
-        }
-    }
-
     /// When a silent turn stops being believed. Raise it for work that runs long
     /// single tools; lower it to see abandoned turns marked sooner.
     private var agentStalledAfterRow: some View {
         settingRow(label: "Mark stalled after",
-                   info: "A turn that has written nothing for this long is reported as interrupted rather than working.",
+                   info: "For Terminal sessions in the roster: a turn that has written nothing for this long is reported as interrupted rather than working.",
                    aligned: true,
                    forceStacked: true) {
             GlassMenu(title: Self.durationLabel(stalledAfter)) {
@@ -254,7 +262,7 @@ extension InlineSettingsView {
                    info: "Show how many sub-agents a session has running. A wide fan-out fills the roster with badges.",
                    aligned: true,
                    forceStacked: true) {
-            Toggle("", isOn: Binding(
+            Toggle("Sub-agent counts", isOn: Binding(
                 get: { showsSubagents },
                 set: {
                     Haptics.levelChange()
@@ -275,7 +283,16 @@ extension InlineSettingsView {
         // effort are re-clamped to what the new engine accepts. Arming an engine
         // while keeping the old engine's model id is how a run gets refused
         // outright (see `AgentEffortCatalog`).
-        let choice = engine.modelChoices.first
+        //
+        // The model is the one last used on that engine, if its catalog still
+        // lists it; otherwise the CLI's own default (no `--model` flag). Taking
+        // the catalog's first entry used to pin the top, costliest model on
+        // every engine switch.
+        let choices = engine.modelChoices
+        let recent = AgentModelMRU.entries(for: engine).first { entry in
+            entry.model == nil || choices.contains { $0.id == entry.model }
+        }
+        let choice = recent.flatMap { entry in choices.first { $0.id == entry.model } }
             ?? AgentModelChoice(engine: engine, id: nil, label: engine.displayName)
         model.selectAgentModel(choice)
     }

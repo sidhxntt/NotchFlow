@@ -230,10 +230,13 @@ public final class SystemUtilityService: ObservableObject {
     /// Start the screen saver right now, as if the idle timer had fired.
     ///
     /// Routed through AppleScript's "start current screen saver" — the same
-    /// mechanism System Events itself exposes for this, and the one the
+    /// mechanism System Events itself exposes for this, under the
     /// hardened-runtime `com.apple.security.automation.apple-events`
-    /// entitlement already covers (see `NotesService`, which drives Notes the
-    /// same way). No new permission, no private symbol.
+    /// entitlement that `NotesService` already uses. No private symbol, but not
+    /// permission-free: sending Apple Events to System Events is an Automation
+    /// permission of its own, so macOS asks once ("NotchFlow wants to control
+    /// System Events") and the answer lives in System Settings → Privacy &
+    /// Security → Automation. Declined, the script fails and nothing happens.
     public func startScreenSaverNow() {
         Task.detached(priority: .userInitiated) {
             let script = NSAppleScript(source:

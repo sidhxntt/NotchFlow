@@ -72,7 +72,7 @@ extension InlineSettingsView {
                 Text(L("network.proxy"))
                     .font(.sf(13))
                     .foregroundStyle(Tokens.text1)
-                SettingInfo(L("network.proxy.hint"))
+                SettingInfo(L("network.proxy.hint"), about: L("network.proxy"))
             }
             ZStack(alignment: .topLeading) {
                 if model.proxyURL.isEmpty {
@@ -92,6 +92,7 @@ extension InlineSettingsView {
                     .foregroundStyle(Tokens.text1)
                     .padding(.horizontal, 12)
                     .padding(.vertical, 8)
+                    .accessibilityLabel(L("network.proxy"))
                     // Typing here counts as activity so a drifting pointer can't
                     // fold the panel mid-edit (same guard the API-key field uses).
                     .onChange(of: model.proxyURL) {
@@ -113,11 +114,17 @@ extension InlineSettingsView {
     }
 
     /// Resolving can spawn a login shell (the ".zshrc-only proxy" case), so it never
-    /// runs on the render path — the caption fills in a beat later.
+    /// runs on the render path — the caption fills in a beat later. Each
+    /// keystroke starts a read; one that lands after a newer edit is dropped, so
+    /// a slow shell probe cannot overwrite the line for what is typed now.
     private func refreshProxyStatus() {
+        let typed = model.proxyURL
         Task.detached(priority: .userInitiated) {
             let line = ProxyConfig.statusLine()
-            await MainActor.run { proxyStatus = line }
+            await MainActor.run {
+                guard model.proxyURL == typed else { return }
+                proxyStatus = line
+            }
         }
     }
 
@@ -296,16 +303,18 @@ extension InlineSettingsView {
     }
 
     /// Register or unregister the login item, keeping the toggle in sync with the
-    /// OS. On success `launchAtLogin` already matches; on failure we snap it back
-    /// to the real status so the switch never lies about what the system will do.
+    /// OS. Either way the switch is re-read from the real status afterwards, so
+    /// it never lies about what the system will do.
+    ///
+    /// A registration macOS holds for approval (`.requiresApproval`) counts as
+    /// on, with the row saying where to allow it: that used to read as a
+    /// refusal, and the switch flipped back with no word why.
     func selectLaunchAtLogin(_ newValue: Bool) {
         launchAtLogin = newValue
-        do {
-            try LaunchAtLogin.setEnabled(newValue)
-        } catch {
-            // The OS refused (e.g. the item is disabled at the system level) —
-            // fall back to the true status rather than leave a misleading switch.
-            launchAtLogin = LaunchAtLogin.isEnabled
-        }
+        // The OS may refuse (e.g. the item is disabled at the system level);
+        // the status read below is the answer either way.
+        try? LaunchAtLogin.setEnabled(newValue)
+        launchAtLogin = LaunchAtLogin.isRequested
+        launchAtLoginNeedsApproval = LaunchAtLogin.needsApproval
     }
 }

@@ -77,7 +77,7 @@ extension InlineSettingsView {
                 .lineLimit(1)
                 .fixedSize()
             if let info {
-                SettingInfo(info)
+                SettingInfo(info, about: label)
             }
         }
         .frame(minWidth: 64, alignment: .leading)

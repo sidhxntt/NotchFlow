@@ -129,18 +129,21 @@ extension InlineSettingsView {
         // The last durable icon cannot be switched off (SET-02).
         let locked = dockIconVisibility == .shown
             && !AppEntryRoutePolicy.canHideDockIcon(menuBarIconShown: menuBarIconVisibility == .shown)
-        return settingRow(label: L("general.dockIcon.toggle"),
-                   info: L("general.dockIcon.footer")) {
-            Toggle("", isOn: Binding(
-                get: { dockIconVisibility == .shown },
-                set: { Haptics.levelChange(); selectDockIconVisibility($0 ? .shown : .hidden) }
-            ))
-            .labelsHidden()
-            .toggleStyle(.switch)
-            .controlSize(.mini)
-            .tint(Tokens.text2)
-            .disabled(locked)
-            .help(locked ? AppEntryRoutePolicy.explanation : "")
+        return VStack(alignment: .leading, spacing: 4) {
+            settingRow(label: L("general.dockIcon.toggle"),
+                       info: L("general.dockIcon.footer")) {
+                Toggle(L("general.dockIcon.toggle"), isOn: Binding(
+                    get: { dockIconVisibility == .shown },
+                    set: { Haptics.levelChange(); selectDockIconVisibility($0 ? .shown : .hidden) }
+                ))
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .controlSize(.mini)
+                .tint(Tokens.text2)
+                .disabled(locked)
+                .help(locked ? AppEntryRoutePolicy.explanation : "")
+            }
+            entryRouteLockCaption(locked)
         }
     }
 
@@ -151,17 +154,20 @@ extension InlineSettingsView {
     var menuBarIconRow: some View {
         let locked = menuBarIconVisibility == .shown
             && !AppEntryRoutePolicy.canHideMenuBarIcon(dockIconShown: dockIconVisibility == .shown)
-        return settingRow(label: L("general.menuBarIcon.toggle")) {
-            Toggle("", isOn: Binding(
-                get: { menuBarIconVisibility == .shown },
-                set: { Haptics.levelChange(); selectMenuBarIconVisibility($0 ? .shown : .hidden) }
-            ))
-            .labelsHidden()
-            .toggleStyle(.switch)
-            .controlSize(.mini)
-            .tint(Tokens.text2)
-            .disabled(locked)
-            .help(locked ? AppEntryRoutePolicy.explanation : "")
+        return VStack(alignment: .leading, spacing: 4) {
+            settingRow(label: L("general.menuBarIcon.toggle")) {
+                Toggle(L("general.menuBarIcon.toggle"), isOn: Binding(
+                    get: { menuBarIconVisibility == .shown },
+                    set: { Haptics.levelChange(); selectMenuBarIconVisibility($0 ? .shown : .hidden) }
+                ))
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .controlSize(.mini)
+                .tint(Tokens.text2)
+                .disabled(locked)
+                .help(locked ? AppEntryRoutePolicy.explanation : "")
+            }
+            entryRouteLockCaption(locked)
         }
     }
 
@@ -340,15 +346,48 @@ extension InlineSettingsView {
     }
 
     var launchAtLoginRow: some View {
-        settingRow(label: L("general.launchAtLogin")) {
-            Toggle("", isOn: Binding(
-                get: { launchAtLogin },
-                set: { Haptics.levelChange(); selectLaunchAtLogin($0) }
-            ))
-            .labelsHidden()
-            .toggleStyle(.switch)
-            .controlSize(.mini)
-            .tint(Tokens.text2)
+        VStack(alignment: .leading, spacing: 4) {
+            settingRow(label: L("general.launchAtLogin")) {
+                Toggle(L("general.launchAtLogin"), isOn: Binding(
+                    get: { launchAtLogin },
+                    set: { Haptics.levelChange(); selectLaunchAtLogin($0) }
+                ))
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .controlSize(.mini)
+                .tint(Tokens.text2)
+            }
+            // Registered, but macOS will not start it until the user allows it.
+            if launchAtLogin && launchAtLoginNeedsApproval {
+                HStack(spacing: 8) {
+                    Text("Needs approval in System Settings → General → Login Items.")
+                        .font(.sf(11))
+                        .foregroundStyle(Tokens.text3)
+                        .fixedSize(horizontal: false, vertical: true)
+                    SettingActionButton(title: "Open Login Items") {
+                        LaunchAtLogin.openLoginItemsSettings()
+                    }
+                    .fixedSize()
+                }
+            }
+        }
+        // Approval happens in System Settings, so look again on the way back.
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            launchAtLogin = LaunchAtLogin.isRequested
+            launchAtLoginNeedsApproval = LaunchAtLogin.needsApproval
+        }
+    }
+
+    /// The reason a locked Dock / menu-bar switch cannot be turned off, as a
+    /// caption under the row: a `.help` tooltip on a disabled switch is the one
+    /// place nobody looks.
+    @ViewBuilder
+    private func entryRouteLockCaption(_ locked: Bool) -> some View {
+        if locked {
+            Text(AppEntryRoutePolicy.explanation)
+                .font(.sf(11))
+                .foregroundStyle(Tokens.text3)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 }

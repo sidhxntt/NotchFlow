@@ -76,15 +76,31 @@ enum AgentEngine: String, CaseIterable {
     ///    the hook bridge could not start, when nothing gates them.
     ///  · Grok `--always-approve`, Command Code `--yolo`, PI headless: tools run
     ///    with no prompt and no sandbox.
+    /// With Respect auto mode on (`AgentAutoModePolicy`, the default) Claude runs
+    /// with `--permission-mode auto` and no `PreToolUse` gate, and the Codex
+    /// thread hands its approvals to Codex's auto-review: the agent decides, and
+    /// only what it would ask a person reaches the notch.
     /// `unrestricted` marks the last kind, which the compose draws as a warning.
     func launchAuthority(withImages: Bool,
-                         claudeHooksAvailable: Bool) -> (text: String, unrestricted: Bool) {
+                         claudeHooksAvailable: Bool,
+                         respectsAutoMode: Bool = AgentAutoModePolicy.respectsAutoMode)
+        -> (text: String, unrestricted: Bool) {
         switch self {
         case .codex:
-            return withImages
-                ? ("Edits this folder in Codex's sandbox, no network. With images it can't ask to go further.", false)
+            if withImages {
+                return ("Edits this folder in Codex's sandbox, no network. With images it can't ask to go further.", false)
+            }
+            return respectsAutoMode
+                ? ("Edits this folder in Codex's sandbox, no network. Codex auto-review decides when to go further.", false)
                 : ("Edits this folder in Codex's sandbox, no network. Asks here to go further.", false)
         case .claude:
+            // Auto mode needs no gate to start (see `AgentTaskManager.launch`),
+            // so the hook bridge being down does not leave it unrestricted.
+            if respectsAutoMode {
+                return claudeHooksAvailable
+                    ? ("Claude's auto mode decides; asks here only when it would ask you.", false)
+                    : ("Claude's auto mode decides; what it would ask you is refused, because approvals are unavailable.", false)
+            }
             return claudeHooksAvailable
                 ? ("Asks here before commands, file edits and web access.", false)
                 : ("Runs commands and edits files without asking: approvals are unavailable.", true)

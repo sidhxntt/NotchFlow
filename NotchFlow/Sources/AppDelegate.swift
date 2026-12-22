@@ -1258,7 +1258,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard productServicesStarted else { return }
         if enabled {
             warmUpAgenticServicesIfNeeded()
-            AgentTaskManager.shared.resumeAfterEntitlementRestored()
             ClaudeHookBridge.shared.startIfNeeded()
             CodexTerminalHookBridge.shared.startIfNeeded()
             CodexTerminalHookBridge.shared.inspectGlobalHookConfiguration()
@@ -2391,6 +2390,25 @@ enum LaunchAtLogin {
         SMAppService.mainApp.status == .enabled
     }
 
+    /// Registered but held by macOS until the user allows it in System
+    /// Settings → General → Login Items. `register()` can succeed into this
+    /// state, so the switch must not read it as a refusal and flip back.
+    static var needsApproval: Bool {
+        SMAppService.mainApp.status == .requiresApproval
+    }
+
+    /// What the Settings switch shows: on once the user asked for it, whether
+    /// macOS has already allowed it or is still waiting for approval.
+    static var isRequested: Bool {
+        let status = SMAppService.mainApp.status
+        return status == .enabled || status == .requiresApproval
+    }
+
+    /// Open System Settings → General → Login Items.
+    static func openLoginItemsSettings() {
+        SMAppService.openSystemSettingsLoginItems()
+    }
+
     /// Register or unregister the app as a login item. Throwing surfaces to the
     /// caller so the toggle can revert its optimistic state if the OS refuses
     /// (e.g. the item is disabled at the system level and needs the user to
@@ -2402,7 +2420,11 @@ enum LaunchAtLogin {
             // `.enabled` re-register is a no-op, so only act when the state differs.
             if service.status != .enabled { try service.register() }
         } else {
-            if service.status == .enabled { try service.unregister() }
+            // A registration still waiting for approval is unregistered too, or
+            // switching it off would leave it to start once the user allows it.
+            if service.status == .enabled || service.status == .requiresApproval {
+                try service.unregister()
+            }
         }
     }
 }

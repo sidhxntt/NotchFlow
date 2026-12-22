@@ -37,6 +37,12 @@ final class CodexTerminalHookBridge: ObservableObject {
     @Published private(set) var terminalHookConsent: TerminalHookConsent?
     /// What the last Add or Remove did, for Settings to show.
     @Published private(set) var terminalHookStatus: String?
+    /// Whether NotchFlow's entries are in `~/.claude/settings.json` or
+    /// `~/.codex/hooks.json` right now, read from the files rather than from
+    /// the stored consent: a consent of "allowed" says nothing about whether
+    /// the write worked, and an entry can be removed by hand. Settings offers
+    /// Remove only when this is true (`refreshTerminalHooksPresence`).
+    @Published private(set) var terminalHooksPresent = false
 
     /// The Agent tab asks only when there is something to wire: at least one of
     /// the two CLIs' folders exists and the question is still open.
@@ -88,6 +94,7 @@ final class CodexTerminalHookBridge: ObservableObject {
 
     private init() {
         terminalHookConsent = TerminalHookConsent.stored()
+        terminalHooksPresent = Self.notchFlowEntriesPresent
         hierarchyObservation = AgentSessionActivityStore.shared.observeCodexHierarchy { [weak self] hierarchy in
             self?.queue.regroup(using: hierarchy)
             self?.publishQueue()
@@ -101,6 +108,7 @@ final class CodexTerminalHookBridge: ObservableObject {
         // say yes (APR-08); without it, Terminal sessions keep their own prompts.
         terminalHookConsent = Self.resolveTerminalHookConsent()
         if terminalHookConsent == .allowed { Self.ensureGlobalHookInstalled() }
+        refreshTerminalHooksPresence()
         do {
             listenFD = try Self.bindListener(at: Self.socketPath)
         } catch {
@@ -201,12 +209,32 @@ final class CodexTerminalHookBridge: ObservableObject {
     // MARK: - Consent, add and remove
 
     private static var terminalCLIFolderExists: Bool {
-        let home = FileManager.default.homeDirectoryForCurrentUser
-        return [".claude", ".codex"].contains { name in
-            var isDirectory: ObjCBool = false
-            return FileManager.default.fileExists(atPath: home.appendingPathComponent(name).path,
-                                                  isDirectory: &isDirectory) && isDirectory.boolValue
+        [".claude", ".codex"].contains(where: cliFolderExists)
+    }
+
+    /// Whether `~/<name>` exists as a folder: the sign that CLI is installed.
+    private static func cliFolderExists(_ name: String) -> Bool {
+        var isDirectory: ObjCBool = false
+        let path = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(name).path
+        return FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory)
+            && isDirectory.boolValue
+    }
+
+    /// Whether either global hook file carries a NotchFlow entry.
+    private static var notchFlowEntriesPresent: Bool {
+        globalHookConfigurationURLs.contains { url in
+            guard let data = try? Data(contentsOf: url.resolvingSymlinksInPath()),
+                  let configuration = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+            else { return false }
+            return NotchFlowHookEntries.contains(in: configuration)
         }
+    }
+
+    /// Re-read both hook files. Called after every Add or Remove and when
+    /// Settings shows the row, so a hand edit is reflected too.
+    func refreshTerminalHooksPresence() {
+        let present = Self.notchFlowEntriesPresent
+        if present != terminalHooksPresent { terminalHooksPresent = present }
     }
 
     /// The consent to act on, recording the one inferred case: hooks that an
@@ -215,25 +243,50 @@ final class CodexTerminalHookBridge: ObservableObject {
     static func resolveTerminalHookConsent() -> TerminalHookConsent? {
         let stored = TerminalHookConsent.stored()
         if let stored { return stored }
-        let present = globalHookConfigurationURLs.contains { url in
-            guard let data = try? Data(contentsOf: url.resolvingSymlinksInPath()),
-                  let configuration = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-            else { return false }
-            return NotchFlowHookEntries.contains(in: configuration)
-        }
+        let present = notchFlowEntriesPresent
         let effective = TerminalHookConsent.effective(stored: nil, notchFlowEntriesPresent: present)
         if effective == .allowed { TerminalHookConsent.store(.allowed) }
         return effective
     }
 
     /// The user said yes: wire both CLIs now rather than at the next launch.
+    /// The status says what was actually written, never just that it was tried.
     func allowTerminalHooks() {
         TerminalHookConsent.store(.allowed)
         terminalHookConsent = .allowed
-        Self.ensureGlobalHookInstalled()
-        ClaudeHookBridge.shared.installGlobalPermissionHookIfAllowed()
+        let codex = Self.ensureGlobalHookInstalled()
+        let claude = ClaudeHookBridge.shared.installGlobalPermissionHookIfAllowed()
         inspectGlobalHookConfiguration()
-        terminalHookStatus = "Terminal hooks added. Codex asks you to trust them with /hooks once."
+        refreshTerminalHooksPresence()
+        terminalHookStatus = Self.addStatus(codex: codex, claudeWritten: claude)
+    }
+
+    /// The Settings line after Add, built from what each write reported.
+    private static func addStatus(codex: GlobalHookInstall, claudeWritten: Bool) -> String {
+        if codex == .needsPython {
+            return "Needs the Xcode Command Line Tools (python3). Run xcode-select --install, then add them again."
+        }
+        let hasClaude = cliFolderExists(".claude")
+        let hasCodex = cliFolderExists(".codex")
+        guard hasClaude || hasCodex else {
+            return "Nothing to add: neither ~/.claude nor ~/.codex exists."
+        }
+        let codexWritten = codex == .written
+        let trust = "Codex asks you to trust them with /hooks once."
+        var line: String
+        switch (claudeWritten, codexWritten) {
+        case (true, true):   line = "Added for Claude Code and Codex. " + trust
+        case (true, false):  line = "Added for Claude Code."
+        case (false, true):  line = "Added for Codex. " + trust
+        case (false, false): line = "Nothing was added."
+        }
+        var failed: [String] = []
+        if hasClaude && !claudeWritten { failed.append("~/.claude/settings.json") }
+        if hasCodex && !codexWritten { failed.append("~/.codex/hooks.json") }
+        if !failed.isEmpty {
+            line += " Could not update \(failed.joined(separator: " or ")); it was left as it was."
+        }
+        return line
     }
 
     /// "Not now": remembered, so the question is not asked on every launch.
@@ -293,6 +346,7 @@ final class CodexTerminalHookBridge: ObservableObject {
         }
 
         inspectGlobalHookConfiguration()
+        refreshTerminalHooksPresence()
         if !unreadable.isEmpty {
             terminalHookStatus = "Could not read \(unreadable.joined(separator: " and ")), so it was left unchanged."
         } else if removed == 0 {
@@ -324,7 +378,12 @@ final class CodexTerminalHookBridge: ObservableObject {
     ///  - Only called once the user has allowed it (`TerminalHookConsent`), and
     ///    each CLI is wired only when its own folder already exists: NotchFlow
     ///    does not create `~/.codex` or `~/.claude` for a CLI that is not there.
-    static func ensureGlobalHookInstalled() {
+    ///
+    /// Returns what happened to the Codex side, so Settings can say so. The
+    /// Claude `PermissionRequest` entry is `ClaudeHookBridge`'s, which reports
+    /// its own write.
+    @discardableResult
+    static func ensureGlobalHookInstalled() -> GlobalHookInstall {
         let fileManager = FileManager.default
         let home = fileManager.homeDirectoryForCurrentUser
         func folderExists(_ name: String) -> Bool {
@@ -334,17 +393,17 @@ final class CodexTerminalHookBridge: ObservableObject {
         }
         // Every hook here runs `/usr/bin/python3`; without developer tools that
         // is the stub that opens an install dialog each time (APR-12).
-        guard PythonRuntime.isAvailable else { return }
+        guard PythonRuntime.isAvailable else { return .needsPython }
         if folderExists(".claude") {
             try? writeManagedHook(claudeLifecycleHookScriptContents, to: claudeLifecycleHookScriptURL)
         }
-        guard folderExists(".codex") else { return }
+        guard folderExists(".codex") else { return .noCodexFolder }
         let scriptURL = codexHookScriptURL
         // A dotfiles link is edited at its target, not replaced by a plain file.
         let configURL = codexHooksConfigURL.resolvingSymlinksInPath()
         do {
             try writeManagedHook(hookScriptContents, to: scriptURL)
-        } catch { return }
+        } catch { return .failed }
 
         var configuration: [String: Any] = [:]
         if let data = try? Data(contentsOf: configURL) {
@@ -377,8 +436,25 @@ final class CodexTerminalHookBridge: ObservableObject {
         guard JSONSerialization.isValidJSONObject(configuration),
               let data = try? JSONSerialization.data(withJSONObject: configuration,
                                                       options: [.prettyPrinted, .sortedKeys])
-        else { return }
-        try? data.write(to: configURL, options: .atomic)
+        else { return .failed }
+        do {
+            try data.write(to: configURL, options: .atomic)
+            return .written
+        } catch {
+            return .failed
+        }
+    }
+
+    /// What `ensureGlobalHookInstalled` did to `~/.codex/hooks.json`.
+    enum GlobalHookInstall: Equatable {
+        /// The entries are in the file (just written, or already there).
+        case written
+        /// No `~/.codex` folder, so Codex was left alone.
+        case noCodexFolder
+        /// `/usr/bin/python3` is only the install stub; nothing was written.
+        case needsPython
+        /// The script or the config could not be written.
+        case failed
     }
 
     private static func writeManagedHook(_ contents: String, to url: URL) throws {

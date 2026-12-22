@@ -515,15 +515,6 @@ final class NotchCapabilityStoreTests: XCTestCase {
                        ["Chat", "Agent", "Media", "Utilities", "Activity Monitor", "AI Activity Monitor"])
     }
 
-    func testAgentPermissionPolicyFlagsOnlyStalledPermissionEligibleTools() {
-        XCTAssertFalse(AgentPermissionPolicy.needsTerminalHandoff(forToolName: "Bash", elapsed: 4.9))
-        XCTAssertTrue(AgentPermissionPolicy.needsTerminalHandoff(forToolName: "Bash", elapsed: 5))
-        XCTAssertTrue(AgentPermissionPolicy.needsTerminalHandoff(forToolName: "WebSearch", elapsed: 5))
-        XCTAssertTrue(AgentPermissionPolicy.needsTerminalHandoff(forToolName: "Task", elapsed: 5))
-        XCTAssertTrue(AgentPermissionPolicy.needsTerminalHandoff(forToolName: "mcp__github__create_issue", elapsed: 5))
-        XCTAssertFalse(AgentPermissionPolicy.needsTerminalHandoff(forToolName: "Read", elapsed: 30))
-    }
-
     func testEveryQuickUtilityActionOpensAnInNotchOverlay() {
         for action in QuickUtilityAction.allCases {
             XCTAssertNotNil(UtilityOverlayKind(for: action), "\(action) has no overlay to open")

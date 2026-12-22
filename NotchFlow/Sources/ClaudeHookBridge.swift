@@ -226,11 +226,13 @@ final class ClaudeHookBridge: ObservableObject {
     }
 
     /// Adds the Terminal `PermissionRequest` entry right after the user agrees,
-    /// rather than at the next launch.
-    func installGlobalPermissionHookIfAllowed() {
+    /// rather than at the next launch. Returns whether the entry is in
+    /// `~/.claude/settings.json` afterwards.
+    @discardableResult
+    func installGlobalPermissionHookIfAllowed() -> Bool {
         guard TerminalHookConsent.stored() == .allowed, PythonRuntime.isAvailable,
-              let scriptURL = Self.scriptURL else { return }
-        Self.ensureGlobalPermissionHook(scriptPath: scriptURL.path)
+              let scriptURL = Self.scriptURL else { return false }
+        return Self.ensureGlobalPermissionHook(scriptPath: scriptURL.path)
     }
 
     // MARK: - Decisions
@@ -610,12 +612,15 @@ final class ClaudeHookBridge: ObservableObject {
     ///    (`NotchFlowHookEntries.removingLegacyClaudePreToolUseGate`).
     /// Fail-open still holds: with NotchFlow quit or Agentic mode off, the
     /// socket is gone, the script prints nothing, and Claude shows its own prompt.
-    private static func ensureGlobalPermissionHook(scriptPath: String) {
+    /// Returns whether the entry is in the file afterwards (already there, or
+    /// written now).
+    @discardableResult
+    private static func ensureGlobalPermissionHook(scriptPath: String) -> Bool {
         let fileManager = FileManager.default
         let claudeDirectory = fileManager.homeDirectoryForCurrentUser.appendingPathComponent(".claude")
         var isDirectory: ObjCBool = false
         guard fileManager.fileExists(atPath: claudeDirectory.path, isDirectory: &isDirectory),
-              isDirectory.boolValue else { return }
+              isDirectory.boolValue else { return false }
         // Follow a dotfiles symlink so the atomic write replaces the real file.
         let url = claudeDirectory.appendingPathComponent("settings.json").resolvingSymlinksInPath()
 
@@ -624,7 +629,7 @@ final class ClaudeHookBridge: ObservableObject {
         if fileManager.fileExists(atPath: url.path) {
             guard let data = try? Data(contentsOf: url),
                   let parsed = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-            else { return }
+            else { return false }
             configuration = parsed
             original = data
         }
@@ -648,7 +653,7 @@ final class ClaudeHookBridge: ObservableObject {
                 .compactMap { ($0 as? [String: Any])?["command"] as? String }
         }
         let permissionHookPresent = groups.contains(where: { commands($0).contains(command) })
-        if permissionHookPresent && legacy.removed == 0 { return }
+        if permissionHookPresent && legacy.removed == 0 { return true }
         if !permissionHookPresent {
             // Our own entry from a previous script location — superseded, not kept.
             groups.removeAll { group in
@@ -670,14 +675,14 @@ final class ClaudeHookBridge: ObservableObject {
               let data = try? JSONSerialization.data(
                 withJSONObject: configuration,
                 options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
-        else { return }
+        else { return false }
         if let original {
             let backup = url.deletingLastPathComponent().appendingPathComponent("settings.notchflow-backup.json")
             if !fileManager.fileExists(atPath: backup.path) {
                 try? original.write(to: backup, options: .atomic)
             }
         }
-        try? data.write(to: url, options: .atomic)
+        return (try? data.write(to: url, options: .atomic)) != nil
     }
 
     /// A Python string literal. JSON string syntax is a subset of Python's, so
