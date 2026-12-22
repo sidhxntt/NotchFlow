@@ -7,7 +7,9 @@ import SwiftUI
 ///
 /// To publish notes for a new release, add an entry to `bundled` below (newest
 /// versions can go anywhere in the list — they're sorted newest-first for you)
-/// and ship the build. That's the single place to edit.
+/// and ship the build. That's the single place to edit. Every pull request
+/// that cuts a release must add the entry for the version it will ship:
+/// `scripts/verify-whatsnew-entry.sh` checks it in CI (see RELEASING.md).
 ///
 /// The "first launch after an update shows what changed once" behaviour is owned
 /// here: `unseenVersion` compares the running build against the last version the
@@ -76,9 +78,9 @@ final class WhatsNewService: ObservableObject {
     /// The release notes to render — newest first. Bundled, so always populated.
     @Published private(set) var entries: [Entry]
 
-    /// Whether this build has its own entry in the bundled notes. Releases are
-    /// cut from every merged fix while notes are written by hand, so most builds
-    /// carry none; the panel then points to the full notes on GitHub instead of
+    /// Whether this build has its own entry in the bundled notes. CI requires
+    /// one for every release, but a local or hand-tagged build may still carry
+    /// none; the panel then points to this version's notes on GitHub instead of
     /// presenting an older release's notes as this one's.
     var hasNotesForCurrentVersion: Bool {
         entries.contains { $0.version == currentVersion }
@@ -102,11 +104,70 @@ final class WhatsNewService: ObservableObject {
     /// version first. Each string is one bullet; no leading `•`.
     private static let bundled: [Entry] = [
         Entry(
+            version: "1.6.0",
+            date: "2026-12-22",
+            features: [
+                "NotchFlow licenses are now sold and checked through Dodo Payments: $9.99 once, for one Mac.",
+                "An activation cut off by a dropped connection can be retried safely, deactivating a Mac asks you first, and when a trial ends, work that is already running gets up to 10 minutes to finish.",
+                "Respect auto mode, on by default: when Claude Code's auto mode or Codex's auto-review is on, they decide their own approvals instead of sending every one to the notch. Session cards show an Auto badge.",
+                "A calculator and a unit and currency converter, right in the notch.",
+                "Approval cards show the exact command, file path or URL being asked for, and flag hidden characters or look-alike letters that could disguise it.",
+            ],
+            improvements: [
+                "AI activity counts each session once, shows the right provider's context, and leaves out background and plugin sessions you never worked in.",
+                "Typing in Hindi or Hinglish is handled safely, and reminders understand kal, aaj and parso.",
+                "The calculator reads numbers the way people write them: grouping commas, percents and powers.",
+                "Pinned clipboard text now survives a restart.",
+            ],
+            fixes: [
+                "Clicks around the island reach the app underneath instead of being caught by NotchFlow.",
+                "⌘Q, ⌘H and ⌘W fold the island instead of quitting or hiding NotchFlow.",
+                "Updates ask before restarting over running work, and the new version replaces the old one in a single step, so a crash mid-update does not leave you without the app.",
+                "The first-run intro waits instead of covering an app you are using full screen.",
+                "Codex runs pick up again after a crash, and a round that passes the 30-minute limit stops and says why, so you can send a follow-up to continue.",
+                "Answers that stall or end strangely now finish as a readable error instead of an empty bubble.",
+                "Music and Spotify are never relaunched after you quit them.",
+            ],
+            others: [
+                "Settings → About links the Terms of Service, Acceptable Use and Pricing pages beside the Privacy Policy, shows the support address with a Copy button, and lists every third-party licence under Acknowledgements.",
+            ]
+        ),
+        Entry(
+            version: "1.5.1",
+            date: "2026-11-21",
+            features: [
+                "Answer Claude Code's permission prompts from Terminal right in the notch.",
+                "Drive the File Tray from the keyboard: ↑ and ↓ to move, Shift to extend, ⌘A to select all, ⌘⌫ to remove, Space for Quick Look, and convert a selection of same-type files in one go.",
+                "A large drop target appears while you drag a file toward the notch, so it lands before the pointer reaches the top edge.",
+            ],
+            fixes: [
+                "The notch no longer covers the Touch ID area of App Store purchase sheets.",
+                "Now playing shows media from any app that reports it, such as Apple TV or YouTube Music, and the media helper stops when you quit NotchFlow.",
+                "Calendar refreshes when your events change and at midnight, and labels untitled and all-day events.",
+                "AI usage opens each project on its own provider, shows Claude's live context and its 1M window, and reports 5-hour and 7-day usage as rolling windows.",
+            ]
+        ),
+        Entry(
+            version: "1.5.0",
+            date: "2026-09-07",
+            features: [
+                "Select several files in the File Tray (Shift-click to pick a range) and drag them all out at once.",
+            ]
+        ),
+        Entry(
+            version: "1.4.0",
+            date: "2026-09-07",
+            features: [
+                "Codex goals show in the folded notch when they start and when they finish, and Claude Code tasks announce themselves the same way.",
+                "While an approval waits, its task keeps its context instead of losing the goal it belongs to.",
+            ]
+        ),
+        Entry(
             version: "1.0.2",
             date: "2026-09-02",
             features: [
                 "Start with a full seven-day trial. When it ends, NotchFlow pauses every product feature until you activate a paid license.",
-                "Buy a NotchFlow license through Dodo Payments, then enter the license key emailed to you to unlock this Mac.",
+                "Buy a NotchFlow license through Lemon Squeezy, then enter the license key emailed to you to unlock this Mac.",
                 "A valid NotchFlow license is perpetual and includes future NotchFlow updates.",
             ],
             improvements: [
