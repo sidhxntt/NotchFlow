@@ -87,7 +87,11 @@ are.
   `~/.codex/notchflow-codex-hook.py`. Codex asks you to trust new hooks with
   `/hooks` before they run.
 - **Claude Code:** one `PermissionRequest` entry in `~/.claude/settings.json`,
-  and the script `~/.claude/notchflow/notchflow-hook.py`. The first change keeps
+  status entries under `PreToolUse` and `PostToolUse` (only for
+  `AskUserQuestion` and `ExitPlanMode`), `Notification` (`idle_prompt`), `Stop`
+  and `UserPromptSubmit` that report a question, a plan, idle or finished and
+  never decide anything, and the script
+  `~/.claude/notchflow/notchflow-hook.py`. The first change keeps
   a copy of your original file as `settings.notchflow-backup.json`, and a
   settings file that cannot be read is never rewritten. NotchFlow also removes a
   `PreToolUse` entry that versions before 1.6 added, which sent every command of

@@ -336,7 +336,16 @@ extension AgentTaskManager {
             DiagnosticsLog.shared.record(provider: "Agent/\(t.engine.displayName)",
                                          kind: t.sessionID == nil
                                             ? "agent-followup-dropped" : "agent-binary-missing")
+            // A queued line's marker is already in the trail, and a typed one
+            // has left the field: say it went nowhere rather than let it read
+            // as sent.
             pendingFollowUps[t.id] = nil
+            tasks[i].log.append(AgentLogEntry(
+                id: UUID(),
+                title: t.sessionID == nil
+                    ? L("agent.followUp.noSession")
+                    : L("agent.followUp.engineMissing", t.engine.displayName),
+                mono: false))
             return
         }
 
@@ -376,13 +385,13 @@ extension AgentTaskManager {
                                                    prompt: String, effort: AgentEffort?,
                                                    promptMarkerID: UUID?) {
         beginAppServerRound(taskID: taskID, prompt: prompt, promptMarkerID: promptMarkerID)
-        if let folder = tasks.first(where: { $0.id == taskID })?.folder,
-           let missing = Self.missingFolderReason(folder) {
+        let folder = tasks.first(where: { $0.id == taskID })?.folder
+        if let folder, let missing = Self.missingFolderReason(folder) {
             finishAppServerRound(taskID: taskID, outcome: .failure, reason: missing)
             return
         }
         CodexAppServerBridge.shared.continueTurn(
-            threadID: threadID, prompt: prompt, effort: effort,
+            threadID: threadID, folder: folder, prompt: prompt, effort: effort,
             onText: { [weak self] delta, itemID in
                 self?.applyAppServerText(delta, itemID: itemID, taskID: taskID)
             },
@@ -580,6 +589,9 @@ extension AgentTaskManager {
     @discardableResult
     func interrupt(taskID: UUID, prompt: String, imagesJPEG: [Data] = []) -> Bool {
         guard LicenseService.shared.state.allowsProductServices else { return false }
+        if interruptAppServerTurn(taskID: taskID, prompt: prompt, imagesJPEG: imagesJPEG) {
+            return true
+        }
         guard let i = taskIndex(taskID), tasks[i].isRunning,
               let run = runs[taskID], tasks[i].sessionID != nil else {
             followUp(taskID: taskID, prompt: prompt, imagesJPEG: imagesJPEG)
@@ -591,11 +603,37 @@ extension AgentTaskManager {
         return true
     }
 
+    /// The app-server half of `interrupt`: a Codex turn on the shared
+    /// app-server has no process to kill, so the turn is interrupted on the
+    /// server, filed as cancelled like any stopped round, and the new line opens
+    /// the next round on the same thread right away (the bridge starts it once
+    /// the interrupted turn has ended). Anything queued behind it stays queued,
+    /// as on the process path. False when there is no such turn to stop, and
+    /// the caller queues the line instead.
+    private func interruptAppServerTurn(taskID: UUID, prompt: String, imagesJPEG: [Data]) -> Bool {
+        guard runs[taskID] == nil, appServerRounds[taskID] != nil,
+              let i = taskIndex(taskID), tasks[i].isRunning, tasks[i].engine == .codex,
+              let threadID = tasks[i].sessionID,
+              CodexAppServerBridge.shared.hasActiveTurn(threadID: threadID) else { return false }
+        let queued = pendingFollowUps[taskID]
+        guard stopAppServerTurn(taskID: taskID, outcome: .cancelled, reason: nil),
+              let index = taskIndex(taskID) else { return false }
+        // The cancel cleared the queue; an interrupt keeps it.
+        pendingFollowUps[taskID] = queued
+        beginFollowUpRound(index: index, prompt: prompt, imagesJPEG: imagesJPEG,
+                           appendMarker: true, existingMarkerID: nil)
+        return true
+    }
+
     /// Dismiss one finished task's card. Never clears a running task. Any
     /// follow-ups still queued go with it — their task can no longer settle.
     func dismissFinished(taskID: UUID) {
         guard let i = taskIndex(taskID), !tasks[i].isRunning else { return }
+        let session = tasks[i].sessionID
         tasks.remove(at: i)
+        // The card hid this run's roster row; markers its approvals or goals
+        // left would now show as a stray "Working" row.
+        if let session { AgentSessionActivityStore.shared.forgetMarkers(sessionID: session) }
         pendingFollowUps[taskID] = nil
         processBackedCodexTasks.remove(taskID)
     }

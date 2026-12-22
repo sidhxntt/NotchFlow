@@ -16,6 +16,9 @@ public struct CodexAppServerNotification: Equatable, Sendable {
     /// `turn.error.message` on a failed or interrupted `turn/completed`: the
     /// server's own reason, which the task card shows instead of a generic one.
     public var turnErrorMessage: String? = nil
+    /// `turn.id` on `turn/started` / `turn/completed`. Tells an interrupted
+    /// turn's late completion apart from the turn that replaced it.
+    public var turnID: String? = nil
 
     public static func decode(_ data: Data) -> CodexAppServerNotification? {
         guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
@@ -40,7 +43,70 @@ public struct CodexAppServerNotification: Equatable, Sendable {
                                           delta: delta, turnStatus: turnStatus,
                                           itemID: params["itemId"] as? String,
                                           turnErrorMessage: errorMessage?.isEmpty == false
-                                            ? errorMessage : nil)
+                                            ? errorMessage : nil,
+                                          turnID: turn?["id"] as? String)
+    }
+}
+
+/// What NotchFlow does with a request the app-server sends it (a JSON-RPC
+/// message with both `method` and `id`). Every such request needs an answer:
+/// one left unanswered stalls its turn until the 30-minute limit, with no card
+/// on screen to say why.
+public enum CodexAppServerServerRequest: Equatable, Sendable {
+    /// `item/commandExecution/requestApproval`.
+    case commandApproval
+    /// `item/fileChange/requestApproval` or `item/permissions/requestApproval`.
+    case genericApproval
+    /// `mcpServer/elicitation/request` that is Codex asking whether an MCP or
+    /// app tool may run (`_meta.codex_approval_kind == "mcp_tool_call"`): a card
+    /// here, answered `{"action": "accept" | "decline"}`.
+    case mcpToolApproval(threadID: String, title: String, detail: String?)
+    /// Any other elicitation (a form to fill, a URL to open, a device check):
+    /// the notch cannot show it, so it is declined at once and the tool call
+    /// fails instead of hanging.
+    case declineElicitation
+    /// Any other request (`item/tool/requestUserInput`, `item/tool/call`, the
+    /// legacy v1 approvals, token refresh, attestation): answered at once with
+    /// a JSON-RPC "method not found" error.
+    case unsupported
+
+    public static func classify(method: String, params: [String: Any]) -> CodexAppServerServerRequest {
+        switch method {
+        case "item/commandExecution/requestApproval":
+            return .commandApproval
+        case "item/fileChange/requestApproval", "item/permissions/requestApproval":
+            return .genericApproval
+        case "mcpServer/elicitation/request":
+            let meta = params["_meta"] as? [String: Any]
+            guard meta?["codex_approval_kind"] as? String == "mcp_tool_call",
+                  params["mode"] as? String == "form",
+                  let threadID = trimmed(params["threadId"])
+            else { return .declineElicitation }
+            let server = trimmed(params["serverName"])
+            let connector = trimmed(meta?["connector_name"])
+            let tool = trimmed(meta?["tool_title"]) ?? trimmed(meta?["tool_name"])
+            let source = connector ?? server
+            let title = trimmed(params["message"])
+                ?? "Run \(tool ?? "a tool") from \(source ?? "an MCP server")?"
+            let detail = [source.map { "MCP: \($0)" }, tool].compactMap { $0 }
+                .joined(separator: " · ")
+            return .mcpToolApproval(threadID: threadID, title: title,
+                                    detail: detail.isEmpty ? nil : detail)
+        default:
+            return .unsupported
+        }
+    }
+
+    /// The JSON-RPC result for an MCP tool approval. Accept runs the tool once:
+    /// no `_meta` persist choice, so nothing is remembered for later calls.
+    public static func elicitationResult(approved: Bool) -> [String: Any] {
+        approved ? ["action": "accept", "content": [String: Any]()] : ["action": "decline"]
+    }
+
+    private static func trimmed(_ value: Any?) -> String? {
+        guard let text = (value as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !text.isEmpty else { return nil }
+        return text
     }
 }
 

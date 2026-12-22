@@ -542,6 +542,8 @@ enum Strings {
         "menuBar.license.locked.notch": "The notch is hidden until NotchFlow is unlocked.",
         "agent.followUp.droppedForLicense": "Queued follow-up not sent: NotchFlow is locked. The running round may finish.",
         "agent.followUp.refusedForLicense": "Not sent, NotchFlow is locked: %@",
+        "agent.followUp.noSession": "Follow-up not sent: the run ended before it had a session to continue. Start a new task instead.",
+        "agent.followUp.engineMissing": "Follow-up not sent: %@ is no longer available or signed in.",
 
         // What's New
         "whatsnew.title": "What's New",
