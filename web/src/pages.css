@@ -179,3 +179,16 @@ td:last-child, th:last-child { padding-right: 0; width: 27%; }
   html { scroll-behavior: auto; }
   .pill, .nav-links a, .nav-text, .foot a { transition: none; }
 }
+
+/* ---------------------------------------------------------------- pricing: the two plans */
+.plans { display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px; }
+.plan { gap: 0; }
+.plan-name { font-size: 13px; color: var(--ink3); }
+.plan-price { margin-top: 10px; display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+.plan-price b { font-size: 44px; font-weight: 500; letter-spacing: -.05em; line-height: 1; color: var(--ink); }
+.plan-price span { font-size: 14px; color: var(--ink2); }
+.plan-list { margin: 20px 0 24px; list-style: none; display: grid; align-content: start; gap: 9px; font-size: 14.5px; line-height: 1.45; flex: 1; }
+.plan-list li { position: relative; padding-left: 22px; }
+.plan-list li::before { content: ""; position: absolute; left: 2px; top: .38em; width: 10px; height: 6px; border-left: 1.6px solid var(--a); border-bottom: 1.6px solid var(--a); transform: rotate(-45deg); }
+.plan-main { box-shadow: 0 0 0 1.5px var(--a), 0 18px 44px rgba(40, 60, 80, .1); }
+@media (max-width: 720px) { .plans { grid-template-columns: 1fr; } }

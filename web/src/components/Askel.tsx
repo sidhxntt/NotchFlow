@@ -16,6 +16,8 @@
  *    answer types in, the saved items tick in one by one, and the cards drift at different speeds on scroll.
  * 2. Features (#features) on white: a numbered index of five features that walks itself (the file tray,
  *    Now Playing, calendar, Pomodoro and the utilities), beside a dark panel that shows an example of each.
+ *    Under it, still on white (#monitor): Activity Monitor and Context Lens side by side, each a dark panel
+ *    with an example shaped like the app's own two cards (CPU and memory; projects and their context).
  * 3. Agents (#agents), a card over the hills: "Many agents. One place to say yes." and three big figures that
  *    count up while the hills slide under them. Inside the card the hills thin out into the sky.
  * 4. The closing scene (#pricing) back in the misty hills: the tagline, a light glass card
@@ -68,7 +70,7 @@ import GlassSlide from "./GlassSlide";
 type Drawing = "tray" | "playing" | "calendar" | "pomodoro" | "utilities";
 type Step = { title: string; text: string; view?: Drawing };
 type Stat = { value: number; decimals?: number; suffix?: string; label: string };
-type Links = { github: string; privacy: string; changelog: string; help: string };
+type Links = { github: string; privacy: string; changelog: string; help: string; pricing: string; terms: string; acceptableUse: string };
 
 export type AskelProps = {
   brand?: string;
@@ -98,11 +100,16 @@ export type AskelProps = {
   flow?: boolean;
   sound?: boolean;
   onCta?: (which: "start" | "intro") => void;
+  /** a link beside the closing button, e.g. the checkout */
+  buy?: { label: string; href: string; /** a shorter label for the nav */ nav?: string };
 };
 
 /* ------------------------------------------------------------------ content */
 const REPO = "https://github.com/sidhxntt/notchflow";
-const LINKS: Links = { github: REPO, privacy: "privacy/", changelog: "changelog/", help: "help/" };
+const LINKS: Links = {
+  github: REPO, privacy: "privacy/", changelog: "changelog/", help: "help/",
+  pricing: "pricing/", terms: "terms/", acceptableUse: "acceptable-use/",
+};
 const EXT = { target: "_blank", rel: "noreferrer" } as const;
 
 /* the features index; every drawing is an example, with made-up files, shows and events */
@@ -148,6 +155,39 @@ const UTILS: [string, string, string][] = [
   ["Shortcuts", "Double-tap Option", "key"],
 ];
 /* the agents band: each figure is a fact about the app */
+/* activity monitor and context lens: example readings, laid out like the app's own cards */
+const CPU_SYS = [5, 6, 5, 7, 6, 5, 6, 8, 7, 6, 5, 6, 9, 11, 8, 7, 6, 5, 6, 7, 6, 5, 7, 8, 6, 5, 6, 7, 9, 8, 6, 5, 6, 7, 6, 5, 6, 8, 7, 6];
+const CPU_USER = [12, 14, 13, 18, 22, 17, 14, 13, 19, 27, 34, 26, 21, 24, 18, 15, 13, 12, 16, 21, 17, 14, 13, 15, 22, 31, 25, 18, 16, 14, 13, 17, 20, 16, 14, 13, 15, 18, 16, 15];
+const MEM_PRESSURE = [38, 38, 39, 39, 40, 41, 41, 42, 42, 41, 41, 42, 44, 46, 47, 47, 46, 45, 45, 44, 44, 45, 46, 46, 47, 49, 50, 50, 49, 48, 48, 47, 47, 48, 48, 49, 49, 48, 48, 48];
+const CPU_ROWS: [string, string, string?][] = [
+  ["System", "6.18%", "#fa6661"],
+  ["User", "14.52%", "#5ca8ff"],
+  ["Idle", "79.30%"],
+  ["Processes", "612"],
+];
+const MEM_ROWS: [string, string][] = [
+  ["Physical", "16 GB"],
+  ["Used", "11.2 GB"],
+  ["Cached", "3.1 GB"],
+  ["Compressed", "1.4 GB"],
+  ["Swap", "512 MB"],
+];
+const AI_PROJECTS: [string, string, string, boolean][] = [
+  ["upload-service", "Claude Code \u00b7 Codex", "3 sessions", true],
+  ["billing-api", "Codex", "2 sessions", false],
+  ["docs-site", "Claude Code", "1 session", false],
+];
+const AI_ROWS: [string, string][] = [
+  ["Sessions", "3"],
+  ["Context", "36,214 / 200,000"],
+  ["Context remaining", "163,786"],
+  ["Context used", "18%"],
+];
+const AI_USAGE: [string, string, string][] = [
+  ["Last 5 hours", "428,310 tokens", "In 409,870 (incl. cache) \u00b7 Out 18,440"],
+  ["Last 7 days", "1,102,640 tokens", "In 1,061,200 (incl. cache) \u00b7 Out 41,440"],
+];
+
 const STATS: Stat[] = [
   { value: 4, label: "agent CLIs to run tasks on: Codex, Claude Code, Grok and PI" },
   { value: 1, label: "place where Codex and Claude Code ask for permission: the notch" },
@@ -378,6 +418,29 @@ function Drawing({ kind, on }: { kind: Drawing; on: boolean }) {
     </div>
   );
 }
+/* a small stacked area chart, bottom band first; values are percentages of the chart's height */
+function Area({ bands }: { bands: { values: number[]; color: string }[] }) {
+  const n = bands[0]?.values.length ?? 0;
+  const x = (i: number) => ((i / Math.max(1, n - 1)) * 100).toFixed(2);
+  const y = (v: number) => (100 - Math.min(100, v)).toFixed(2);
+  const tops = bands.map((_, b) => bands[0].values.map((__, i) => bands.slice(0, b + 1).reduce((sum, band) => sum + band.values[i], 0)));
+  return (
+    <svg className="ask-area" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+      {bands.map((band, b) => {
+        const top = tops[b], floor = b ? tops[b - 1] : top.map(() => 0);
+        const line = top.map((v, i) => `${i ? "L" : "M"}${x(i)} ${y(v)}`).join("");
+        const back = floor.map((v, i) => `L${x(i)} ${y(v)}`).reverse().join("");
+        return (
+          <g key={band.color}>
+            <path d={`${line}${back}Z`} fill={band.color} opacity=".32" />
+            <path d={line} fill="none" stroke={band.color} strokeWidth="1.4" vectorEffect="non-scaling-stroke" />
+          </g>
+        );
+      })}
+    </svg>
+  );
+}
+
 function Typed({ text, start = 0, speed = 14 }: { text: string; start?: number; speed?: number }) {
   return (
     <>
@@ -417,6 +480,7 @@ export default function Askel({
   flow = false,
   sound = true,
   onCta,
+  buy,
 }: AskelProps) {
   const rootRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -722,13 +786,20 @@ export default function Askel({
               <a href="#how">How it works</a>
               <a href="#features">Features</a>
               <a href="#agents">Agents</a>
-              <a href="#pricing">Pricing</a>
+              <a href={L.pricing}>Pricing</a>
               <a href={L.changelog}>Changelog</a>
               <a href={L.help}>Help</a>
             </nav>
-            <button type="button" className="ask-pill ask-pill-w ask-navcta" onClick={() => press("start")}>
-              {navCta}
-            </button>
+            <div className="ask-navend">
+              {buy && (
+                <a className="ask-pill ask-pill-g ask-navcta ask-navbuy" href={buy.href}>
+                  {buy.nav ?? buy.label}
+                </a>
+              )}
+              <button type="button" className="ask-pill ask-pill-w ask-navcta" onClick={() => press("start")}>
+                {navCta}
+              </button>
+            </div>
           </header>
 
           <div className="ask-copy">
@@ -1015,6 +1086,146 @@ export default function Askel({
           </div>
         </section>
 
+        {/* ============================================================ 2b. activity monitor and context lens, side by side */}
+        <section id="monitor" className="ask-mon" data-sec="mon" data-stop="0" aria-label="Activity Monitor and Context Lens">
+          <p className="ask-kick ask-rv">Also in the notch</p>
+          <h2 className="ask-h2 ask-h2l ask-monh2 ask-rv" style={{ "--d": 1 } as CSSProperties}>
+            Your Mac and your agents, at a glance.
+          </h2>
+          <div className="ask-mong">
+            <article className="ask-monc ask-rv" style={{ "--d": 2 } as CSSProperties}>
+              <div
+                className="ask-monp"
+                role="img"
+                aria-label="An example: a CPU card with a chart of system and user load and four readings, beside a Memory card with a pressure chart and five readings"
+              >
+                <div className="ask-ptop">
+                  <span className="ask-dots">
+                    <i />
+                    <i />
+                    <i />
+                  </span>
+                  <span>Activity Monitor</span>
+                  <span className="ask-live">example</span>
+                </div>
+                <div className="ask-mcards">
+                  <div className="ask-mcard">
+                    <p className="ask-mhead">CPU</p>
+                    <Area
+                      bands={[
+                        { values: CPU_SYS, color: "#fa6661" },
+                        { values: CPU_USER, color: "#5ca8ff" },
+                      ]}
+                    />
+                    {CPU_ROWS.map(([name, value, ink]) => (
+                      <p key={name} className="ask-mrow">
+                        <span>
+                          {ink && <i style={{ "--c": ink } as CSSProperties} />}
+                          {name}
+                        </span>
+                        <b>{value}</b>
+                      </p>
+                    ))}
+                    <p className="ask-mlink">
+                      <svg viewBox="0 0 16 16" aria-hidden="true">
+                        <path d="M6.5 3.5H4A1.5 1.5 0 0 0 2.5 5v7A1.5 1.5 0 0 0 4 13.5h7a1.5 1.5 0 0 0 1.5-1.5V9.5M9 2.5h4.5V7M13.5 2.5 7.5 8.5" />
+                      </svg>
+                      Go to Activity Monitor
+                    </p>
+                  </div>
+                  <div className="ask-mcard">
+                    <p className="ask-mhead">
+                      Memory <em className="ok">Pressure: Normal</em>
+                    </p>
+                    <Area bands={[{ values: MEM_PRESSURE, color: "#54d178" }]} />
+                    {MEM_ROWS.map(([name, value]) => (
+                      <p key={name} className="ask-mrow">
+                        <span>{name}</span>
+                        <b>{value}</b>
+                      </p>
+                    ))}
+                  </div>
+                </div>
+              </div>
+              <h3 className="ask-mont">Activity Monitor</h3>
+              <p className="ask-monx">
+                CPU and memory, one click from the File tray. System and user load, memory pressure, and a shortcut to the
+                full Activity Monitor when a glance isn{"\u2019"}t enough.
+              </p>
+            </article>
+            <article className="ask-monc ask-rv" style={{ "--d": 3 } as CSSProperties}>
+              <div
+                className="ask-monp"
+                role="img"
+                aria-label="An example: a list of three projects with their agents and sessions, beside the selected project's usage: context used and remaining, and tokens over the last 5 hours and 7 days"
+              >
+                <div className="ask-ptop">
+                  <span className="ask-dots">
+                    <i />
+                    <i />
+                    <i />
+                  </span>
+                  <span>Context Lens</span>
+                  <span className="ask-live">example</span>
+                </div>
+                <div className="ask-mcards ask-mcards-s">
+                  <div className="ask-mcard">
+                    <p className="ask-mhead">
+                      AI activity <em>1,284,530 recorded tokens</em>
+                    </p>
+                    <ul className="ask-mproj">
+                      {AI_PROJECTS.map(([name, agents, sessions, on]) => (
+                        <li key={name} className={on ? "on" : ""}>
+                          <svg viewBox="0 0 16 16" aria-hidden="true">
+                            <path d="M1.5 4.2c0-.7.6-1.2 1.2-1.2h3l1.4 1.5h6.2c.7 0 1.2.5 1.2 1.2v6.1c0 .7-.5 1.2-1.2 1.2H2.7c-.6 0-1.2-.5-1.2-1.2V4.2Z" />
+                          </svg>
+                          <span>
+                            <b>{name}</b>
+                            <small>{agents}</small>
+                          </span>
+                          <em>{sessions}</em>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                  <div className="ask-mcard">
+                    <p className="ask-mhead">Usage</p>
+                    <p className="ask-mname">{AI_PROJECTS[0][0]}</p>
+                    <p className="ask-mpills">
+                      <span>Codex</span>
+                      <span className="on">Claude</span>
+                      <span>Chat</span>
+                    </p>
+                    {AI_ROWS.map(([name, value]) => (
+                      <p key={name} className="ask-mrow">
+                        <span>{name}</span>
+                        <b>{value}</b>
+                      </p>
+                    ))}
+                    <i className="ask-msep" />
+                    <p className="ask-mhead">Claude usage</p>
+                    {AI_USAGE.map(([name, total, split]) => (
+                      <div key={name} className="ask-muse">
+                        <p className="ask-mrow">
+                          <span>{name}</span>
+                          <b>{total}</b>
+                        </p>
+                        <small>{split}</small>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+              <h3 className="ask-mont">Context Lens</h3>
+              <p className="ask-monx">
+                See how full each agent{"\u2019"}s context is before it runs out. For every project: sessions, context used
+                and remaining, and Codex or Claude usage over the last 5 hours and 7 days, read from the agents{"\u2019"} own
+                records on your Mac.
+              </p>
+            </article>
+          </div>
+        </section>
+
         {/* ============================================================ 3. agents: one place to say yes */}
         <section id="agents" className="ask-band" data-sec="band" data-stop="0" aria-label="Agents">
           <div className="ask-bandbox">
@@ -1056,10 +1267,20 @@ export default function Askel({
             <div className="ask-endcard ask-rv" style={{ "--d": 1 } as CSSProperties}>
               <GlassSlide marks={PRICE.map(([n]) => n)} slides={PRICE.map(([, label]) => label)} autoplay={autoplay} sound={sound} />
             </div>
-            <div className="ask-rv" style={{ "--d": 2 } as CSSProperties}>
+            {/* the price in words, always visible: the slides above rotate */}
+            <p className="ask-price ask-rv" style={{ "--d": 2 } as CSSProperties}>
+              <b>$9.99 USD, paid once</b> after a free 7-day trial. All updates included, 1 Mac, 14-day refund.{" "}
+              <a href={L.pricing}>See pricing</a>
+            </p>
+            <div className="ask-endctas ask-rv" style={{ "--d": 2 } as CSSProperties}>
               <button type="button" className="ask-pill ask-pill-w ask-pill-l" onClick={() => press("start")}>
                 {cta}
               </button>
+              {buy && (
+                <a className="ask-pill ask-pill-o ask-pill-l" href={buy.href}>
+                  {buy.label}
+                </a>
+              )}
             </div>
           </div>
           <img className="ask-endimg" src={ridge} alt="" width={2000} height={273} loading="lazy" decoding="async" />
@@ -1068,9 +1289,12 @@ export default function Askel({
               <Mark className="ask-fmark" src={logo} /> {brand}
             </span>
             <nav aria-label="Footer">
-              <a href={L.privacy}>Privacy</a>
+              <a href={L.pricing}>Pricing</a>
               <a href={L.help}>Help</a>
               <a href={L.changelog}>Changelog</a>
+              <a href={L.terms}>Terms</a>
+              <a href={L.acceptableUse}>Acceptable Use</a>
+              <a href={L.privacy}>Privacy</a>
               <a href={L.github} {...EXT}>GitHub</a>
             </nav>
             <span className="ask-fcopy">&copy; 2026 {brand}</span>
@@ -1136,7 +1360,6 @@ const CSS = `
 
 /* ================================================= hero */
 .ask-hero{position:relative;height:76cqi;min-height:760px;overflow:hidden;--p:0}
-.ask-flow .ask-hero{min-height:100svh}
 .ask-sky{position:absolute;inset:-4cqi 0 0;pointer-events:none;
   background:radial-gradient(70% 45% at 86% 46%,rgba(236,237,233,.75),transparent 70%),
     linear-gradient(180deg,#8ea4b9 0%,#98adc0 12%,#a6b8c9 24%,#b6c4d0 34%,#c8d0d7 42%,#d4d9dc 48%,#dcdfdf 54%,#e1e2df 70%,#e3e3df 100%);
@@ -1154,7 +1377,11 @@ const CSS = `
 .ask-links a{white-space:nowrap;transition:color .2s}
 .ask-links a:hover{color:#fff}
 .ask-navcta{height:max(28px,2.15cqi);font-size:max(11px,.76cqi)}
+.ask-navend{display:flex;align-items:center;gap:max(8px,.55cqi)}
 /* frosted beside the white Download: dark ink on a light veil keeps it readable on the sky */
+.ask-pill-g{background:rgba(255,255,255,.3);color:#1d2b3a;box-shadow:inset 0 0 0 1px rgba(255,255,255,.7);-webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px)}
+.ask-pill-g:hover{background:rgba(255,255,255,.48)}
+.ask-pill-g:focus-visible,.ask-navcta:focus-visible{outline:2px solid #fff;outline-offset:2px}
 .ask-copy{position:absolute;left:0;right:0;top:10.4cqi;display:flex;flex-direction:column;align-items:center;z-index:3;text-align:center;
   transform:translate3d(0,calc(var(--p)*-6cqi),0);opacity:calc(1 - var(--p)*1.6)}
 .ask-h1{display:flex;flex-direction:column;align-items:center;color:#fff;font-weight:500;font-size:7.15cqi;line-height:.9;letter-spacing:-.062em;text-shadow:0 .2cqi 2cqi rgba(70,90,110,.12)}
@@ -1178,6 +1405,8 @@ const CSS = `
 
 /* the stage: far hills, window, near hills, fog; all sized to the photo */
 .ask-stage{position:absolute;left:0;width:100%;top:41cqi;aspect-ratio:1200/420;container-type:inline-size;z-index:2;--u:1cqi}
+/* in flow the hero is at least a screen tall: keep the hills on its floor, or the window's foot shows under them */
+.ask-flow .ask-stage{top:auto;bottom:0}
 .ask-stage::after{content:"";position:absolute;left:0;right:0;bottom:0;height:30%;z-index:3;pointer-events:none;
   background:linear-gradient(180deg,rgba(246,245,241,0) 0%,rgba(246,245,241,.05) 12%,rgba(246,245,241,.16) 26%,rgba(246,245,241,.36) 42%,rgba(246,245,241,.62) 58%,rgba(246,245,241,.84) 74%,#f6f5f1 92%)}
 .ask-far{position:absolute;left:0;top:0;width:100%;height:auto;transform:translate3d(0,calc(var(--p)*6cqi),0);
@@ -1465,6 +1694,48 @@ const CSS = `
 .ask-util b{margin-top:auto;padding-top:calc(var(--v)*.6);font-weight:500;font-size:calc(var(--v)*.98);color:#fff}
 .ask-util span{margin-top:calc(var(--v)*.15);font-size:calc(var(--v)*.78);color:#8d8d8d;font-variant-numeric:tabular-nums}
 
+/* ================================================= 2b. activity monitor and context lens */
+.ask-mon{position:relative;background:#fff;padding:0 8.33cqi 8cqi;--p:.5}
+.ask-monh2{max-width:38cqi}
+.ask-mong{display:grid;grid-template-columns:1fr 1fr;gap:2.4cqi;margin-top:3.6cqi}
+.ask-monc{display:flex;flex-direction:column;min-width:0}
+.ask-monp{--v:1cqi;--u:1cqi;flex:1;display:flex;flex-direction:column;border-radius:1.2cqi;background:var(--ask-win);color:#e6e6e6;padding:1.1cqi 1.6cqi 1.6cqi;box-shadow:0 2.4cqi 5cqi rgba(20,30,40,.16)}
+.ask-mcards{flex:1;display:grid;grid-template-columns:1fr 1fr;gap:calc(var(--v)*.8);margin-top:calc(var(--v)*1.2)}
+.ask-mcard{min-width:0;display:flex;flex-direction:column;gap:calc(var(--v)*.6);padding:calc(var(--v)*1);border-radius:calc(var(--v)*.9);background:#1f1f1f}
+.ask-mhead{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:baseline;gap:0 calc(var(--v)*.6);font-size:max(10px,calc(var(--v)*.9));font-weight:500;color:#9a9a9a}
+.ask-mhead em{font-style:normal;font-weight:400;font-size:max(9px,calc(var(--v)*.72));color:#757575}
+.ask-mhead em.ok{color:#54d178}
+.ask-area{display:block;flex:1 1 calc(var(--v)*4.4);width:100%;min-height:calc(var(--v)*4.4);border-radius:calc(var(--v)*.4);background:rgba(255,255,255,.035)}
+.ask-mrow{display:flex;justify-content:space-between;align-items:baseline;gap:calc(var(--v)*.8);font-size:max(10px,calc(var(--v)*.84));color:#a8a8a8}
+.ask-mrow b{font-weight:500;color:#f2f2f2;font-variant-numeric:tabular-nums;text-align:right}
+.ask-mrow i{display:inline-block;width:calc(var(--v)*.56);height:calc(var(--v)*.56);margin-right:calc(var(--v)*.45);border-radius:calc(var(--v)*.14);background:var(--c)}
+.ask-mlink{display:flex;align-items:center;gap:calc(var(--v)*.45);margin-top:auto;padding-top:calc(var(--v)*.3);font-size:max(10px,calc(var(--v)*.8));font-weight:500;color:#7fb0ff}
+.ask-mlink svg{flex:none;width:calc(var(--v)*.95);height:calc(var(--v)*.95);fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round}
+.ask-mproj{display:grid;gap:calc(var(--v)*.4)}
+.ask-mproj li{display:grid;grid-template-columns:auto 1fr auto;align-items:center;gap:calc(var(--v)*.6);padding:calc(var(--v)*.55) calc(var(--v)*.65);border-radius:calc(var(--v)*.7);background:rgba(255,255,255,.04)}
+.ask-mproj li.on{background:rgba(63,128,255,.2)}
+.ask-mproj svg{width:calc(var(--v)*1.15);height:calc(var(--v)*1.15);fill:#7a7a7a}
+.ask-mproj li.on svg{fill:#7fb0ff}
+.ask-mproj span{min-width:0;display:grid;gap:calc(var(--v)*.1)}
+.ask-mproj b{font-weight:500;font-size:max(10px,calc(var(--v)*.86));color:#f2f2f2;overflow-wrap:anywhere}
+.ask-mproj small,.ask-mproj em{font-style:normal;font-size:max(9px,calc(var(--v)*.74));color:#8a8a8a}
+.ask-mname{font-weight:500;font-size:max(11px,calc(var(--v)*.98));color:#fff}
+.ask-mpills{display:flex;flex-wrap:wrap;gap:calc(var(--v)*.4)}
+.ask-mpills span{padding:calc(var(--v)*.25) calc(var(--v)*.7);border-radius:99px;background:rgba(255,255,255,.06);font-size:max(9px,calc(var(--v)*.76));font-weight:500;color:#8a8a8a}
+.ask-mpills span.on{background:rgba(63,128,255,.26);color:#fff}
+.ask-msep{display:block;height:1px;background:var(--ask-line)}
+.ask-muse{display:grid;gap:calc(var(--v)*.15)}
+.ask-muse small{font-size:max(9px,calc(var(--v)*.7));color:#757575;font-variant-numeric:tabular-nums}
+.ask-mont{margin:2.2cqi 0 0;font-weight:500;font-size:1.75cqi;line-height:1.1;letter-spacing:-.035em;color:#111}
+.ask-monx{margin:.7cqi 0 0;max-width:36cqi;font-size:max(13px,1.1cqi);line-height:1.45;color:#5d5d5a}
+/* between phone and laptop the two panels stack, so each keeps room for its two cards */
+@container ask (max-width: 900px){
+  .ask-mong{grid-template-columns:1fr;gap:5cqi}
+  .ask-monp{--v:1.75cqi;flex:none}
+  .ask-mont{font-size:2.6cqi}
+  .ask-monx{max-width:60cqi}
+}
+
 /* ================================================= 3. number band */
 .ask-band{position:relative;background:var(--ask-paper);padding:6cqi 8.33cqi;--p:.5}
 .ask-bandbox{position:relative;height:40cqi;border-radius:.5cqi;overflow:hidden;color:#fff;isolation:isolate}
@@ -1492,7 +1763,13 @@ const CSS = `
 .ask-fogend{left:-30%;top:auto;bottom:16%;width:90%;height:24%}
 .ask-endc{position:absolute;left:0;right:0;top:16%;display:flex;flex-direction:column;align-items:center;z-index:2}
 /* the pricing card keeps its own proportions and is scaled whole to the room there is, so its lines wrap the same everywhere */
+.ask-endctas{display:flex;flex-wrap:wrap;justify-content:center;gap:0 .7cqi}
+.ask-endctas .ask-pill-o{color:#2f4257;box-shadow:inset 0 0 0 1px rgba(47,66,87,.6)}
+.ask-endctas .ask-pill-o:hover{color:#1d2b3a;box-shadow:inset 0 0 0 1px rgba(29,43,58,.85)}
 .ask-endcard{width:370px;margin-top:2.8cqi;zoom:1.15}
+.ask-price{margin:1.6cqi auto 0;max-width:min(92%,44em);font-size:max(13px,.9cqi);line-height:1.5;color:#2f4257;text-align:center;text-wrap:balance}
+.ask-price b{font-weight:600;color:#1d2b3a}
+.ask-price a{color:#1d2b3a;text-decoration:underline;text-underline-offset:3px;white-space:nowrap}
 @container ask (min-width: 1500px){.ask-endcard{zoom:1.4}}
 @container ask (max-width: 640px){.ask-endcard{zoom:1}}
 @container ask (max-width: 456px){.ask-endcard{zoom:.94}}
@@ -1520,8 +1797,9 @@ const CSS = `
   .ask-brand b{font-size:4.4cqi}
   .ask-links{display:none}
   .ask-navcta{height:8.6cqi;font-size:3.3cqi;padding:0 4cqi}
+  .ask-navbuy{display:none}
   .ask-copy{position:relative;top:auto;padding-top:31cqi}
-  .ask-flow .ask-hero{display:flex;flex-direction:column}
+  .ask-flow .ask-hero{display:flex;flex-direction:column;min-height:100svh}
   .ask-flow .ask-stage{flex:none;margin-top:auto}
   .ask-flow .ask-copy{margin-bottom:6cqi}
   .ask-h1{font-size:14.6cqi;line-height:.92}
@@ -1532,6 +1810,7 @@ const CSS = `
   .ask-sub{max-width:84cqi;font-size:4cqi;margin-top:6cqi}
   .ask-br{display:none}
   .ask-ctas{margin-top:6cqi;gap:2.4cqi}
+  .ask-endctas{gap:0 2.4cqi}
   .ask-ctas .ask-pill{height:10.6cqi;font-size:3.6cqi;padding:0 5cqi}
   .ask-stage{position:relative;top:auto;left:-38cqi;width:176cqi;margin-top:6cqi;--u:1.42cqi}
   .ask-side{display:none}
@@ -1595,6 +1874,15 @@ const CSS = `
   .ask-cith b{font-size:15cqi}
   .ask-spark{height:28cqi;margin-top:4cqi}
   .ask-cits{font-size:3cqi;gap:4cqi;margin-top:4cqi;flex-wrap:wrap}
+  .ask-mon{padding:0 5cqi 16cqi}
+  .ask-monh2{max-width:none}
+  .ask-mong{gap:11cqi;margin-top:8cqi}
+  .ask-monp{--v:2.9cqi;--u:3.3cqi;border-radius:4cqi;padding:4cqi 4cqi 4cqi}
+  .ask-monp .ask-ptop{font-size:3.2cqi;gap:2.4cqi;padding-bottom:3.4cqi}
+  .ask-monp .ask-live{font-size:2.8cqi;gap:1.2cqi}
+  .ask-mont{margin-top:5.5cqi;font-size:6cqi}
+  .ask-monx{margin-top:2cqi;max-width:none;font-size:3.9cqi}
+  .ask-mcards-s{grid-template-columns:1fr}
   .ask-band{padding:4cqi 4cqi}
   .ask-bandbox{height:auto;border-radius:2cqi}
   .ask-sky3{background:linear-gradient(180deg,#8299ae 0%,#8fa5b9 40%,#9aaebf 70%,#a9b9c7 100%)}
@@ -1614,7 +1902,8 @@ const CSS = `
   .ask-endimg{left:-90%;width:280%;bottom:0}
   .ask-foot{left:5cqi;right:5cqi;bottom:4cqi;font-size:3cqi;flex-wrap:wrap;gap:1cqi 3cqi}
   .ask-fcopy{display:none}
-  .ask-foot nav{gap:4.4cqi}
+  .ask-foot nav{flex-wrap:wrap;gap:1.6cqi 4.4cqi}
+  .ask-foot nav a{white-space:nowrap}
   .ask-fmark{width:4cqi}
   .ask-fmark.ask-logo{width:6.6cqi;margin:-1.2cqi -.8cqi -1.2cqi -1.6cqi}
 }
