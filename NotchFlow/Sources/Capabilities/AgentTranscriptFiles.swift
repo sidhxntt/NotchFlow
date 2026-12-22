@@ -109,6 +109,23 @@ public enum AgentTranscriptFiles {
         return results.sorted { $0.modifiedAt > $1.modifiedAt }
     }
 
+    /// Reads a transcript: the whole file, or with `tail` its last `limit`
+    /// bytes (the whole file when it is smaller than that).
+    ///
+    /// The scanner's own copy of this seeked to the end to learn the size and
+    /// only moved back when the file was larger than `limit`. A smaller file was
+    /// then read from its end and came back empty, so every short session read
+    /// as no completion and no context: a finished two-second Codex run showed
+    /// "Working, 0 / 200k" and turned "Closed" at the stall time.
+    public static func read(_ url: URL, limit: Int, tail: Bool) -> Data? {
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
+        defer { try? handle.close() }
+        if tail, let size = try? handle.seekToEnd() {
+            try? handle.seek(toOffset: size > UInt64(limit) ? size - UInt64(limit) : 0)
+        }
+        return try? handle.readToEnd()
+    }
+
     private static func effectiveTimestamp(fileModifiedAt: Date, recordTimestamp: Date?, now: Date) -> Date {
         let mtime = min(fileModifiedAt, now)
         guard let recordTimestamp else { return mtime }

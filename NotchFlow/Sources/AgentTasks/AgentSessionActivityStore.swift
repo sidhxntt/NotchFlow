@@ -554,6 +554,9 @@ final class AgentSessionActivityStore: ObservableObject {
         let autoApprovals: Bool
         /// A `codex exec` or MCP-served run, not a person in a session.
         let background: Bool
+        /// Started by NotchFlow's own app-server client; its task card stands
+        /// for it, so the roster leaves it out. Usage still counts it.
+        let launchedByNotchFlow: Bool
     }
 
     /// Parsed rollouts, keyed by path and invalidated by size and modification
@@ -652,7 +655,8 @@ final class AgentSessionActivityStore: ObservableObject {
             autoApprovals: AgentAutoModePolicy.isCodexAutoReview(
                 CodexTranscriptStatus.approvalsReviewer(in: tailEntries)),
             background: AgentSessionOrigin.isBackgroundCodex(source: meta["source"],
-                                                             originator: string(meta["originator"])))
+                                                             originator: string(meta["originator"])),
+            launchedByNotchFlow: AgentSessionOrigin.isNotchFlowCodex(originator: string(meta["originator"])))
 
         codexFactsLock.lock()
         codexFactsCache[url.path] = (stamp, facts)
@@ -663,10 +667,12 @@ final class AgentSessionActivityStore: ObservableObject {
     private nonisolated static func parseCodex(_ url: URL, modifiedAt: Date,
                                                 cacheModifiedAt: Date, now: Date) -> CodexRecord? {
         guard let facts = codexFacts(url, modifiedAt: cacheModifiedAt) else { return nil }
-        // Only sessions someone is working in, in a folder of their own. A
-        // sub-agent is kept here for the hierarchy and judged by its parent.
+        // Only sessions someone is working in, in a folder of their own, and
+        // not NotchFlow's own runs, which have their task card. A sub-agent is
+        // kept here for the hierarchy and judged by its parent.
         guard facts.identity.isSubagent
-                || (!facts.background && AgentSessionOrigin.isUserFolder(facts.cwd)) else { return nil }
+                || (!facts.background && !facts.launchedByNotchFlow
+                    && AgentSessionOrigin.isUserFolder(facts.cwd)) else { return nil }
         let identity = facts.identity
         let id = identity.id
         let used = facts.used
@@ -900,9 +906,7 @@ final class AgentSessionActivityStore: ObservableObject {
         )
     }
     private nonisolated static func read(_ url: URL, limit: Int, tail: Bool) -> Data? {
-        guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }; defer { try? handle.close() }
-        if tail, let size = try? handle.seekToEnd(), size > UInt64(limit) { try? handle.seek(toOffset: size - UInt64(limit)) }
-        return try? handle.readToEnd()
+        AgentTranscriptFiles.read(url, limit: limit, tail: tail)
     }
     private nonisolated static func lines(_ data: Data) -> [[String: Any]] { String(decoding: data, as: UTF8.self).split(separator: "\n").compactMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any] } }
     private nonisolated static func string(_ value: Any?) -> String? { guard let value = value as? String else { return nil }; let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines); return trimmed.isEmpty ? nil : trimmed }

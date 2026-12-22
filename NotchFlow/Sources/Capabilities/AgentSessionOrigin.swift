@@ -31,6 +31,15 @@ public enum AgentSessionOrigin {
         return originator?.lowercased() == "codex_exec"
     }
 
+    /// A Codex session NotchFlow itself started through the app-server, which
+    /// names its client "NotchFlow" (written as the rollout's `originator`,
+    /// with `source: "vscode"`). Its task card is the run's place in the Agent
+    /// tab; opening a finished run removes that card on purpose, and the
+    /// scanned copy of the same rollout used to take its place.
+    public static func isNotchFlowCodex(originator: String?) -> Bool {
+        originator?.lowercased() == "notchflow"
+    }
+
     /// Whether a Codex rollout's usage belongs in Stats' token figure.
     ///
     /// The roster's rule, with one exemption that applies to usage only:

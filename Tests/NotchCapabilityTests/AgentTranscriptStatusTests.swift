@@ -652,3 +652,73 @@ func onlyUserFoldersCount() {
     #expect(!AgentSessionOrigin.isUserFolder(nil, home: home))
     #expect(!AgentSessionOrigin.isUserFolder("  ", home: home))
 }
+
+// MARK: - UAT-03: a short NotchFlow Codex run
+
+/// The records a two-second `run pwd` task wrote through Codex 0.179's
+/// app-server, with private text removed. The file is far below the scanner's
+/// 1 MB tail window, which is the case that used to read back empty.
+private func shortCodexRollout() -> String {
+    let usage: [String: Any] = ["input_tokens": 15521, "cached_input_tokens": 15390,
+                                "cache_write_input_tokens": 98, "output_tokens": 16,
+                                "reasoning_output_tokens": 0, "total_tokens": 15537]
+    let records: [[String: Any]] = [
+        ["timestamp": "2026-12-22T12:52:14.080Z", "type": "session_meta",
+         "payload": ["id": "01a29dcf-3767-7a91-b7a3-7cd65f083ae2",
+                     "session_id": "01a29dcf-3767-7a91-b7a3-7cd65f083ae2",
+                     "cwd": "/Users/someone/Desktop/Project", "originator": "NotchFlow",
+                     "source": "vscode", "cli_version": "0.179.0"]],
+        ["timestamp": "2026-12-22T12:52:14.082Z", "type": "event_msg",
+         "payload": ["type": "task_started"]],
+        ["timestamp": "2026-12-22T12:52:15.012Z", "type": "turn_context",
+         "payload": ["cwd": "/Users/someone/Desktop/Project", "approvals_reviewer": "auto_review"]],
+        ["timestamp": "2026-12-22T12:52:18.134Z", "type": "token_usage_record",
+         "payload": ["model": "gpt-5.6-luna", "usage": usage]],
+        ["timestamp": "2026-12-22T12:52:18.135Z", "type": "event_msg",
+         "payload": ["type": "token_count",
+                     "info": ["last_token_usage": usage, "total_token_usage": usage,
+                              "model_context_window": 258400]]],
+        ["timestamp": "2026-12-22T12:52:18.887Z", "type": "event_msg",
+         "payload": ["type": "task_complete", "last_agent_message": "/Users/someone/Desktop/Project",
+                     "duration_ms": 4811]],
+    ]
+    return records.map { String(decoding: try! JSONSerialization.data(withJSONObject: $0), as: UTF8.self) }
+        .joined(separator: "\n") + "\n"
+}
+
+@Test("a rollout smaller than the tail window is read whole, so a finished run reads Done with its context")
+func shortRolloutTailReadsWhole() throws {
+    let url = FileManager.default.temporaryDirectory
+        .appendingPathComponent("uat03-\(UUID().uuidString).jsonl")
+    try shortCodexRollout().write(to: url, atomically: true, encoding: .utf8)
+    defer { try? FileManager.default.removeItem(at: url) }
+
+    let tail = try #require(AgentTranscriptFiles.read(url, limit: 1024 * 1024, tail: true))
+    let entries = String(decoding: tail, as: UTF8.self).split(separator: "\n")
+        .compactMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any] }
+    #expect(entries.count == 6)
+    let signals = CodexTranscriptStatus.signals(in: entries)
+    #expect(signals.completed)
+    #expect(!signals.aborted)
+    let context = try #require(CodexTranscriptContext.latest(in: tail))
+    #expect(context.used == 15537)
+    #expect(context.window == 258400)
+}
+
+@Test("a rollout larger than the tail window reads only its last bytes")
+func longRolloutTailReadsTheEnd() throws {
+    let url = FileManager.default.temporaryDirectory
+        .appendingPathComponent("uat03-long-\(UUID().uuidString).jsonl")
+    try (String(repeating: "x", count: 100) + "END").write(to: url, atomically: true, encoding: .utf8)
+    defer { try? FileManager.default.removeItem(at: url) }
+    let tail = try #require(AgentTranscriptFiles.read(url, limit: 3, tail: true))
+    #expect(String(decoding: tail, as: UTF8.self) == "END")
+}
+
+@Test("Codex runs NotchFlow started are recognised by their originator")
+func notchFlowCodexRunsAreRecognised() {
+    #expect(AgentSessionOrigin.isNotchFlowCodex(originator: "NotchFlow"))
+    #expect(!AgentSessionOrigin.isNotchFlowCodex(originator: "codex-tui"))
+    #expect(!AgentSessionOrigin.isNotchFlowCodex(originator: "Codex Desktop"))
+    #expect(!AgentSessionOrigin.isNotchFlowCodex(originator: nil))
+}
