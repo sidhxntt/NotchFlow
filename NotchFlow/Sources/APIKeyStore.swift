@@ -81,10 +81,13 @@ enum APIKeyStore {
     }
 
     /// Save (or clear, when empty) the user's key for `provider` in Keychain.
-    static func save(_ key: String, for provider: Provider) {
+    /// Returns whether the Keychain accepted the change, so Settings never says
+    /// "Saved" (or "removed") for a write that didn't happen.
+    @discardableResult
+    static func save(_ key: String, for provider: Provider) -> Bool {
         let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { delete(provider); return }
-        _ = writeSecret(trimmed, forKey: defaultsKey(for: provider))
+        guard !trimmed.isEmpty else { return delete(provider) }
+        return writeSecret(trimmed, forKey: defaultsKey(for: provider))
     }
 
     // MARK: - Auxiliary (non-provider) service keys
@@ -125,13 +128,14 @@ enum APIKeyStore {
     static var exaActive: Bool { currentExaKey() != nil }
 
     /// Save (or clear, when empty) the user's Exa key in Keychain.
-    static func saveExaKey(_ key: String) {
+    /// Returns whether the Keychain accepted the change.
+    @discardableResult
+    static func saveExaKey(_ key: String) -> Bool {
         let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty {
-            _ = deleteSecret(forKey: exaDefaultsKey)
-        } else {
-            _ = writeSecret(trimmed, forKey: exaDefaultsKey)
+            return deleteSecret(forKey: exaDefaultsKey)
         }
+        return writeSecret(trimmed, forKey: exaDefaultsKey)
     }
 
     // Keenable is an optional standalone search backend (`KeenableSearchProvider`).
@@ -142,7 +146,8 @@ enum APIKeyStore {
     private static let keenableEnvVar = "KEENABLE_API_KEY"
 
     /// The effective Keenable key right now: `KEENABLE_API_KEY` env var → stored
-    /// entry. `nil` when neither is set — then Keenable runs on its key-free tier.
+    /// entry. `nil` when neither is set — then Keenable is inactive (its HTTP API
+    /// has no key-free tier) and the provider's own search runs instead.
     static func currentKeenableKey() -> String? {
         if let env = ProcessInfo.processInfo.environment[keenableEnvVar],
            !env.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -166,13 +171,14 @@ enum APIKeyStore {
     }
 
     /// Save (or clear, when empty) the user's Keenable key in Keychain.
-    static func saveKeenableKey(_ key: String) {
+    /// Returns whether the Keychain accepted the change.
+    @discardableResult
+    static func saveKeenableKey(_ key: String) -> Bool {
         let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty {
-            _ = deleteSecret(forKey: keenableDefaultsKey)
-        } else {
-            _ = writeSecret(trimmed, forKey: keenableDefaultsKey)
+            return deleteSecret(forKey: keenableDefaultsKey)
         }
+        return writeSecret(trimmed, forKey: keenableDefaultsKey)
     }
 
     /// Whether Keenable search is active (a key is available from env or Settings).
@@ -205,13 +211,14 @@ enum APIKeyStore {
         return env?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
     }
 
-    static func saveAnySearchKey(_ key: String) {
+    /// Returns whether the Keychain accepted the change.
+    @discardableResult
+    static func saveAnySearchKey(_ key: String) -> Bool {
         let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty {
-            _ = deleteSecret(forKey: anySearchDefaultsKey)
-        } else {
-            _ = writeSecret(trimmed, forKey: anySearchDefaultsKey)
+            return deleteSecret(forKey: anySearchDefaultsKey)
         }
+        return writeSecret(trimmed, forKey: anySearchDefaultsKey)
     }
 
     /// Which web-search backend the user picks. Like the model picker, you choose
@@ -363,8 +370,9 @@ enum APIKeyStore {
         return key
     }
 
-    private static func delete(_ provider: Provider) {
-        _ = deleteSecret(forKey: defaultsKey(for: provider))
+    @discardableResult
+    private static func delete(_ provider: Provider) -> Bool {
+        deleteSecret(forKey: defaultsKey(for: provider))
     }
 
     private static func readSecret(forKey key: String) -> String? {
