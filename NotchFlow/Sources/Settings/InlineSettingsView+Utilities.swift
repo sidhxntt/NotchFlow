@@ -119,6 +119,16 @@ extension InlineSettingsView {
                 .captionLabel()
             clipboardHistoryRow
             clipboardLimitRow
+            // Moved here from Chat: copy sensing, the selected-text read and
+            // the note destination all keep working with Agentic mode off,
+            // when the Chat page isn't offered, and Quick note files through
+            // the same destination.
+            Text("Capture")
+                .captionLabel()
+                .padding(.top, 2)
+            copySenseRow
+            selectionContextRow
+            noteDestinationRow
             Text("Focus timer")
                 .captionLabel()
                 .padding(.top, 2)
@@ -128,7 +138,7 @@ extension InlineSettingsView {
                 .captionLabel()
                 .padding(.top, 2)
             fileTrayRow
-            Text("Calendar")
+            Text("Weather")
                 .captionLabel()
                 .padding(.top, 2)
             temperatureUnitRow
@@ -141,8 +151,7 @@ extension InlineSettingsView {
             Text("Converter")
                 .captionLabel()
                 .padding(.top, 2)
-            converterCategoriesRow
-            converterCategoryRow
+            converterRows
             currencyRatesRow
             Text("Quick actions")
                 .captionLabel()
@@ -155,7 +164,7 @@ extension InlineSettingsView {
     /// by the store's ring buffer — it simply had no control.
     private var clipboardLimitRow: some View {
         settingRow(label: "Keep the last",
-                   info: "How many clipboard entries are retained. Older ones fall off the end; pinned ones stay, also after a restart.",
+                   info: "How many clipboard entries are retained. Older ones fall off the end; pinned ones stay. Only pinned text is kept after a restart; pinned images and files are not.",
                    aligned: true) {
             GlassMenu(title: "\(clipboardLimit) items") {
                 ForEach(Self.clipboardLimitChoices, id: \.self) { limit in
@@ -170,11 +179,16 @@ extension InlineSettingsView {
             .disabled(!clipboardHistory.isEnabled)
             .opacity(clipboardHistory.isEnabled ? 1 : 0.45)
 
-            if !clipboardHistory.items.isEmpty {
-                SettingActionButton(title: clipboardHistory.items.count == 1
-                    ? "Clear 1 item" : "Clear \(clipboardHistory.items.count) items") {
+            // Pins are kept on purpose, so a one-click clear with no confirmation
+            // must not take them too: it clears the unpinned entries and says so.
+            let unpinned = clipboardHistory.items.filter { !$0.isPinned }.count
+            if unpinned > 0 {
+                SettingActionButton(title: unpinned == 1
+                    ? "Clear 1 unpinned" : "Clear \(unpinned) unpinned") {
                     Haptics.levelChange()
-                    clipboardHistory.clearHistory()
+                    for item in clipboardHistory.items where !item.isPinned {
+                        clipboardHistory.remove(item)
+                    }
                 }
             }
         }
@@ -187,7 +201,8 @@ extension InlineSettingsView {
                    info: "How long one Pomodoro runs. Changing it while a block is live rebases the remaining time.",
                    aligned: true) {
             GlassMenu(title: PomodoroDurationPresets.label(for: focusTimer.focusMinutes)) {
-                ForEach(PomodoroDurationPresets.focus, id: \.self) { minutes in
+                ForEach(Self.durationChoices(PomodoroDurationPresets.focus,
+                                             current: focusTimer.focusMinutes), id: \.self) { minutes in
                     Button { focusTimer.focusMinutes = minutes } label: {
                         menuOption(PomodoroDurationPresets.label(for: minutes),
                                    selected: minutes == focusTimer.focusMinutes)
@@ -202,7 +217,8 @@ extension InlineSettingsView {
                    info: "How long the break between focus blocks runs.",
                    aligned: true) {
             GlassMenu(title: PomodoroDurationPresets.label(for: focusTimer.breakMinutes)) {
-                ForEach(PomodoroDurationPresets.breakTime, id: \.self) { minutes in
+                ForEach(Self.durationChoices(PomodoroDurationPresets.breakTime,
+                                             current: focusTimer.breakMinutes), id: \.self) { minutes in
                     Button { focusTimer.breakMinutes = minutes } label: {
                         menuOption(PomodoroDurationPresets.label(for: minutes),
                                    selected: minutes == focusTimer.breakMinutes)
@@ -212,12 +228,18 @@ extension InlineSettingsView {
         }
     }
 
+    /// The presets, plus the stored value when it is not one of them (set from
+    /// the overlay's own pickers), so the menu always checks what is in effect.
+    private static func durationChoices(_ presets: [Int], current: Int) -> [Int] {
+        presets.contains(current) ? presets : (presets + [current]).sorted()
+    }
+
     /// The tray keeps whatever was dropped on it across relaunches, which is the
     /// point — but that also means it is the one Utilities surface that can
     /// quietly accumulate. This says what is in it and empties it.
     private var fileTrayRow: some View {
         settingRow(label: "Held items",
-                   info: "Files dropped on the notch stay in the tray until removed. Clearing also deletes anything Notch staged itself.",
+                   info: "Files dropped on the notch stay in the tray until removed. Clearing also deletes anything NotchFlow staged itself.",
                    aligned: true) {
             Text(capabilities.shelfItems.isEmpty
                      ? "Empty"
@@ -327,60 +349,81 @@ extension InlineSettingsView {
 
     // MARK: Converter
 
+    /// The two converter rows share one piece of state, so hiding a family in
+    /// the chips updates the "Opens on" menu at once rather than on the next
+    /// visit.
+    private var converterRows: some View {
+        SettingsLocalState(UserDefaults.standard.string(forKey: ConverterCategoryVisibility.hiddenKey) ?? "") { hidden in
+            VStack(alignment: .leading, spacing: 14) {
+                converterCategoriesRow(hidden)
+                converterCategoryRow(hiddenRaw: hidden.wrappedValue)
+            }
+        }
+    }
+
     /// Which unit families the Converter's strip shows — the same chip control as
     /// the Utilities strip below, for the same reason: it edits a row of chips.
-    private var converterCategoriesRow: some View {
-        SettingsLocalState(UserDefaults.standard.string(forKey: ConverterCategoryVisibility.hiddenKey) ?? "") { hidden in
-            VStack(alignment: .leading, spacing: 8) {
-                settingLabel("Convert between",
-                             info: "Pick the kinds of units the Converter offers. Hide the ones you never use; at least one stays on.")
-                FlowLayout(hSpacing: 6, vSpacing: 6) {
-                    ForEach(ConversionCategory.allCases) { category in
-                        let shown = ConverterCategoryVisibility.visible(hiddenRaw: hidden.wrappedValue).contains(category)
-                        Button {
-                            Haptics.levelChange()
-                            guard let next = ConverterCategoryVisibility.setting(category, visible: !shown,
-                                                                                 in: hidden.wrappedValue) else { return }
-                            hidden.wrappedValue = next
-                            UserDefaults.standard.set(next, forKey: ConverterCategoryVisibility.hiddenKey)
-                        } label: {
-                            HStack(spacing: 5) {
-                                Image(systemName: category.symbolName)
-                                    .font(.sf(10, weight: .semibold))
-                                Text(category.title)
-                                    .font(.sf(11.5, weight: .medium))
-                                    .lineLimit(1)
-                            }
-                            .foregroundStyle(shown ? Tokens.text1 : Tokens.text4)
-                            .padding(.vertical, 6)
-                            .padding(.horizontal, 10)
-                            .background(Capsule().fill(.white.opacity(shown ? 0.10 : 0.03)))
-                            .overlay(Capsule().strokeBorder(.white.opacity(shown ? 0.16 : 0.07), lineWidth: 0.5))
-                            .contentShape(Capsule())
+    private func converterCategoriesRow(_ hidden: Binding<String>) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            settingLabel("Convert between",
+                         info: "Pick the kinds of units the Converter offers. Hide the ones you never use; at least one stays on.")
+            FlowLayout(hSpacing: 6, vSpacing: 6) {
+                ForEach(ConversionCategory.allCases) { category in
+                    let shown = ConverterCategoryVisibility.visible(hiddenRaw: hidden.wrappedValue).contains(category)
+                    Button {
+                        Haptics.levelChange()
+                        guard let next = ConverterCategoryVisibility.setting(category, visible: !shown,
+                                                                             in: hidden.wrappedValue) else { return }
+                        hidden.wrappedValue = next
+                        UserDefaults.standard.set(next, forKey: ConverterCategoryVisibility.hiddenKey)
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: category.symbolName)
+                                .font(.sf(10, weight: .semibold))
+                            Text(category.title)
+                                .font(.sf(11.5, weight: .medium))
+                                .lineLimit(1)
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(category.title)
-                        .accessibilityAddTraits(shown ? .isSelected : [])
+                        .foregroundStyle(shown ? Tokens.text1 : Tokens.text4)
+                        .padding(.vertical, 6)
+                        .padding(.horizontal, 10)
+                        .background(Capsule().fill(.white.opacity(shown ? 0.10 : 0.03)))
+                        .overlay(Capsule().strokeBorder(.white.opacity(shown ? 0.16 : 0.07), lineWidth: 0.5))
+                        .contentShape(Capsule())
                     }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(category.title)
+                    .accessibilityValue(shown ? "Shown" : "Hidden")
+                    .accessibilityAddTraits(shown ? .isSelected : [])
                 }
             }
         }
     }
 
-    /// The Converter reopens on whatever was used last; this picks the family it
-    /// starts in, resetting the pair to that family's everyday default.
-    private var converterCategoryRow: some View {
-        SettingsLocalState(ConverterSelection.load(visible: ConverterCategoryVisibility.visible()).category) { category in
+    /// The family the Converter starts in. Stored under its own key
+    /// (`ConverterStartCategory`) — it used to write the overlay's last-used
+    /// selection, which the overlay overwrote the moment it was used. "Last used"
+    /// is the default: reopen where you left off.
+    private func converterCategoryRow(hiddenRaw: String) -> some View {
+        let visible = ConverterCategoryVisibility.visible(hiddenRaw: hiddenRaw)
+        return SettingsLocalState(ConverterStartCategory.current) { start in
+            let effective = start.wrappedValue.flatMap { visible.contains($0) ? $0 : nil }
             settingRow(label: "Opens on",
-                       info: "The kind of units the Converter starts in. It also remembers the last pair you used.",
+                       info: "The kind of units the Converter starts in. Last used reopens on the family and pair you used last.",
                        aligned: true) {
-                GlassMenu(title: category.wrappedValue.title) {
-                    ForEach(ConverterCategoryVisibility.visible()) { choice in
+                GlassMenu(title: effective?.title ?? "Last used") {
+                    Button {
+                        start.wrappedValue = nil
+                        ConverterStartCategory.current = nil
+                    } label: {
+                        menuOption("Last used", selected: effective == nil)
+                    }
+                    ForEach(visible) { choice in
                         Button {
-                            category.wrappedValue = choice
-                            ConverterSelection(category: choice).save()
+                            start.wrappedValue = choice
+                            ConverterStartCategory.current = choice
                         } label: {
-                            menuOption(choice.title, selected: choice == category.wrappedValue)
+                            menuOption(choice.title, selected: choice == effective)
                         }
                     }
                 }
@@ -390,7 +433,7 @@ extension InlineSettingsView {
 
     private var currencyRatesRow: some View {
         settingRow(label: "Currency rates",
-                   info: "Daily reference rates from the European Central Bank, fetched without a key or account and kept on this Mac so currency works offline. Nothing about you is sent.",
+                   info: "Daily ECB reference rates via Frankfurter, fetched without a key or account and kept on this Mac so currency works offline. No account or personal data is sent.",
                    aligned: true) {
             CurrencyRatesSettingStatus(store: CurrencyRateStore.shared)
         }
@@ -400,26 +443,50 @@ extension InlineSettingsView {
     /// selectable chips rather than nine switch rows: the strip itself is a row
     /// of chips, so the control reads as the thing it edits.
     private var quickActionsRow: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            settingLabel("Shown in the strip",
-                         info: "Hide a chip you never use so the strip stops scrolling past it. The surface behind it stays reachable.")
-            FlowLayout(hSpacing: 6, vSpacing: 6) {
-                ForEach(QuickUtilityAction.allCases) { action in
-                    quickActionChip(action)
+        SettingsLocalState(false) { refused in
+            VStack(alignment: .leading, spacing: 8) {
+                settingLabel("Shown in the strip",
+                             info: "Hide a chip you never use so the strip stops scrolling past it. Hidden utilities can't be opened from the notch until you show them again.")
+                FlowLayout(hSpacing: 6, vSpacing: 6) {
+                    ForEach(QuickUtilityAction.allCases) { action in
+                        quickActionChip(action, refused: refused)
+                    }
+                }
+                if refused.wrappedValue {
+                    quickActionsNote("At least one utility stays in the strip.")
+                }
+                // Hiding the chip only hides the way in; the recorder keeps going.
+                if clipboardHistory.isEnabled,
+                   quickActionsHidden.contains(QuickUtilityAction.clipboard.id) {
+                    quickActionsNote("Clipboard is hidden, but Clipboard history is on, so copies are still recorded.")
                 }
             }
         }
     }
 
-    private func quickActionChip(_ action: QuickUtilityAction) -> some View {
+    private func quickActionsNote(_ text: String) -> some View {
+        Text(text)
+            .font(.sf(11.5))
+            .foregroundStyle(Tokens.text3)
+            .fixedSize(horizontal: false, vertical: true)
+            .transition(.opacity)
+    }
+
+    private func quickActionChip(_ action: QuickUtilityAction, refused: Binding<Bool>) -> some View {
         let shown = !quickActionsHidden.contains(action.id)
         return Button {
             // Refused when it would empty the strip — the switch must not claim a
-            // change the store declined to make.
+            // change the store declined to make, and says why it didn't move.
             guard QuickUtilityStrip.setVisible(!shown, for: action) else {
                 Haptics.levelChange()
+                withAnimation(.easeOut(duration: 0.16)) { refused.wrappedValue = true }
+                Task { @MainActor in
+                    try? await Task.sleep(nanoseconds: 2_400_000_000)
+                    withAnimation(.easeOut(duration: 0.3)) { refused.wrappedValue = false }
+                }
                 return
             }
+            refused.wrappedValue = false
             Haptics.levelChange()
             quickActionsHidden = QuickUtilityStrip.hidden
         } label: {
@@ -439,6 +506,7 @@ extension InlineSettingsView {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(action.title)
+        .accessibilityValue(shown ? "Shown" : "Hidden")
         .accessibilityAddTraits(shown ? .isSelected : [])
     }
 }

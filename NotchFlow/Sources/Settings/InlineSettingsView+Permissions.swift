@@ -329,17 +329,47 @@ extension InlineSettingsView {
     /// the app they came from (`NotchModel.selectionContext`). On by default; off
     /// stops the accessibility read itself, not just the badge.
     var selectionContextRow: some View {
-        settingRow(label: L("general.selectionContext"),
-                   info: L("general.selectionContext.hint")) {
-            Toggle("", isOn: Binding(
-                get: { model.selectionContextEnabled },
-                set: { Haptics.levelChange(); model.selectionContextEnabled = $0 }
-            ))
-            .labelsHidden()
-            .toggleStyle(.switch)
-            .controlSize(.mini)
-            .tint(Tokens.text2)
+        VStack(alignment: .leading, spacing: 6) {
+            settingRow(label: L("general.selectionContext"),
+                       info: L("general.selectionContext.hint")) {
+                Toggle("", isOn: Binding(
+                    get: { model.selectionContextEnabled },
+                    set: { Haptics.levelChange(); model.selectionContextEnabled = $0 }
+                ))
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .controlSize(.mini)
+                .tint(Tokens.text2)
+            }
+            // The read is skipped without Accessibility (`HotKey` checks
+            // `AXIsProcessTrusted` first), so an "on" switch with no access does
+            // nothing. Say so, with the link to the pane that fixes it.
+            if model.selectionContextEnabled, accessibilityPermission == .notDetermined {
+                Text(selectionAccessibilityNote)
+                    .font(.sf(11.5))
+                    .foregroundStyle(Tokens.text3)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
+        .onAppear { refreshAccessibilityPermission() }
+        // Granting happens in System Settings, which may not re-activate this
+        // LSUIElement app on return; the check is an in-process bool, so poll it
+        // while the row is on screen (same as the Permissions block does).
+        .onReceive(Timer.publish(every: 1, on: .main, in: .common).autoconnect()) { _ in
+            let trusted: SettingsPermissionStatus = AXIsProcessTrusted() ? .granted : .notDetermined
+            if trusted != accessibilityPermission { accessibilityPermission = trusted }
+        }
+    }
+
+    /// "Needs Accessibility access. Open Settings", the last two words a link to
+    /// the Accessibility pane.
+    private var selectionAccessibilityNote: AttributedString {
+        var text = AttributedString(L("general.selectionContext.needsAccessibility") + " ")
+        var link = AttributedString(L("general.selectionContext.openSettings"))
+        link.link = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
+        link.foregroundColor = Tokens.text2
+        text.append(link)
+        return text
     }
 
     /// Whether the collapsed notch shows any preview. When it is off, the notch

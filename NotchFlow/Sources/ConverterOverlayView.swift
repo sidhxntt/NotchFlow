@@ -3,14 +3,15 @@ import SwiftUI
 
 /// Unit conversion without leaving what you're doing: pick a family, type a
 /// value, read the answer. Currency uses the European Central Bank's daily
-/// reference rates, fetched at most every few hours and cached so it keeps
+/// reference rates via Frankfurter, fetched at most every few hours and cached so it keeps
 /// working offline; every other family is fixed arithmetic computed locally.
 /// The value field accepts a sum too ("3 × 12"), evaluated by the same parser
 /// as the Calculator. Which families appear is chosen in Settings → Utilities.
 struct ConverterOverlayView: View {
     let close: () -> Void
 
-    @State private var selection = ConverterSelection.load(visible: ConverterCategoryVisibility.visible())
+    @State private var selection = ConverterStartCategory.openingSelection(
+        visible: ConverterCategoryVisibility.visible())
     @ObservedObject private var currency = CurrencyRateStore.shared
     @AppStorage(ConverterCategoryVisibility.hiddenKey) private var hiddenCategories = ""
     @State private var input = "1"
@@ -279,5 +280,38 @@ struct ConverterOverlayView: View {
             try? await Task.sleep(for: .seconds(1.2))
             copied = false
         }
+    }
+}
+
+/// The family the Converter opens on, chosen in Settings → Utilities ("Opens
+/// on"). Kept apart from `ConverterSelection`'s last-used keys on purpose: the
+/// overlay rewrites those on every change, so a start choice stored there was
+/// lost the first time the Converter was used. `nil` means "Last used".
+enum ConverterStartCategory {
+    static let key = "notchflow.converter.startCategory.v1"
+
+    static var current: ConversionCategory? {
+        get {
+            UserDefaults.standard.string(forKey: key).flatMap(ConversionCategory.init(rawValue:))
+        }
+        set {
+            if let newValue {
+                UserDefaults.standard.set(newValue.rawValue, forKey: key)
+            } else {
+                UserDefaults.standard.removeObject(forKey: key)
+            }
+        }
+    }
+
+    /// What the overlay opens with: the last-used selection, unless a visible
+    /// start family is set and differs from it, in which case that family's
+    /// everyday pair. A start family that matches the last-used one keeps the
+    /// remembered pair.
+    static func openingSelection(visible: [ConversionCategory]) -> ConverterSelection {
+        let saved = ConverterSelection.load(visible: visible)
+        guard let start = current, visible.contains(start), start != saved.category else {
+            return saved
+        }
+        return ConverterSelection(category: start)
     }
 }

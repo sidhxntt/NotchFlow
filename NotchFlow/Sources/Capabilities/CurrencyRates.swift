@@ -54,9 +54,11 @@ public struct CurrencyRates: Codable, Equatable, Sendable {
 
     // MARK: - Source
 
-    /// Frankfurter publishes the European Central Bank's reference rates. No key,
-    /// no account, and nothing about the user is sent: the request is the same
-    /// for everyone.
+    /// Frankfurter (api.frankfurter.dev) republishes the European Central Bank's
+    /// reference rates; the request goes to Frankfurter, not the ECB. No key, no
+    /// account and no personal data: the request is the same for everyone (like
+    /// any web request, it still carries the Mac's IP address). Listed in the
+    /// privacy policy's "What leaves your Mac" table.
     public static let sourceURL = URL(string: "https://api.frankfurter.dev/v1/latest?base=EUR")!
     public static let sourceName = "European Central Bank"
 

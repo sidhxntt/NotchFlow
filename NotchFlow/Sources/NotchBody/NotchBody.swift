@@ -186,11 +186,25 @@ struct NotchBody: View {
         self.utilities = utilities
         _conversation = ObservedObject(wrappedValue: model.conversation)
         _measuredAnswerHeight = State(initialValue: model.lastMeasuredAnswerHeight)
+        // Quick note files where every other note does: "Save notes to" is read
+        // per write (`NoteDestination.current`), the same switch the prompt's
+        // note capture and copy sensing use. It used to go to Apple Notes
+        // whatever that setting said.
         _quickNote = StateObject(wrappedValue: QuickNoteStore { text, completion in
-            NotesService.writeNote(text) { result in
-                switch result {
-                case .success: completion(true)
-                case .failure: completion(false)
+            switch NoteDestination.current {
+            case .markdownFolder:
+                FileNotesService.writeNote(text) { result in
+                    switch result {
+                    case .success: completion(true)
+                    case .failure: completion(false)
+                    }
+                }
+            case .appleNotes:
+                NotesService.writeNote(text) { result in
+                    switch result {
+                    case .success: completion(true)
+                    case .failure: completion(false)
+                    }
                 }
             }
         })
