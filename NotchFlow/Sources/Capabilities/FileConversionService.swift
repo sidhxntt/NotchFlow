@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 
 /// Per-file conversion and processing for the File tray, driven by the user's
@@ -410,26 +411,56 @@ public final class FileConversionService: ObservableObject {
 
     private var shell: FileConversionShell?
     private var probing = false
+    private var lastProbe: Date?
     private var clearTasks: [String: Task<Void, Never>] = [:]
     /// The live process handle per row key, so a removed row can stop its job.
     private var jobs: [String: ConversionJob] = [:]
+    private var terminationObserver: NSObjectProtocol?
 
-    public init() {}
+    public init() {
+        // The tools run as children of the launcher, so quitting NotchFlow
+        // would otherwise leave a long ffmpeg job running, reparented to
+        // launchd, writing a file nobody will collect.
+        terminationObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.willTerminateNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.cancelAll() }
+        }
+    }
 
     // MARK: Availability
 
-    /// Wire up the shell and resolve `auto` once, off the main thread. Safe to
-    /// call from `.task` on every appearance — it does the work only once.
-    public func prepare(shell: FileConversionShell) {
+    /// Wire up the shell and resolve `auto` off the main thread. Safe to call
+    /// from `.task` on every appearance: once the CLI is found it is never
+    /// probed again, and while it is missing it is probed again at most every
+    /// `reprobeInterval`, so a user who installs it after launch (as the tray's
+    /// own note tells them to) gets conversions on the next tray appearance
+    /// instead of after a relaunch.
+    public func prepare(shell: FileConversionShell, now: Date = Date()) {
         if self.shell == nil { self.shell = shell }
-        guard case .unknown = availability, !probing else { return }
+        guard !probing, Self.shouldProbe(availability, lastProbe: lastProbe, now: now) else { return }
         probing = true
+        lastProbe = now
         Task.detached(priority: .utility) { [shell] in
             let resolved = Self.locateBinary(shell: shell)
             await MainActor.run {
                 self.probing = false
                 self.availability = resolved.map { .available($0) } ?? .missing
             }
+        }
+    }
+
+    /// How long a `.missing` result stands before the next appearance probes
+    /// again. A probe is a login-shell PATH lookup plus one short spawn.
+    public nonisolated static let reprobeInterval: TimeInterval = 30
+
+    nonisolated static func shouldProbe(_ availability: Availability, lastProbe: Date?, now: Date) -> Bool {
+        switch availability {
+        case .unknown: return true
+        case .available: return false
+        case .missing:
+            guard let lastProbe else { return true }
+            return now.timeIntervalSince(lastProbe) >= reprobeInterval
         }
     }
 
@@ -559,6 +590,11 @@ public final class FileConversionService: ObservableObject {
         jobs[key]?.cancel()
     }
 
+    /// Stops every running job (the app is quitting).
+    public func cancelAll() {
+        jobs.values.forEach { $0.cancel() }
+    }
+
     private func publish(_ outcome: FileConversionOutcome, for key: String) {
         outcomes[key] = outcome
         // A success is confirmation the new file is now in the tray, so it can
@@ -627,22 +663,25 @@ public final class FileConversionService: ObservableObject {
         }
         job.attach(process)
 
+        // The launcher runs each tool as its own child (and the tool runs
+        // ffmpeg as its child), all sharing this pipe. Signalling the
+        // launcher's pid alone kills only the launcher: the read below would
+        // then wait for the tool to finish anyway. So every stop goes to the
+        // whole process tree (see `ConversionJob.signal`).
         let timedOut = TimeoutFlag()
         let watchdog = DispatchWorkItem {
-            guard process.isRunning else { return }
             timedOut.trip()
-            process.terminate()
+            job.signal(SIGTERM)
         }
         DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: watchdog)
         // SIGTERM is a request. A node process wedged in a native ffmpeg call
         // can ignore it, and then the row would still never finish.
-        let executioner = DispatchWorkItem {
-            if process.isRunning { kill(process.processIdentifier, SIGKILL) }
-        }
+        let executioner = DispatchWorkItem { job.signal(SIGKILL) }
         DispatchQueue.global().asyncAfter(deadline: .now() + timeout + 10, execute: executioner)
 
         let data = pipe.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
+        job.finish()
         watchdog.cancel()
         executioner.cancel()
 
@@ -668,7 +707,14 @@ public final class FileConversionService: ObservableObject {
                 message: "Timed out after \(Int(timeout / 60)) min")
         }
 
-        guard process.terminationStatus == 0 else {
+        // The launcher exits 0 even when the single job inside it failed — it
+        // counts failures and reports them in its own summary rather than in
+        // the status code — and the ffmpeg engines never delete what they
+        // half-wrote. So a clean exit is trusted only with a clean transcript:
+        // a job marked ❌ (a malformed JSON, a missing ffmpeg, a full disk) is
+        // a failure even when a file sits at the expected path, and that file
+        // is a partial one.
+        guard process.terminationStatus == 0, !output.contains("❌") else {
             discardPartialOutputs()
             return FileConversionOutcome(kind: .failure,
                                          message: summarize(output) ?? "Conversion failed")
@@ -676,17 +722,11 @@ public final class FileConversionService: ObservableObject {
 
         let outputs = locateOutputs(for: action, input: input, since: startedAt)
         guard !outputs.isEmpty else {
-            // The launcher exits 0 even when the single job inside it failed —
-            // it counts failures and reports them in its own summary rather
-            // than in the status code. So "clean exit, nothing written" is two
-            // different outcomes, and only the transcript can tell them apart:
-            //  - a deliberate no-op (compress binning a result that saved <5%,
-            //    bg skipping an image Vision finds no subject in) is marked ⏭,
-            //  - a real failure (a malformed JSON, a missing ffmpeg) is marked ❌.
-            let failed = output.contains("❌")
-            return FileConversionOutcome(kind: failed ? .failure : .noChange,
-                                         message: summarize(output)
-                                            ?? (failed ? "Conversion failed" : "Nothing to do"))
+            // Clean exit, clean transcript, nothing written: a deliberate no-op
+            // (compress binning a result that saved <5%, bg skipping an image
+            // Vision finds no subject in, both marked ⏭).
+            return FileConversionOutcome(kind: .noChange,
+                                         message: summarize(output) ?? "Nothing to do")
         }
         return FileConversionOutcome(kind: .success,
                                      message: outputs.count == 1
@@ -768,10 +808,12 @@ public final class FileConversionService: ObservableObject {
 
         let wantedExtension = expected.pathExtension.lowercased()
         let stem = expected.deletingPathExtension().lastPathComponent
+        let sourceExtension = input.pathExtension.lowercased()
 
         return entries
             .filter { $0.pathExtension.lowercased() == wantedExtension }
-            .filter { $0.deletingPathExtension().lastPathComponent.hasPrefix(stem) }
+            .filter { isOutputName($0.deletingPathExtension().lastPathComponent,
+                                   stem: stem, sourceExtension: sourceExtension) }
             .filter { url in
                 let values = try? url.resourceValues(forKeys: [.contentModificationDateKey,
                                                                .isRegularFileKey])
@@ -782,24 +824,57 @@ public final class FileConversionService: ObservableObject {
             .sorted { $0.lastPathComponent < $1.lastPathComponent }
     }
 
+    /// Whether a file stem in the output folder is this job's output: the
+    /// expected stem itself, or one of the two collision forms the tools use
+    /// (`<stem>-<source ext>` for a second source sharing the basename, then
+    /// `<stem>-<n>`). A bare prefix match would also take `IMG_10` and `IMG_11`
+    /// as outputs of `IMG_1`, and discarding a cancelled `IMG_1` job would
+    /// delete its batch siblings' finished files.
+    nonisolated static func isOutputName(_ name: String, stem: String, sourceExtension: String) -> Bool {
+        if name == stem { return true }
+        guard name.hasPrefix(stem + "-") else { return false }
+        let suffix = name.dropFirst(stem.count + 1)
+        if !sourceExtension.isEmpty, suffix.lowercased() == sourceExtension { return true }
+        return !suffix.isEmpty && suffix.allSatisfy { ("0"..."9").contains($0) }
+    }
+
     /// One short, honest line out of the CLI's box-drawn transcript.
     ///
-    /// Prefers the line the tool marked as an error; otherwise the last thing it
-    /// said. Clack's frame characters and any stray SGR codes are stripped, so
-    /// the tray shows a sentence rather than a fragment of a box.
+    /// Clack's spinner redraws in place (cursor-left and erase, no newline),
+    /// so those sequences are read as line breaks before any escape is
+    /// stripped; otherwise every spinner frame glues onto the failure line.
+    /// Then, in order of preference: the reason the tool logged (`■`) after
+    /// its last `❌` line, a Node `Error:` line from a crash, the `❌` line
+    /// itself, and finally the last thing it said that has any words in it
+    /// (a crash dump ends on a lone `}`). Clack's frame characters are
+    /// stripped, so the tray shows a sentence rather than a fragment of a box.
     nonisolated static func summarize(_ output: String) -> String? {
-        let frame = CharacterSet(charactersIn: "│┌└├─╮╯◇◆◒○● \t")
+        let frame = CharacterSet(charactersIn: "│┌└├─╮╯◇◆◒◐◓◑○●▲ \t")
         let lines = output
+            .replacingOccurrences(of: "\u{1B}\\[[0-9]*[DGJK]",
+                                  with: "\n",
+                                  options: .regularExpression)
             .replacingOccurrences(of: "\u{1B}\\[[0-9;?]*[a-zA-Z]",
                                   with: "",
                                   options: .regularExpression)
             .split(whereSeparator: \.isNewline)
             .map { $0.trimmingCharacters(in: frame) }
-            .filter { !$0.isEmpty }
+            .filter { line in line.unicodeScalars.contains { CharacterSet.letters.contains($0) } }
         guard !lines.isEmpty else { return nil }
-        let chosen = lines.last { $0.contains("❌") } ?? lines[lines.count - 1]
+
+        let lastFailure = lines.lastIndex { $0.contains("❌") }
+        let reason = lastFailure.flatMap { index in
+            lines[(index + 1)...].first { $0.hasPrefix("■") }
+        }
+        let chosen = reason
+            ?? lines.last { $0.contains("Error:") }
+            ?? lastFailure.map { lines[$0] }
+            ?? lines[lines.count - 1]
         let cleaned = chosen
             .replacingOccurrences(of: "❌", with: "")
+            .replacingOccurrences(of: "■", with: "")
+            // A crash prints `Error: Error: EACCES: …`; the code is the news.
+            .replacingOccurrences(of: "^\\s*(Error:\\s*)+", with: "", options: .regularExpression)
             // Clack's spinner leaves its elapsed timer glued to the end of the
             // line it stops on ("… -> .csv [0s]"), which is noise once the run
             // is over.
@@ -813,10 +888,22 @@ public final class FileConversionService: ObservableObject {
 
     /// One running conversion, shared between the main actor (which may cancel
     /// it) and the background queue that waits on its process.
+    ///
+    /// Stopping a job signals its whole process tree: the launcher, the tool it
+    /// spawned and the ffmpeg under that. Every process seen in the tree is
+    /// remembered, because once the launcher dies its children are reparented
+    /// to launchd and can no longer be found by walking down from it; a
+    /// remembered process is signalled again only while it is provably the
+    /// same one (same pid and start time).
     final class ConversionJob: @unchecked Sendable {
+        /// How long a cancelled tree gets to exit on SIGTERM before SIGKILL.
+        static let cancelGrace: TimeInterval = 5
+
         private let lock = NSLock()
         private var process: Process?
         private var cancelled = false
+        private var finished = false
+        private var seen: [ProcessTree.Entry] = []
 
         var isCancelled: Bool { lock.lock(); defer { lock.unlock() }; return cancelled }
 
@@ -827,15 +914,105 @@ public final class FileConversionService: ObservableObject {
             self.process = process
             let stopNow = cancelled
             lock.unlock()
-            if stopNow, process.isRunning { process.terminate() }
+            if stopNow { stopAfterCancel() }
         }
 
         func cancel() {
             lock.lock()
             cancelled = true
-            let running = process
+            let attached = process != nil
             lock.unlock()
-            if let running, running.isRunning { running.terminate() }
+            if attached { stopAfterCancel() }
+        }
+
+        /// The job's output has been read to the end: every process that held
+        /// the pipe is gone, and nothing more may be signalled.
+        func finish() {
+            lock.lock(); finished = true; lock.unlock()
+        }
+
+        /// Sends `signal` to the job's process and everything under it.
+        func signal(_ signal: Int32) {
+            lock.lock()
+            defer { lock.unlock() }
+            guard !finished, let process else { return }
+            let root = process.processIdentifier
+            if process.isRunning {
+                for entry in ProcessTree.entries(under: root)
+                where !seen.contains(where: { $0.pid == entry.pid }) {
+                    seen.append(entry)
+                }
+            }
+            // Deepest first (the tree is collected breadth first), so ffmpeg
+            // stops before the tool that would report on it.
+            for entry in seen.reversed() where ProcessTree.isAlive(entry) {
+                kill(entry.pid, signal)
+            }
+            if process.isRunning { kill(root, signal) }
+        }
+
+        private func stopAfterCancel() {
+            signal(SIGTERM)
+            DispatchQueue.global().asyncAfter(deadline: .now() + Self.cancelGrace) { [self] in
+                signal(SIGKILL)
+            }
+        }
+    }
+
+    /// The descendants of a process, read from the kernel's process table.
+    enum ProcessTree {
+        struct Entry: Equatable {
+            let pid: pid_t
+            let startSeconds: Int
+            let startMicroseconds: Int32
+        }
+
+        /// Every descendant of `root` (not `root` itself), breadth first.
+        static func entries(under root: pid_t) -> [Entry] {
+            let table = processTable()
+            var children: [pid_t: [Entry]] = [:]
+            for info in table {
+                let start = info.kp_proc.p_un.__p_starttime
+                children[info.kp_eproc.e_ppid, default: []].append(
+                    Entry(pid: info.kp_proc.p_pid,
+                          startSeconds: start.tv_sec,
+                          startMicroseconds: start.tv_usec))
+            }
+            var result: [Entry] = []
+            var queue: [pid_t] = [root]
+            var visited: Set<pid_t> = [root]
+            while !queue.isEmpty {
+                let parent = queue.removeFirst()
+                for child in children[parent] ?? [] where visited.insert(child.pid).inserted {
+                    result.append(child)
+                    queue.append(child.pid)
+                }
+            }
+            return result
+        }
+
+        /// Whether `entry` is still running as the same process: a pid that
+        /// was reused since must never be signalled.
+        static func isAlive(_ entry: Entry) -> Bool {
+            var info = kinfo_proc()
+            var size = MemoryLayout<kinfo_proc>.stride
+            var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, entry.pid]
+            guard sysctl(&mib, u_int(mib.count), &info, &size, nil, 0) == 0, size > 0,
+                  info.kp_proc.p_pid == entry.pid else { return false }
+            let start = info.kp_proc.p_un.__p_starttime
+            return start.tv_sec == entry.startSeconds && start.tv_usec == entry.startMicroseconds
+        }
+
+        private static func processTable() -> [kinfo_proc] {
+            var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_ALL]
+            var size = 0
+            guard sysctl(&mib, u_int(mib.count), nil, &size, nil, 0) == 0, size > 0 else { return [] }
+            // Headroom for processes started between the two calls.
+            let capacity = size / MemoryLayout<kinfo_proc>.stride + 32
+            var table = [kinfo_proc](repeating: kinfo_proc(), count: capacity)
+            size = capacity * MemoryLayout<kinfo_proc>.stride
+            guard sysctl(&mib, u_int(mib.count), &table, &size, nil, 0) == 0 else { return [] }
+            return Array(table.prefix(size / MemoryLayout<kinfo_proc>.stride))
         }
     }
 

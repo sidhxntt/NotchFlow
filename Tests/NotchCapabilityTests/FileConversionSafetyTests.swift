@@ -226,6 +226,87 @@ final class FileConversionSafetyTests: XCTestCase {
         XCTAssertTrue(outcome.outputs.isEmpty)
     }
 
+    func testACleanExitWithAFailedJobIsAFailureAndItsPartialFileIsDiscarded() throws {
+        // The launcher exits 0 even when its one job failed, and ffmpeg leaves
+        // what it half-wrote at the expected path.
+        let input = try write("source", to: "Movies/clip.mov")
+        let action = FileConversionAction(tool: .convert, argument: "mp3", label: "MP3", outputExtension: "mp3")
+        let earlier = try write("good mp3", to: "Movies/converted/clip.mp3")
+        let shell = FileConversionShell(
+            which: { _ in nil },
+            makeProcess: { _, _, _ in
+                let process = Process()
+                process.executableURL = URL(fileURLWithPath: "/bin/sh")
+                process.arguments = ["-c",
+                                     "printf partial > \"$0\"; printf '◇  ❌ Failed: clip.mov -> .mp3\\n■  No space left on device\\n'; exit 0",
+                                     earlier.path]
+                return process
+            })
+
+        let outcome = FileConversionService.execute(action: action, input: input, binary: "/bin/sh", shell: shell)
+
+        XCTAssertEqual(outcome.kind, .failure)
+        XCTAssertEqual(outcome.message, "No space left on device")
+        XCTAssertTrue(outcome.outputs.isEmpty)
+        XCTAssertEqual(try String(contentsOf: earlier, encoding: .utf8), "good mp3",
+                       "the earlier good result is put back, not replaced by the partial file")
+    }
+
+    func testACancelStopsTheToolTheLauncherSpawnedNotOnlyTheLauncher() throws {
+        // The launcher runs each tool as a child sharing its stdout. Killing
+        // the launcher alone leaves the child holding the pipe open.
+        let input = try write("data", to: "Docs/report.md")
+        let action = FileConversionAction(tool: .convert, argument: "pdf", label: "PDF", outputExtension: "pdf")
+        let job = FileConversionService.ConversionJob()
+        let shell = FileConversionShell(
+            which: { _ in nil },
+            makeProcess: { _, _, _ in
+                let process = Process()
+                process.executableURL = URL(fileURLWithPath: "/bin/sh")
+                // `; true` keeps sh from exec-ing sleep, so sleep is a child.
+                process.arguments = ["-c", "/bin/sleep 30; true"]
+                return process
+            })
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.5) { job.cancel() }
+
+        let started = Date()
+        let outcome = FileConversionService.execute(action: action, input: input, binary: "/bin/sh",
+                                                    shell: shell, job: job)
+
+        XCTAssertLessThan(Date().timeIntervalSince(started), 10, "the child must be stopped too")
+        XCTAssertEqual(outcome.message, "Cancelled")
+    }
+
+    func testDiscardingOneJobsOutputLeavesBatchSiblingsWithALongerName() throws {
+        let input = try write("a", to: "Pictures/IMG_1.png")
+        let action = FileConversionAction(tool: .image, argument: "jpeg", label: "JPEG", outputExtension: "jpeg")
+        let own = try write("partial", to: "Pictures/converted/IMG_1.jpeg")
+        let collision = try write("partial", to: "Pictures/converted/IMG_1-png.jpeg")
+        let counter = try write("partial", to: "Pictures/converted/IMG_1-2.jpeg")
+        let sibling10 = try write("done", to: "Pictures/converted/IMG_10.jpeg")
+        let sibling11 = try write("done", to: "Pictures/converted/IMG_11.jpeg")
+        let siblingSuffixed = try write("done", to: "Pictures/converted/IMG_1-edit.jpeg")
+
+        FileConversionService.discardOutputs(for: action, input: input, since: Date().addingTimeInterval(-60),
+                                             removingEmptyFolder: true)
+
+        for gone in [own, collision, counter] {
+            XCTAssertFalse(FileManager.default.fileExists(atPath: gone.path), gone.lastPathComponent)
+        }
+        for kept in [sibling10, sibling11, siblingSuffixed] {
+            XCTAssertTrue(FileManager.default.fileExists(atPath: kept.path), kept.lastPathComponent)
+        }
+    }
+
+    func testOutputNamesMatchOnlyTheStemAndTheCLIsCollisionForms() {
+        XCTAssertTrue(FileConversionService.isOutputName("IMG_1", stem: "IMG_1", sourceExtension: "png"))
+        XCTAssertTrue(FileConversionService.isOutputName("IMG_1-png", stem: "IMG_1", sourceExtension: "png"))
+        XCTAssertTrue(FileConversionService.isOutputName("IMG_1-3", stem: "IMG_1", sourceExtension: "png"))
+        XCTAssertFalse(FileConversionService.isOutputName("IMG_10", stem: "IMG_1", sourceExtension: "png"))
+        XCTAssertFalse(FileConversionService.isOutputName("IMG_1-", stem: "IMG_1", sourceExtension: "png"))
+        XCTAssertFalse(FileConversionService.isOutputName("IMG_1-final", stem: "IMG_1", sourceExtension: "png"))
+    }
+
     func testACancelBeforeTheSpawnIsHonoured() throws {
         let job = FileConversionService.ConversionJob()
         job.cancel()
