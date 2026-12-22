@@ -146,6 +146,7 @@ final class WhatsNewService: ObservableObject {
                 "Settings switches no longer cover their own labels after you move between pages.",
                 "Quick reminder says Saved after a save, until you start typing the next one.",
                 "Calculator, Converter, Quick reminder and Quick note open with the cursor in their field, including when you switch from another card.",
+                "Notes and reminders saved from the Quick note and Quick reminder cards appear in Recent and count in Stats.",
             ],
             others: [
                 "Settings → About links the Terms of Service, Acceptable Use and Pricing pages beside the Privacy Policy, shows the support address with a Copy button, and lists every third-party licence under Acknowledgements.",

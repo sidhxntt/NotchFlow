@@ -49,6 +49,7 @@ All notable user-facing changes to NotchFlow are documented here.
 - Settings switches no longer cover their own labels after you move between pages.
 - Quick reminder says Saved after a save, until you start typing the next one.
 - Calculator, Converter, Quick reminder and Quick note open with the cursor in their field, including when you switch from another card.
+- Notes and reminders saved from the Quick note and Quick reminder cards appear in Recent and count in Stats.
 
 ### Other
 

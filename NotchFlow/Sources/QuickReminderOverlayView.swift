@@ -8,7 +8,9 @@ extension QuickReminderStore {
     static let shared = QuickReminderStore { text, due, completion in
         RemindersService.createReminder(text, due: due) { result in
             switch result {
-            case .success: completion(.saved)
+            case .success(let link):
+                QuickCaptureHistory.record(text, source: .reminder, link: link)
+                completion(.saved)
             case .failure(let error): completion(.failed(reason: error.errorDescription))
             }
         }

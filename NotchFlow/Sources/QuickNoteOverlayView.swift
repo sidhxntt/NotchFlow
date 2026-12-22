@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 extension QuickNoteStore {
@@ -14,17 +15,34 @@ extension QuickNoteStore {
         case .markdownFolder:
             FileNotesService.writeNote(text) { result in
                 switch result {
-                case .success: completion(.saved)
+                case .success(let path):
+                    QuickCaptureHistory.record(text, source: .note, link: path)
+                    completion(.saved)
                 case .failure(let error): completion(.failed(reason: error.errorDescription))
                 }
             }
         case .appleNotes:
             NotesService.writeNote(text) { result in
                 switch result {
-                case .success: completion(.saved)
+                case .success(let noteID):
+                    QuickCaptureHistory.record(text, source: .note, link: noteID)
+                    completion(.saved)
                 case .failure(let error): completion(.failed(reason: error.errorDescription))
                 }
             }
+        }
+    }
+}
+
+/// Files a note or reminder saved from a Utilities card in Recent, the same
+/// row the prompt's own captures get, so Stats counts it and Recent can open
+/// it. Stats counts history rows, and only the prompt's captures and copy
+/// sensing used to write one (UAT-11). Called once per successful write, never
+/// on a failure.
+enum QuickCaptureHistory {
+    static func record(_ text: String, source: NotchModel.HistoryItem.Source, link: String?) {
+        Task { @MainActor in
+            (NSApp.delegate as? AppDelegate)?.model.persistCapture(text, source: source, link: link)
         }
     }
 }
