@@ -79,6 +79,10 @@ actor IntentEngine {
 
     private var latin: Space?
     private var prepared = false
+    /// When `prepare()` last ran, so a launch that could not fetch the embedding
+    /// assets (offline) retries from `classify` at most once a minute.
+    private var lastPrepareAttempt: Date?
+    private static let prepareRetryInterval: TimeInterval = 60
 
     /// Recent verdicts by exact text — typing is incremental, but deletes and
     /// IME candidate cycling revisit the same string constantly. Tiny LRU.
@@ -113,9 +117,13 @@ actor IntentEngine {
     func prepare(useDiskCache: Bool = true) async {
         guard !prepared else { return }
         prepared = true
+        lastPrepareAttempt = Date()
         for space in [latin].compactMap({ $0 }) {
             await prepareSpace(space, useDiskCache: useDiskCache)
         }
+        // Assets that could not be fetched (first launch offline) leave the space
+        // idle rather than dead: a later `classify` runs this again.
+        if latin?.state == .idle { prepared = false }
     }
 
     /// Evaluation entry: rebuild the spaces around injected example sets (e.g. a
@@ -138,7 +146,8 @@ actor IntentEngine {
                     cont.resume(returning: result == .available)
                 }
             }
-            guard available else { space.state = .unavailable; return }
+            // Usually no network yet. Stay idle so `prepare()` can try again.
+            guard available else { return }
         }
         do { try space.embedding.load() } catch {
             space.state = .unavailable
@@ -229,6 +238,13 @@ actor IntentEngine {
         guard IntentLanguageGate.readsAsEnglish(text) else { return .empty }
 
         let space = latin
+        if !prepared, space?.state == .idle,
+           Date().timeIntervalSince(lastPrepareAttempt ?? .distantPast) >= Self.prepareRetryInterval {
+            // The launch prepare found no assets. Try again in the background;
+            // this read still returns `.empty`, the next ones get the model.
+            lastPrepareAttempt = Date()
+            Task { await self.prepare() }
+        }
         guard let space, space.state == .ready, let head = space.head,
               let vector = sentenceVector(text, space: space) else {
             return .empty
