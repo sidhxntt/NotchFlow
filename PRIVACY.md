@@ -38,7 +38,9 @@ directory and the app's preferences:
 - Agent-run records and logs, so a run can be reopened or recovered after a restart.
 - File tray items: references to files you drop, plus copies of dropped text,
   images or links, kept until you remove them.
-- Settings, prompt shortcuts and Pomodoro history.
+- Settings, prompt shortcuts, Pomodoro history and the Calculator tape.
+- Clipboard history entries you pin, if they are text, so they survive a quit
+  (see Clipboard below).
 - A small diagnostics log with the provider name, time, HTTP status and error
   category. It can also record the process name of an unrecognised system
   window that appears over the notch (see below). It is designed not to contain
@@ -56,7 +58,9 @@ is sent anywhere unless a row below says so.
 
 - **Clipboard.** With Copy to file or clipboard history on, NotchFlow reads what
   you copy. Clipboard history is held in memory only, up to the limit you set,
-  and is gone when the app quits. Items that password managers mark as
+  and is gone when the app quits, except text entries you pin: those are saved
+  in `ClipboardPins.json`, readable only by your user account, until you unpin
+  them or clear the history. Items that password managers mark as
   concealed or transient are skipped.
 - **Selected text.** When you run a prompt shortcut on a selection, the selected
   text is read and sent, with the shortcut's instruction, to the provider you chose.

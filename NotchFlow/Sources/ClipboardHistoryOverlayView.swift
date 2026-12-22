@@ -30,16 +30,30 @@ struct ClipboardHistoryOverlayView: View {
                     .font(.sf(11, weight: .regular))
                     .foregroundStyle(Tokens.text3)
                     .padding(.vertical, 4)
+            } else if history.items.count > Self.visibleRows {
+                // The whole history stays reachable: past six rows the list
+                // scrolls inside a fixed height instead of cutting off.
+                ScrollView(.vertical) { itemList }
+                    .scrollIndicators(.automatic)
+                    .frame(height: Self.scrollHeight)
             } else {
-                VStack(spacing: 5) {
-                    ForEach(history.items.prefix(6)) { item in
-                        itemRow(item)
-                    }
-                }
+                itemList
             }
         }
         .padding(11)
         .background(Color.white.opacity(0.065), in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+    }
+
+    /// Rows shown before the list scrolls, and the height that fits them.
+    private static let visibleRows = 6
+    private static let scrollHeight: CGFloat = 186
+
+    private var itemList: some View {
+        VStack(spacing: 5) {
+            ForEach(history.items.pinnedFirst) { item in
+                itemRow(item)
+            }
+        }
     }
 
     private var headerRow: some View {
@@ -84,7 +98,13 @@ struct ClipboardHistoryOverlayView: View {
         .foregroundStyle(Tokens.text2)
         .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.white.opacity(0.05)))
         .contextMenu {
-            Button(item.isPinned ? "Unpin" : "Pin") { history.setPinned(!item.isPinned, for: item) }
+            // Only text pins are kept across a restart, so images and files
+            // are not offered a pin that would quietly vanish at quit.
+            if item.isPinned {
+                Button("Unpin") { history.setPinned(false, for: item) }
+            } else if case .text = item.content {
+                Button("Pin") { history.setPinned(true, for: item) }
+            }
             Button("Remove", role: .destructive) { history.remove(item) }
         }
         .accessibilityLabel("Restore \(item.content.displayText) to clipboard")

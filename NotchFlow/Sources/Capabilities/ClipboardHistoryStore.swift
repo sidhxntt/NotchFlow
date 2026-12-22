@@ -75,6 +75,15 @@ extension ClipboardHistoryItem {
     }
 }
 
+extension Array where Element == ClipboardHistoryItem {
+    /// The history as the Clipboard card lists it: pinned entries first, then
+    /// the rest, each keeping its newest-first order. Pins are meant to stay at
+    /// hand, so a run of new copies must not push them down the list.
+    public var pinnedFirst: [ClipboardHistoryItem] {
+        filter(\.isPinned) + filter { !$0.isPinned }
+    }
+}
+
 /// Pure local-history state. An AppKit pasteboard observer is deliberately kept
 /// outside this type so tests and stored content never need pasteboard access.
 public struct ClipboardHistoryStore: Sendable {
@@ -155,7 +164,9 @@ public struct ClipboardHistoryStore: Sendable {
     }
 
     private mutating func enforceLimit() {
-        let nonPinnedCapacity = max(0, limit - items.filter(\.isPinned).count)
+        // At least one unpinned slot, so a history whose pins fill the limit
+        // still records the newest copy instead of dropping every one on arrival.
+        let nonPinnedCapacity = max(limit > 0 ? 1 : 0, limit - items.filter(\.isPinned).count)
         var seenNonPinned = 0
         var imageBytes = 0
         items.removeAll { item in

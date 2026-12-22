@@ -118,7 +118,8 @@
               <li>Note and reminder receipts, and the text of a quick note until Apple Notes confirms it was saved.</li>
               <li>Agent-run records and logs, so a run can be reopened or recovered after a restart.</li>
               <li>File tray items: references to files you drop, plus copies of dropped text, images or links, kept until you remove them.</li>
-              <li>Settings, prompt shortcuts and Pomodoro history.</li>
+              <li>Settings, prompt shortcuts, Pomodoro history and the Calculator tape.</li>
+              <li>Clipboard history entries you pin, if they are text, so they survive a quit (see Clipboard below).</li>
               <li>A small diagnostics log with the provider name, time, HTTP status and error category. It can also record the process name of an unrecognised system window that appears over the notch (see below). It is designed not to contain prompts, responses, clipboard content, window contents or API keys.</li>
             </ul>
             <p>Provider API keys, the trial start, your Dodo Payments license key and activation state, and an opaque per-install identifier are stored in the macOS <strong>Keychain</strong>. Keychain data can survive an app reinstall. NotchFlow does not collect a hardware fingerprint for licensing.</p>
@@ -126,7 +127,7 @@
             <h2 id="read">Data the app reads but does not keep</h2>
             <p>Some features read information on your Mac to show it in the notch. None of it is sent anywhere unless a row below says so.</p>
             <ul>
-              <li><strong>Clipboard.</strong> With Copy to file or clipboard history on, NotchFlow reads what you copy. Clipboard history is held in memory only, up to the limit you set, and is gone when the app quits. Items that password managers mark as concealed or transient are skipped.</li>
+              <li><strong>Clipboard.</strong> With Copy to file or clipboard history on, NotchFlow reads what you copy. Clipboard history is held in memory only, up to the limit you set, and is gone when the app quits, except text entries you pin: those are saved in <code>ClipboardPins.json</code>, readable only by your user account, until you unpin them or clear the history. Items that password managers mark as concealed or transient are skipped.</li>
               <li><strong>Selected text.</strong> When you run a prompt shortcut on a selection, the selected text is read and sent, with the shortcut's instruction, to the provider you chose.</li>
               <li><strong>Notification banners.</strong> With Accessibility allowed, NotchFlow reads the text of banners on screen to show them beside the notch. They are not written to disk.</li>
               <li><strong>Now playing, calendar and devices.</strong> Track details, your upcoming events and accessory battery levels are read from macOS to display them.</li>
