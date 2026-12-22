@@ -52,14 +52,16 @@ require_text 'bash scripts/next-release-version.sh "$GITHUB_SHA"' "$auto_workflo
 require_text 'git tag -a "$TAG" "$GITHUB_SHA"' "$auto_workflow"
 require_text 'gh workflow run release.yml --ref "$TAG"' "$auto_workflow"
 
-# This unique check is deliberately run for every pull request, including a
-# website-only PR, so it can be required by the protected main branch without
-# leaving a path-skipped check permanently pending.
+# The workflow runs for every pull request, so its required checks never sit
+# pending. A website-only PR skips app-verification with a job condition
+# (skipped by `if:` counts as passing), and a failed scope step still verifies.
 pr_workflow=.github/workflows/validate-pull-request.yml
 require_text 'name: Validate Pull Request' "$pr_workflow"
 require_text 'pull_request:' "$pr_workflow"
 require_text 'branches: [main]' "$pr_workflow"
 require_text 'name: app-verification' "$pr_workflow"
+require_text 'needs: scope' "$pr_workflow"
+require_text "if: \${{ !cancelled() && needs.scope.outputs.app != 'false' }}" "$pr_workflow"
 require_text 'bash Tests/verify_release_metadata.sh' "$pr_workflow"
 require_text 'bash Tests/verify_next_release_version.sh' "$pr_workflow"
 require_text 'bash Tests/verify_release_tag_paths.sh' "$pr_workflow"
