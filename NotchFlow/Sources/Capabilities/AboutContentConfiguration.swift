@@ -9,7 +9,17 @@ public struct AboutContentConfiguration: Codable, Equatable, Sendable {
     public let aboutMeURL: String
     public let xURL: String
     public let privacyURL: String
+    /// The legal pages beside the Privacy Policy. Optional in `input.json`
+    /// (an absent field decodes as empty and its About row is hidden).
+    public let termsURL: String
+    public let acceptableUseURL: String
+    public let pricingURL: String
     public let feedbackURL: String
+
+    private enum CodingKeys: String, CodingKey {
+        case name, tagline, website, aboutMeURL, xURL, privacyURL
+        case termsURL, acceptableUseURL, pricingURL, feedbackURL
+    }
 
     /// Mirrors `input.json`; `Tests/verify_site_urls.sh` checks they agree.
     public static let `default` = AboutContentConfiguration(
@@ -19,18 +29,51 @@ public struct AboutContentConfiguration: Codable, Equatable, Sendable {
         aboutMeURL: "https://sidhxntt.dev/",
         xURL: "https://x.com/sidhxntt",
         privacyURL: "https://sidhxntt.github.io/NotchFlow/privacy/",
+        termsURL: "https://sidhxntt.github.io/NotchFlow/terms/",
+        acceptableUseURL: "https://sidhxntt.github.io/NotchFlow/acceptable-use/",
+        pricingURL: "https://sidhxntt.github.io/NotchFlow/pricing/",
         feedbackURL: "mailto:siddhantg2002@gmail.com"
     )
 
     public init(name: String, tagline: String, website: String, aboutMeURL: String,
-                xURL: String, privacyURL: String, feedbackURL: String) {
+                xURL: String, privacyURL: String, termsURL: String = "",
+                acceptableUseURL: String = "", pricingURL: String = "",
+                feedbackURL: String) {
         self.name = name
         self.tagline = tagline
         self.website = website
         self.aboutMeURL = aboutMeURL
         self.xURL = xURL
         self.privacyURL = privacyURL
+        self.termsURL = termsURL
+        self.acceptableUseURL = acceptableUseURL
+        self.pricingURL = pricingURL
         self.feedbackURL = feedbackURL
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        name = try container.decode(String.self, forKey: .name)
+        tagline = try container.decode(String.self, forKey: .tagline)
+        website = try container.decode(String.self, forKey: .website)
+        aboutMeURL = try container.decode(String.self, forKey: .aboutMeURL)
+        xURL = try container.decode(String.self, forKey: .xURL)
+        privacyURL = try container.decode(String.self, forKey: .privacyURL)
+        termsURL = try container.decodeIfPresent(String.self, forKey: .termsURL) ?? ""
+        acceptableUseURL = try container.decodeIfPresent(String.self, forKey: .acceptableUseURL) ?? ""
+        pricingURL = try container.decodeIfPresent(String.self, forKey: .pricingURL) ?? ""
+        feedbackURL = try container.decode(String.self, forKey: .feedbackURL)
+    }
+
+    /// The address behind a `mailto:` Feedback link (no query), for the About
+    /// support row. Nil when Feedback is a web page instead.
+    public var supportEmail: String? {
+        let trimmed = feedbackURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.lowercased().hasPrefix("mailto:") else { return nil }
+        let address = trimmed.dropFirst("mailto:".count)
+            .split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false).first
+            .map(String.init)?.removingPercentEncoding ?? ""
+        return address.contains("@") ? address : nil
     }
 
     public init(json: String) throws {
@@ -65,6 +108,9 @@ public struct AboutContentConfiguration: Codable, Equatable, Sendable {
         try validateURL(aboutMeURL, field: "aboutMeURL", required: false)
         try validateURL(xURL, field: "xURL", required: false)
         try validateURL(privacyURL, field: "privacyURL", required: false)
+        try validateURL(termsURL, field: "termsURL", required: false)
+        try validateURL(acceptableUseURL, field: "acceptableUseURL", required: false)
+        try validateURL(pricingURL, field: "pricingURL", required: false)
         try validateURL(feedbackURL, field: "feedbackURL", required: false, allowsMail: true)
     }
 

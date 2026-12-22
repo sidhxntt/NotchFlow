@@ -450,7 +450,7 @@ struct WhatsNewView: View {
                 .fixedSize(horizontal: false, vertical: true)
 
             Button(L("whatsnew.viewReleases")) {
-                NSWorkspace.shared.open(UpdaterService.releaseNotesPage)
+                NSWorkspace.shared.open(currentReleasePage)
             }
             .buttonStyle(.plain)
             .font(.sf(11.5, weight: .medium))
@@ -458,6 +458,20 @@ struct WhatsNewView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 4)
+    }
+
+    /// The notice names this version, so its link opens this version's release
+    /// (`releases/tag/v1.6.0`) rather than the list of every release. A build
+    /// whose version is not a plain x.y.z (a local development build) has no
+    /// tag, so it falls back to the list.
+    private var currentReleasePage: URL {
+        let version = UpdaterService.currentVersion
+        guard version.range(of: #"^[0-9]+\.[0-9]+\.[0-9]+$"#, options: .regularExpression) != nil else {
+            return UpdaterService.releaseNotesPage
+        }
+        return UpdaterService.releaseNotesPage
+            .appendingPathComponent("tag")
+            .appendingPathComponent("v\(version)")
     }
 
     // MARK: - Empty fallback
