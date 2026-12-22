@@ -100,4 +100,11 @@ final class ShelfTraySelectionTests: XCTestCase {
         XCTAssertNil(ShelfTraySelection.sameTypeFiles([]))
         XCTAssertNil(ShelfTraySelection.sameTypeFiles(files(["Makefile"])))
     }
+
+    func testCopyTextCopiesEveryTextRowInFull() {
+        let long = String(repeating: "lorem ipsum ", count: 40)
+        let items: [NotchShelfItem] = [.text(long), .link(URL(string: "https://example.com")!), .text("second")]
+        XCTAssertEqual(ShelfTraySelection.copyableText(items), long + "\nsecond",
+                       "never the 48-character row label")
+    }
 }

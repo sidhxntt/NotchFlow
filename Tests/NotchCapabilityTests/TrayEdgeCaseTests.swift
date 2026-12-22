@@ -200,6 +200,26 @@ final class TrayEdgeCaseTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: stranger.path), "only per-item folders are swept")
     }
 
+    func testRemovingAStagedDropKeepsTheConversionOutputsBesideIt() throws {
+        let staged = try XCTUnwrap(TemporaryShelfStorage.create(data: Data("png".utf8), suggestedName: "Screenshot.png"))
+        let output = try file("Screenshot.jpeg", in: staged.deletingLastPathComponent().appendingPathComponent("converted"))
+        XCTAssertTrue(TemporaryShelfStorage.isStaged(output), "an output beside a staged drop is the tray's own copy")
+
+        TemporaryShelfStorage.remove(staged, after: 0)
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: staged.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: output.path),
+                      "the output is a tray row of its own and must outlive the original's removal")
+
+        TemporaryShelfStorage.remove(output, after: 0)
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: output.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: staged.deletingLastPathComponent().path),
+                       "once nothing is left, the item folder goes too")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: root.appendingPathComponent("FileTray").path),
+                      "the tray folder itself is never removed")
+    }
+
     func testRemoveIgnoresFilesOutsideTheTrayFolder() throws {
         let outside = try file("keep-me.txt")
         TemporaryShelfStorage.remove(outside, after: 0)

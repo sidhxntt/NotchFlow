@@ -114,7 +114,8 @@ struct NotchShelfView: View {
             // it gets the dimmed wand rather than a menu that would half-apply.
             if let batch = ShelfTraySelection.sameTypeFiles(selectedItems) {
                 conversionMenu(for: batch)
-            } else if selectedItems.contains(where: { $0.url?.isFileURL == true }) {
+            } else if conversions.resolvedBinary != nil,
+                      selectedItems.contains(where: { $0.url?.isFileURL == true }) {
                 ShelfActionButton(symbol: "wand.and.rays", label: "Select files of one type to convert") {}
                     .disabled(true).opacity(0.35)
             }
@@ -128,15 +129,19 @@ struct NotchShelfView: View {
             if !text.isEmpty {
                 ShelfActionButton(symbol: "document.on.document", label: "Copy text") {
                     NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(text.map(\.displayName).joined(separator: "\n"), forType: .string)
+                    NSPasteboard.general.setString(ShelfTraySelection.copyableText(text), forType: .string)
                 }
             }
             ShelfActionButton(symbol: "xmark", label: "Remove", isDestructive: true) {
                 removeSelection()
             }
         } else {
-            ShelfActionButton(symbol: "wand.and.rays", label: "Convert or process") {}
-                .disabled(true).opacity(0.35)
+            // Without the CLI there is no convert menu at all (as the help
+            // page says), so no placeholder for one either.
+            if conversions.resolvedBinary != nil {
+                ShelfActionButton(symbol: "wand.and.rays", label: "Convert or process") {}
+                    .disabled(true).opacity(0.35)
+            }
             ShelfActionButton(symbol: "eye", label: "Quick Look") {}
                 .disabled(true).opacity(0.35)
             ShelfActionButton(symbol: "square.and.arrow.up", label: "Share") {}
@@ -338,8 +343,13 @@ struct NotchShelfView: View {
                         conversions.run(action, on: url, key: item.id.uuidString) { outputs in
                             // The results join the tray, so the next thing you do
                             // with them (Quick Look, drag out, convert again) is one
-                            // click away. `addShelfItems` dedupes on path.
-                            capabilities.ingest(outputs.map { NotchShelfItem.file(url: $0) })
+                            // click away. `addShelfItems` dedupes on path. An
+                            // output written beside a staged drop lives in the
+                            // tray's own folder, so it is a copy NotchFlow
+                            // owns: removing its row deletes it.
+                            capabilities.ingest(outputs.map {
+                                NotchShelfItem.file(url: $0, isTemporary: TemporaryShelfStorage.isStaged($0))
+                            })
                         }
                     }
                 }

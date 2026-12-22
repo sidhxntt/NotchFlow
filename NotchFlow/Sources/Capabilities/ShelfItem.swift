@@ -218,6 +218,17 @@ public enum ShelfTraySelection {
         return (Set(items[range].map(\.id)), items[anchorIndex].id, items[to].id)
     }
 
+    /// What "Copy text" puts on the pasteboard: every text row's full value,
+    /// one per line, in tray order. Never `displayName`, which is cut to 48
+    /// characters for the row.
+    public static func copyableText(_ items: [NotchShelfItem]) -> String {
+        items.compactMap { item -> String? in
+            if case let .text(value) = item.kind { return value }
+            return nil
+        }
+        .joined(separator: "\n")
+    }
+
     /// Files that can take one conversion together: every item is a local file
     /// and all share one extension (case-insensitive — `.JPG` and `.jpg` are the
     /// same type to every converter). Nil for an empty, mixed, or non-file
