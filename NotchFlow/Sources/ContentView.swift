@@ -199,15 +199,27 @@ struct ContentView: View {
             // first two own the body, and settings already carries the chip.
             // keyCode 34 is I.
             //
-            // With no agent CLI installed there are no dials to show, so the chord
-            // falls back to the cross-provider chat picker rather than opening an
-            // empty card.
+            // Each card hangs off a control, so the chord only opens one whose
+            // control is on screen (`PickerShortcutTarget`): the agent card in
+            // agent mode, the Ask chip's menu in Ask, and otherwise (Capture,
+            // an answer, another tab) the cross-provider menu on the notch body.
+            // A flag with no card showed nothing and kept the notch from folding.
             if AppShortcutStore.matches(.picker, event: event),
                !model.showWhatsNew {
-                if model.agentAvailable {
-                    model.showAgentPicker = true
-                } else {
-                    model.showModelPicker = true
+                let composeRowVisible = model.mode == .idle
+                    && capabilities.workspaceTab == .chat
+                    && !model.showHistory
+                    && !model.usingPromptShortcutContext
+                switch PickerShortcutTarget.resolve(
+                    composeRowVisible: composeRowVisible,
+                    agentComposeActive: model.agentComposeActive,
+                    askDestination: model.effectiveSubmitPanel == .chat) {
+                case .agentPicker:  model.showAgentPicker = true
+                // Unconfigured, the Ask chip's menu may have no rows; the full
+                // menu can at least offer a key.
+                case .askModelMenu where model.isConfigured: model.showAskModelPicker = true
+                case .askModelMenu: model.showModelPicker = true
+                case .modelMenu:    model.showModelPicker = true
                 }
                 return true
             }
