@@ -21,7 +21,8 @@ builds the app, notarizes it, and publishes the release after merge.
 
 Changes limited to `web/**` do not create an app release.
 
-GitHub generates the release notes from commit history. If a release also
-needs curated in-app “What's New” text, add it to
-`NotchFlow/Sources/WhatsNewService.swift` and run
-`node scripts/gen-releases.mjs` before opening the pull request.
+GitHub generates the release notes from commit history. A pull request that
+changes the app also needs the in-app “What's New” entry for the version it
+will release: add it to `NotchFlow/Sources/WhatsNewService.swift` and run
+`node scripts/gen-releases.mjs`. The `commit-message` check enforces this
+(`scripts/verify-whatsnew-entry.sh`; see [RELEASING.md](RELEASING.md)).

@@ -65,4 +65,28 @@ git -C "$major_footer" tag v1.2.3
 commit "$major_footer" 'feat: simplify library import' $'\n\nBREAKING CHANGE: old imports are no longer supported'
 assert_version "2.0.0" "$major_footer"
 
+# A pull request's title becomes its squash commit's subject, so the version
+# main will tag is BASE plus the title (--extra-message), whatever its branch
+# commits said.
+assert_extra_version() {
+  local expected="$1"
+  local dir="$2"
+  shift 2
+  local actual
+  actual="$(cd "$dir" && "$script" "$@")" || fail "script failed in $dir with $*"
+  [ "$actual" = "$expected" ] || fail "expected $expected with $*, got $actual"
+}
+
+extra="$(new_repo extra)"
+git -C "$extra" tag v1.2.3
+commit "$extra" 'fix: correct the updater label'
+assert_extra_version "1.2.4" "$extra" HEAD
+assert_extra_version "1.3.0" "$extra" --extra-message 'feat: add a focus timer' HEAD
+assert_extra_version "1.3.0" "$extra" --extra-message='feat(tray): add a focus timer'
+assert_extra_version "2.0.0" "$extra" --extra-message 'fix!: drop the old format' HEAD
+assert_extra_version "1.2.4" "$extra" --extra-message 'docs: say feat: in prose' HEAD
+if (cd "$extra" && "$script" --extra-message >/dev/null 2>&1); then
+  fail '--extra-message without a message must fail'
+fi
+
 printf 'Automatic release version selection checks passed.\n'

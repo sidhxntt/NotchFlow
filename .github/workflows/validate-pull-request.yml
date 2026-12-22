@@ -5,10 +5,13 @@ name: Validate Pull Request
 # website-only pull request instead skips app-verification through a job
 # condition: a job skipped by `if:` reports success to branch protection, so it
 # merges without waiting for a macOS runner. None of app-verification's steps
-# read anything under web/.
+# read anything under web/. `edited` re-runs the checks when the title
+# changes: the title becomes the squash commit, so it decides the version the
+# What's New check asks for.
 on:
   pull_request:
     branches: [main]
+    types: [opened, synchronize, reopened, edited]
 
 permissions:
   contents: read
@@ -30,6 +33,15 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           PR_TITLE: ${{ github.event.pull_request.title }}
         run: bash scripts/verify-conventional-commits.sh "$BASE_SHA" "$HEAD_SHA" "$PR_TITLE"
+
+      # A pull request that changes the app releases a version once merged, so
+      # it must add that version's What's New entry (see RELEASING.md).
+      - name: Require a What's New entry for the release this pull request cuts
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: bash scripts/verify-whatsnew-entry.sh "$BASE_SHA" "$HEAD_SHA" "$PR_TITLE"
 
   scope:
     name: scope
@@ -76,6 +88,7 @@ jobs:
           node scripts/gen-releases.mjs --check
           bash Tests/verify_release_metadata.sh
           bash Tests/verify_next_release_version.sh
+          bash Tests/verify_whatsnew_entry.sh
           bash Tests/verify_release_tag_paths.sh
           # Every installed copy reads manifests/models.json from main.
           bash Tests/verify_model_manifest.sh
