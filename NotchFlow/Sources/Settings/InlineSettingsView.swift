@@ -424,6 +424,7 @@ struct InlineSettingsView: View {
     @State var sessionWindow: TimeInterval = AgentSessionObservation.activeFileWindow
     @State var showsSubagents: Bool = AgentDisplayPolicy.showsSubagents
     @State var approvalSoundEnabled: Bool = ApprovalSoundPolicy.isEnabled
+    @State var respectsAutoMode: Bool = AgentAutoModePolicy.respectsAutoMode
 
     /// The day the Stats grid's pointer is on. Lives here, not in the pane,
     /// because the readout naming it is drawn in the panel header — the pane's

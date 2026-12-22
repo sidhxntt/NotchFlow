@@ -33,8 +33,32 @@ extension InlineSettingsView {
             Text("Approvals")
                 .captionLabel()
                 .padding(.top, 2)
+            agentRespectAutoModeRow
             agentApprovalSoundRow
             agentTerminalHooksRow
+        }
+    }
+
+    /// Respect auto mode (`AgentAutoModePolicy`). NotchFlow's hooks were built
+    /// before Claude's auto mode and Codex's auto-review existed, and a hook that
+    /// answers overrides them, so every decision used to land in the notch.
+    private var agentRespectAutoModeRow: some View {
+        settingRow(label: "Respect auto mode",
+                   info: "When Claude Code is in auto mode or Codex uses auto-review, let the agent decide its own approvals. The notch still shows each session and anything the agent asks you. Runs you start from the notch use auto mode too. Turn off to approve every command of those runs, and of Codex auto-review sessions, in the notch.",
+                   aligned: true,
+                   forceStacked: true) {
+            Toggle("", isOn: Binding(
+                get: { respectsAutoMode },
+                set: {
+                    Haptics.levelChange()
+                    respectsAutoMode = $0
+                    AgentAutoModePolicy.respectsAutoMode = $0
+                }
+            ))
+            .labelsHidden()
+            .toggleStyle(.switch)
+            .controlSize(.mini)
+            .tint(Tokens.text2)
         }
     }
 

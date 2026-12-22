@@ -419,8 +419,9 @@ final class CodexTerminalHookBridge: ObservableObject {
     private static let hookScriptContents = """
     #!/usr/bin/env python3
     # NotchFlow Codex bridge — DO NOT EDIT (managed by NotchFlow).
-    # notchflow-codex-hook v1  (forward justification/escalation + apply_patch files
-    # so the notch can say what's being approved and why)
+    # notchflow-codex-hook v2  (forward justification/escalation + apply_patch files
+    # so the notch can say what's being approved and why; v2 also reports who
+    # reviews this session's approvals, so auto-review can keep deciding)
     import sys, os, json, socket
 
     def sock_path():
@@ -453,6 +454,52 @@ final class CodexTerminalHookBridge: ObservableObject {
         finally:
             try: s.close()
             except Exception: pass
+
+    def reviewer_from_transcript(path):
+        # The newest turn_context in the session's rollout names who reviews
+        # its approvals ("user", "auto_review", "guardian_subagent"). Codex
+        # writes one per turn, so this follows an /approvals change.
+        if not path:
+            return ""
+        for window in (256 * 1024, 4 * 1024 * 1024):
+            try:
+                with open(path, "rb") as f:
+                    f.seek(0, 2)
+                    size = f.tell()
+                    f.seek(max(0, size - window))
+                    tail = f.read().decode("utf-8", "replace")
+            except Exception:
+                return ""
+            for line in reversed(tail.splitlines()):
+                if '"turn_context"' not in line:
+                    continue
+                try:
+                    rec = json.loads(line)
+                except Exception:
+                    continue
+                if rec.get("type") == "turn_context":
+                    payload = rec.get("payload") or {}
+                    return str(payload.get("approvals_reviewer") or "")
+            if size <= window:
+                break
+        return ""
+
+    def reviewer_from_config():
+        # Fallback when the payload has no transcript: the top-level
+        # approvals_reviewer in config.toml (before any [table]).
+        home = os.environ.get("CODEX_HOME") or os.path.expanduser("~/.codex")
+        try:
+            with open(os.path.join(home, "config.toml"), "r", encoding="utf-8") as f:
+                for raw in f:
+                    line = raw.strip()
+                    if line.startswith("["):
+                        break
+                    if line.startswith("approvals_reviewer") and "=" in line:
+                        value = line.split("=", 1)[1].split("#", 1)[0].strip()
+                        return value.strip('"').strip("'")
+        except Exception:
+            pass
+        return ""
 
     def main():
         action = sys.argv[1] if len(sys.argv) > 1 else "clear"
@@ -499,7 +546,10 @@ final class CodexTerminalHookBridge: ObservableObject {
         if action != "gate":
             return
 
-        resp = send({**base, "action": "gate"}, True, 1795)
+        reviewer = reviewer_from_transcript(d.get("transcript_path")) or reviewer_from_config()
+        # NotchFlow may close without an answer when the session's own reviewer
+        # should decide; no output then leaves it to Codex.
+        resp = send({**base, "action": "gate", "reviewer": reviewer}, True, 1795)
         if not resp:
             return  # fail open / timeout → Codex's own prompt
         behavior = resp.get("behavior", "")
@@ -611,6 +661,11 @@ final class CodexTerminalHookBridge: ObservableObject {
             return
         }
         guard let request = CodexTerminalHookRequest.decode(line) else { return }
+        // Respect auto mode: the session hands approvals to Codex's reviewer
+        // (auto-review). Closing without an answer makes the hook print nothing,
+        // and Codex's reviewer decides as it would without NotchFlow. A hook
+        // that answered would override that reviewer.
+        if request.defersToCodexReviewer(respectsAutoMode: AgentAutoModePolicy.respectsAutoMode) { return }
         // Away from the Mac, or on it over SSH: answer nothing, and the hook
         // falls back to the terminal's own prompt now rather than after its
         // thirty-minute wait (APR-11, `TerminalApprovalRouting`).

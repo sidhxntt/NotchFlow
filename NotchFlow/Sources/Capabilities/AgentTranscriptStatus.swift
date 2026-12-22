@@ -104,6 +104,19 @@ public enum ClaudeTranscriptStatus {
         }.first
     }
 
+    /// The session's current permission mode, from the newest
+    /// `{"type":"permission-mode","permissionMode":…}` record. Claude Code
+    /// writes one at the start of every turn and on every Shift+Tab change, so
+    /// the newest one is the mode the session is in now.
+    public static func permissionMode(in entries: [[String: Any]]) -> String? {
+        for item in entries.reversed() where item["type"] as? String == "permission-mode" {
+            if let mode = nonEmpty(item["permissionMode"]) ?? nonEmpty(item["permission_mode"]) {
+                return mode
+            }
+        }
+        return nil
+    }
+
     /// The plan the session is presenting, from the newest `ExitPlanMode` call.
     ///
     /// The marker hook cannot supply this — it reads `command`/`file_path`/
@@ -285,6 +298,20 @@ public struct CodexSessionIdentity: Equatable, Sendable {
 }
 
 public enum CodexTranscriptStatus {
+
+    /// Who reviews this session's approval requests, from the newest
+    /// `turn_context` record (`user`, `auto_review` or `guardian_subagent`).
+    /// Codex writes one per turn, so a mid-session `/approvals` change shows up
+    /// on the next turn.
+    public static func approvalsReviewer(in entries: [[String: Any]]) -> String? {
+        for item in entries.reversed() where item["type"] as? String == "turn_context" {
+            if let payload = item["payload"] as? [String: Any],
+               let reviewer = nonEmpty(payload["approvals_reviewer"]) {
+                return reviewer
+            }
+        }
+        return nil
+    }
 
     /// The newest goal update is authoritative. Codex writes a full goal object
     /// each time its lifecycle changes, so there is no need to infer completion

@@ -76,10 +76,21 @@ extension AgentTaskManager {
             // also arrives as token deltas (`stream_event`), which the parser
             // grows the trail entry from — and the whole-message event that still
             // follows corrects it, so the two can't disagree.
+            //
+            // Respect auto mode (`AgentAutoModePolicy`, on by default): the run
+            // uses Claude's own auto mode instead. Its classifier reviews every
+            // call, so nothing is pre-authorized (an allow rule would skip that
+            // review) and the `PreToolUse` gate is left out; only the calls auto
+            // mode would still ask a person about reach the notch.
+            let autoMode = AgentAutoModePolicy.respectsAutoMode
             args = ["-p", "--verbose", "--output-format", "stream-json",
-                    "--include-partial-messages",
-                    "--permission-mode", "acceptEdits",
-                    "--allowedTools", "Bash,WebSearch,WebFetch"]
+                    "--include-partial-messages"]
+            if autoMode {
+                args += ["--permission-mode", "auto"]
+            } else {
+                args += ["--permission-mode", "acceptEdits",
+                         "--allowedTools", "Bash,WebSearch,WebFetch"]
+            }
             // …and route what those permissions would have auto-approved through
             // the notch first. `--settings` points at an app-generated file (see
             // `ClaudeHookBridge`) holding a single `PreToolUse` hook for
@@ -95,8 +106,11 @@ extension AgentTaskManager {
             // refuses sockets). The run must not start then: Bash and the web
             // tools are pre-authorized above, so without the gate they would
             // run with no one asked at all. Refused with the reason instead.
-            let approvalGate = ClaudeHookBridge.shared.launchArguments()
-            guard !approvalGate.isEmpty else {
+            //
+            // In auto mode nothing is pre-authorized, so a run without the
+            // hooks is simply Claude's own auto mode and may still start.
+            let approvalGate = ClaudeHookBridge.shared.launchArguments(autoMode: autoMode)
+            guard autoMode || !approvalGate.isEmpty else {
                 let cause = ClaudeHookBridge.shared.lastError ?? "unknown error"
                 settle(taskID: taskID,
                        snapshot: AgentSnapshot(

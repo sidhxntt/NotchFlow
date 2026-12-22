@@ -111,7 +111,11 @@ final class CodexAppServerBridge: ObservableObject {
         var threadParams: [String: Any] = [
             "cwd": folder.path,
             "approvalPolicy": "on-request",
-            "approvalsReviewer": "user",
+            // Respect auto mode (`AgentAutoModePolicy`): Codex's own reviewer
+            // agent (auto-review) decides approvals instead of the notch. Off:
+            // every approval is a card here. Read once per thread, so a change
+            // applies from the next task.
+            "approvalsReviewer": AgentAutoModePolicy.respectsAutoMode ? "auto_review" : "user",
             // Explicit, not inherited: without it the user's own config.toml
             // decides, and a `danger-full-access` default there would hand a
             // NotchFlow task the whole disk. `workspace-write` is what the

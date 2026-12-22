@@ -51,14 +51,32 @@ public struct ClaudeHookRequest: Equatable, Sendable {
     public let url: String?
     /// `tool_input.query` — WebSearch.
     public let query: String?
+    /// Set by NotchFlow's own hook script for a run the app launched in auto
+    /// mode. Such a request has no terminal prompt to fall back to.
+    public let launchedByNotchFlow: Bool
+    /// The session's `permission_mode` when the hook fired (`default`,
+    /// `acceptEdits`, `plan`, `auto`, `dontAsk`, `bypassPermissions`).
+    public let permissionMode: String?
+
+    /// A `PreToolUse` from a session that decides its own approvals (auto
+    /// mode, or a mode that never asks), with "Respect auto mode" on. NotchFlow
+    /// answers it with nothing, so Claude carries on with its own decision.
+    /// NotchFlow-launched runs never match: their gate runs in `acceptEdits`.
+    public func defersToClaude(respectsAutoMode: Bool) -> Bool {
+        respectsAutoMode && event == .preToolUse && !launchedByNotchFlow
+            && AgentAutoModePolicy.claudeDecidesItself(permissionMode)
+    }
 
     public init(event: ClaudeHookEvent = .preToolUse,
                 sessionID: String, toolUseID: String, toolName: String,
                 transcriptPath: String? = nil,
                 cwd: String? = nil, command: String? = nil,
                 commandDescription: String? = nil, filePath: String? = nil,
-                url: String? = nil, query: String? = nil) {
+                url: String? = nil, query: String? = nil,
+                launchedByNotchFlow: Bool = false, permissionMode: String? = nil) {
         self.event = event
+        self.launchedByNotchFlow = launchedByNotchFlow
+        self.permissionMode = permissionMode
         self.sessionID = sessionID
         self.toolUseID = toolUseID
         self.toolName = toolName
@@ -124,7 +142,9 @@ public struct ClaudeHookRequest: Equatable, Sendable {
             commandDescription: nonEmpty(input["description"]),
             filePath: nonEmpty(input["file_path"]) ?? nonEmpty(input["notebook_path"]),
             url: nonEmpty(input["url"]),
-            query: nonEmpty(input["query"])
+            query: nonEmpty(input["query"]),
+            launchedByNotchFlow: object["notchflow_launched"] as? Bool == true,
+            permissionMode: nonEmpty(object["permission_mode"])
         )
     }
 

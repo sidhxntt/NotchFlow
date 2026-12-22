@@ -244,8 +244,15 @@ final class AgentSessionActivityStore: ObservableObject {
                 if let goal = marker.value.goal { all[index].goal = goal }
                 else { all[index].apply(status: marker.value.status) }
             } else {
+                // A session the scan has not read yet (just after launch, or a
+                // transcript still being created) still has a folder: the hook
+                // that sent the marker reported its cwd. Without it the row
+                // reads "External session" until the next scan.
+                let directory = marker.value.workingDirectory
                 all.append(.init(id: marker.value.sessionID, source: marker.value.source,
-                                 status: marker.value.status, goal: marker.value.goal))
+                                 status: marker.value.status,
+                                 projectName: Self.projectName(for: directory),
+                                 workingDirectory: directory, goal: marker.value.goal))
                 indexes[id] = all.count - 1
             }
         }
@@ -491,6 +498,7 @@ final class AgentSessionActivityStore: ObservableObject {
         let model: String?
         let cwd: String?
         let goal: AgentGoal?
+        let autoApprovals: Bool
     }
 
     /// Parsed rollouts, keyed by path and invalidated by size and modification
@@ -566,7 +574,9 @@ final class AgentSessionActivityStore: ObservableObject {
                 return string(payload["model"])
             }.first,
             cwd: string(meta["cwd"]),
-            goal: CodexTranscriptStatus.goal(in: tailEntries))
+            goal: CodexTranscriptStatus.goal(in: tailEntries),
+            autoApprovals: AgentAutoModePolicy.isCodexAutoReview(
+                CodexTranscriptStatus.approvalsReviewer(in: tailEntries)))
 
         codexFactsLock.lock()
         codexFactsCache[url.path] = (stamp, facts)
@@ -597,7 +607,8 @@ final class AgentSessionActivityStore: ObservableObject {
                                           model: model, source: .codex, observedUsed: used)
                                   },
                                   projectName: projectName(for: facts.cwd), modelName: model,
-                                  workingDirectory: facts.cwd, goal: facts.goal))
+                                  workingDirectory: facts.cwd, goal: facts.goal,
+                                  autoApprovals: facts.autoApprovals))
     }
 
     /// Everything in a Claude transcript derived from bytes rather than time.
@@ -610,6 +621,7 @@ final class AgentSessionActivityStore: ObservableObject {
         let workingDirectory: String?
         let model: String?
         let planSummary: String?
+        let autoApprovals: Bool
     }
 
     private nonisolated(unsafe) static var claudeFactsCache: [String: (stamp: String, facts: ClaudeFileFacts, lastUsed: Date)] = [:]
@@ -646,7 +658,8 @@ final class AgentSessionActivityStore: ObservableObject {
             reading: ClaudeTranscriptStatus.reading(in: entries),
             workingDirectory: entries.reversed().compactMap { string($0["cwd"]) }.first,
             model: ClaudeTranscriptStatus.modelName(in: entries),
-            planSummary: ClaudeTranscriptStatus.planSummary(in: entries)
+            planSummary: ClaudeTranscriptStatus.planSummary(in: entries),
+            autoApprovals: AgentAutoModePolicy.isClaudeAuto(ClaudeTranscriptStatus.permissionMode(in: entries))
         )
         claudeFactsLock.lock()
         claudeFactsCache[url.path] = (stamp, facts, Date())
@@ -735,7 +748,8 @@ final class AgentSessionActivityStore: ObservableObject {
                      contextUsed: used, contextWindow: window, subagentCount: children,
                      projectName: projectName(for: workingDirectory), modelName: model,
                      workingDirectory: workingDirectory,
-                     planSummary: facts.planSummary)
+                     planSummary: facts.planSummary,
+                     autoApprovals: facts.autoApprovals)
     }
 
     /// Codex shards transcripts by calendar date. Looking in just those recent

@@ -707,13 +707,18 @@ public struct AgentSessionState: Equatable, Identifiable, Sendable {
     /// The latest goal lifecycle state for this session, if its runtime emits
     /// one. This does not replace `status`: goals span multiple ordinary turns.
     public var goal: AgentGoal?
+    /// The session lets its own CLI decide approvals: Claude Code's auto mode,
+    /// or Codex's auto-review. Such a session rarely asks the notch anything,
+    /// so the card says so instead of looking like it is waiting on nobody.
+    public var autoApprovals: Bool
 
     public init(id: String, source: AgentApprovalSource, status: AgentSessionStatus,
                 contextUsed: Int? = nil, contextWindow: Int? = nil,
                 subagentCount: Int = 0, projectName: String? = nil, modelName: String? = nil,
                 workingDirectory: String? = nil, planSummary: String? = nil,
-                goal: AgentGoal? = nil) {
+                goal: AgentGoal? = nil, autoApprovals: Bool = false) {
         self.id = id; self.source = source; self.status = status; self.projectName = projectName
+        self.autoApprovals = autoApprovals
         self.modelName = modelName
         self.workingDirectory = workingDirectory
         self.contextUsed = contextUsed; self.contextWindow = contextWindow
@@ -880,6 +885,47 @@ public enum AgentSessionPreviewAnnouncement: Equatable, Sendable {
 /// What the agent roster is allowed to draw. Display-only: the counts and states
 /// behind these are still computed, so turning one off hides a cue rather than
 /// changing what the app believes about a session.
+/// "Respect auto mode": when a CLI is set to decide approvals itself (Claude
+/// Code's auto mode, Codex's auto-review), NotchFlow watches the session
+/// instead of taking those decisions over. NotchFlow's hooks predate both
+/// modes, and a hook that answers wins over the CLI's own reviewer, so without
+/// this every decision ended up in the notch even in auto mode.
+///
+/// Off restores the earlier behaviour: every gated call asks in the notch.
+public enum AgentAutoModePolicy {
+    private static let key = "agentRespectsAutoMode"
+
+    public static var respectsAutoMode: Bool {
+        get { UserDefaults.standard.object(forKey: key) as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: key) }
+    }
+
+    /// Claude Code's `permission_mode` / `permissionMode` value for auto mode.
+    public static func isClaudeAuto(_ mode: String?) -> Bool {
+        mode == "auto"
+    }
+
+    /// Claude modes in which the session decides every call itself and would
+    /// never show a person a prompt for it: auto mode (its classifier),
+    /// `dontAsk` (deny what is not pre-allowed) and `bypassPermissions`.
+    public static func claudeDecidesItself(_ mode: String?) -> Bool {
+        mode == "auto" || mode == "dontAsk" || mode == "bypassPermissions"
+    }
+
+    /// Codex `approvals_reviewer` values that hand approvals to Codex's own
+    /// reviewer agent instead of a person.
+    public static func isCodexAutoReview(_ reviewer: String?) -> Bool {
+        reviewer == "auto_review" || reviewer == "guardian_subagent"
+    }
+
+    /// Whether a Terminal Codex approval should be left to Codex's reviewer:
+    /// the session uses auto-review and the user wants auto mode respected.
+    public static func defersToCodexReviewer(_ reviewer: String?,
+                                             respectsAutoMode: Bool = respectsAutoMode) -> Bool {
+        respectsAutoMode && isCodexAutoReview(reviewer)
+    }
+}
+
 public enum AgentDisplayPolicy {
     private static let subagentsKey = "agentShowsSubagents"
 

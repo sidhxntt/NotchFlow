@@ -5,6 +5,17 @@ import Foundation
 /// object, not JSON-RPC: the hook prints it directly to Codex's stdout.
 public struct CodexTerminalHookRequest: Equatable, Sendable {
     public let approval: AgentApproval
+    /// Who reviews this session's approvals, as the hook read it from the
+    /// session's rollout (`user`, `auto_review`, `guardian_subagent`). Nil from
+    /// a v1 hook or when it could not tell.
+    public var reviewer: String? = nil
+
+    /// Whether this request should go back to Codex unanswered so its own
+    /// reviewer decides (see `AgentAutoModePolicy`).
+    public func defersToCodexReviewer(respectsAutoMode: Bool) -> Bool {
+        approval.source == .codex
+            && AgentAutoModePolicy.defersToCodexReviewer(reviewer, respectsAutoMode: respectsAutoMode)
+    }
 
     public static func decode(_ data: Data) -> CodexTerminalHookRequest? {
         guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -31,7 +42,8 @@ public struct CodexTerminalHookRequest: Equatable, Sendable {
                 // connection immediately, which fails the hook open before a
                 // user could ever see a card.
                 source: source == "claude" ? .claude : .codex,
-                requestText: detail))
+                requestText: detail),
+            reviewer: nonEmpty(object["reviewer"]))
     }
 
     private static func nonEmpty(_ value: Any?) -> String? {
@@ -229,6 +241,44 @@ public enum NotchFlowHookEntries {
         if scriptNames.contains(where: command.contains) { return true }
         // The first Claude hook was `…/NotchFlow/claude-hook.py`.
         return command.contains("NotchFlow") && command.contains("claude-hook.py")
+    }
+
+    /// Removes the global `PreToolUse` approval gate an earlier NotchFlow wrote
+    /// into `~/.claude/settings.json`. It sent every Bash/Edit/Write call of
+    /// every Terminal session to the notch, whatever the session's mode, so
+    /// Claude's auto mode never got to decide, and an unanswered card was a
+    /// deny. Terminal sessions reach the notch through `PermissionRequest`
+    /// now, which fires only when Claude itself would ask. NotchFlow-launched
+    /// runs keep their gate in the app-owned `--settings` file, untouched here.
+    /// Only `PreToolUse` hooks running the approval script are removed; the
+    /// lifecycle (`notchflow-hook.py`) and every other tool's hooks stay.
+    public static func removingLegacyClaudePreToolUseGate(
+        from configuration: [String: Any]
+    ) -> (value: [String: Any], removed: Int) {
+        guard var hooks = configuration["hooks"] as? [String: Any],
+              let groups = hooks["PreToolUse"] as? [Any] else { return (configuration, 0) }
+        var removed = 0
+        var keptGroups: [Any] = []
+        for group in groups {
+            guard var dictionary = group as? [String: Any],
+                  let inner = dictionary["hooks"] as? [Any] else {
+                keptGroups.append(group)
+                continue
+            }
+            let keptHooks = inner.filter { hook in
+                guard let command = (hook as? [String: Any])?["command"] as? String else { return true }
+                return !command.contains("notchflow-approval-hook.py")
+            }
+            removed += inner.count - keptHooks.count
+            if keptHooks.isEmpty { continue }
+            dictionary["hooks"] = keptHooks
+            keptGroups.append(dictionary)
+        }
+        guard removed > 0 else { return (configuration, 0) }
+        hooks["PreToolUse"] = keptGroups.isEmpty ? nil : keptGroups
+        var result = configuration
+        result["hooks"] = hooks
+        return (result, removed)
     }
 
     /// Whether the configuration holds at least one NotchFlow hook.

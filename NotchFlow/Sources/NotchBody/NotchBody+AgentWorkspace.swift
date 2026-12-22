@@ -562,6 +562,21 @@ extension NotchBody {
     /// A root agent's child count belongs beside its context measure: it explains
     /// why one row can represent several working conversations without creating
     /// noisy duplicate cards in the Notch.
+    /// Marks a session whose own CLI decides approvals (Claude's auto mode,
+    /// Codex's auto-review). Such a session can run for a long time without
+    /// asking anything, so the card says why the notch is quiet.
+    private func agentAutoApprovalsBadge(_ source: AgentApprovalSource) -> some View {
+        Text(source == .codex ? "Auto-review" : "Auto")
+            .font(.sf(9, weight: .semibold))
+            .foregroundStyle(Tokens.text2)
+            .padding(.horizontal, 5)
+            .padding(.vertical, 1)
+            .overlay(Capsule().strokeBorder(Tokens.text3.opacity(0.6), lineWidth: 0.5))
+            .help(source == .codex
+                  ? "Codex's reviewer decides approvals for this session"
+                  : "Claude's auto mode decides approvals for this session")
+    }
+
     private func agentSubagentBadge(_ count: String) -> some View {
         HStack(spacing: 3) {
             Image(systemName: "point.3.connected.trianglepath.dotted")
@@ -631,6 +646,9 @@ extension NotchBody {
                     Text(session.source.displayName)
                         .font(.sf(10, weight: .medium))
                         .foregroundStyle(Tokens.text3)
+                    if session.autoApprovals {
+                        agentAutoApprovalsBadge(session.source)
+                    }
                 }
                 HStack(spacing: 5) {
                     Text(session.projectName ?? "External session")
@@ -755,6 +773,9 @@ extension NotchBody {
                                                 marker: AgentSessionMarker?) -> String {
         var parts = ["\(agentStatusTitle(session.status)), \(session.source.displayName)",
                      session.projectName ?? "External session"]
+        if session.autoApprovals {
+            parts.append(session.source == .codex ? "Auto-review" : "Auto mode")
+        }
         if let prompt = agentSessionPromptText(session, marker: marker) {
             parts.append(prompt)
         }

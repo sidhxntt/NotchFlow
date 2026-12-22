@@ -69,6 +69,9 @@ final class ClaudeHookBridge: ObservableObject {
     private var connections: [String: HookConnection] = [:]
     /// Which hook asked for each pending approval — the answer's shape differs.
     private var events: [String: ClaudeHookEvent] = [:]
+    /// Pending `PermissionRequest` cards that came from a run NotchFlow
+    /// launched in auto mode. They have no terminal to hand back to.
+    private var launchedPermissionIDs = Set<String>()
     private var listenFD: Int32 = -1
     private var listenerThread: Thread?
 
@@ -119,6 +122,14 @@ final class ClaudeHookBridge: ObservableObject {
         hookDirectory?.appendingPathComponent("settings.json")
     }
 
+    /// The settings for a NotchFlow-launched run in Claude's auto mode: no
+    /// `PreToolUse` gate (auto mode's own classifier reviews each call), only
+    /// a `PermissionRequest` hook for the calls auto mode would still ask
+    /// about, plus the goal lifecycle markers.
+    private static var autoSettingsURL: URL? {
+        hookDirectory?.appendingPathComponent("settings-auto.json")
+    }
+
     // MARK: - Lifecycle
 
     /// Generates the hook artifacts and starts listening. Idempotent — safe to
@@ -127,7 +138,8 @@ final class ClaudeHookBridge: ObservableObject {
         guard LicenseService.shared.state.allowsProductServices else { return }
         guard listenFD < 0 else { return }
         guard let socketURL = Self.socketURL, let scriptURL = Self.scriptURL,
-              let settingsURL = Self.settingsURL, let hookDirectory = Self.hookDirectory else {
+              let settingsURL = Self.settingsURL, let autoSettingsURL = Self.autoSettingsURL,
+              let hookDirectory = Self.hookDirectory else {
             lastError = "Application Support is unavailable"
             return
         }
@@ -136,6 +148,7 @@ final class ClaudeHookBridge: ObservableObject {
                                                     withIntermediateDirectories: true)
             try Self.writeScript(to: scriptURL, socketPath: socketURL.path)
             try Self.writeSettings(to: settingsURL, scriptPath: scriptURL.path)
+            try Self.writeSettings(to: autoSettingsURL, scriptPath: scriptURL.path, autoMode: true)
             // The user's own settings file is edited only with their consent,
             // and never pointed at a Python that would open an install dialog.
             if CodexTerminalHookBridge.resolveTerminalHookConsent() == .allowed,
@@ -184,6 +197,7 @@ final class ClaudeHookBridge: ObservableObject {
         connections.values.forEach { $0.close() }
         connections.removeAll()
         events.removeAll()
+        launchedPermissionIDs.removeAll()
         queue = AgentApprovalQueue()
         publishQueue()
         listenerThread = nil
@@ -194,7 +208,10 @@ final class ClaudeHookBridge: ObservableObject {
     /// calls to reach the notch. Empty when the listener could not start, with
     /// the reason in `lastError`; the launcher then refuses the run (APR-09),
     /// because a run whose tools are pre-authorized must not start ungated.
-    func launchArguments() -> [String] {
+    ///
+    /// `autoMode` picks the settings for a run started in Claude's auto mode
+    /// (see `autoSettingsURL`).
+    func launchArguments(autoMode: Bool = false) -> [String] {
         startIfNeeded()
         // Without the Command Line Tools `/usr/bin/python3` is a stub that opens
         // an install dialog and exits, so every gated call would show the dialog
@@ -203,7 +220,7 @@ final class ClaudeHookBridge: ObservableObject {
             lastError = "Python 3 is not available. Install the Xcode Command Line Tools (xcode-select --install)"
             return []
         }
-        guard isAvailable, let settings = Self.settingsURL,
+        guard isAvailable, let settings = autoMode ? Self.autoSettingsURL : Self.settingsURL,
               FileManager.default.fileExists(atPath: settings.path) else { return [] }
         return ["--settings", settings.path]
     }
@@ -222,6 +239,7 @@ final class ClaudeHookBridge: ObservableObject {
     /// session; every other Claude session's queue is untouched.
     func decide(_ decision: Decision, for approval: AgentApproval) {
         let event = events.removeValue(forKey: approval.id) ?? .preToolUse
+        launchedPermissionIDs.remove(approval.id)
         guard let connection = connections.removeValue(forKey: approval.id) else {
             // No live hook to answer (it timed out and failed open, or the run
             // was killed). Drop the card rather than leave a button that lies.
@@ -254,11 +272,22 @@ final class ClaudeHookBridge: ObservableObject {
             return
         }
         guard let request = ClaudeHookRequest.decode(line) else { return }
+        // Respect auto mode. A `PreToolUse` gate in the user's settings (an
+        // older NotchFlow wrote one; `ensureGlobalPermissionHook` now removes
+        // it, but a running session keeps the hooks it started with) would
+        // otherwise turn every call of an auto-mode session into a card. An
+        // empty answer makes the hook print nothing, and Claude decides.
+        if request.defersToClaude(respectsAutoMode: AgentAutoModePolicy.respectsAutoMode) {
+            _ = connection.send(line: "")
+            return
+        }
         // A Terminal session's prompt (PermissionRequest) goes straight back to
         // that terminal when the user is away or not at this Mac (APR-11):
         // closing without an answer makes the hook print nothing, and Claude
         // Code shows its own prompt at once instead of after five minutes.
-        if request.event == .permissionRequest, TerminalPresence.handsBack(connection) { return }
+        // A run NotchFlow launched in auto mode has no terminal to hand back to.
+        if request.event == .permissionRequest, !request.launchedByNotchFlow,
+           TerminalPresence.handsBack(connection) { return }
         let identity = ConnectionIdentity()
         // `DispatchQueue.main.async`, not `Task { @MainActor }`: these two hops
         // MUST arrive in this order, and only the queue guarantees that. A
@@ -301,6 +330,7 @@ final class ClaudeHookBridge: ObservableObject {
         identity.approvalID = id
         connections[id] = connection
         events[id] = request.event
+        if request.launchedByNotchFlow { launchedPermissionIDs.insert(id) }
         queue.enqueue(approval)
         AgentSessionActivityStore.shared.recordApproval(approval)
         publishQueue()
@@ -322,6 +352,7 @@ final class ClaudeHookBridge: ObservableObject {
             return   // already decided — the normal path
         }
         events.removeValue(forKey: id)
+        launchedPermissionIDs.remove(id)
         queue.resolve(id: id)
         AgentSessionActivityStore.shared.record(marker: .transportEnded(for: approval))
         publishQueue()
@@ -333,7 +364,8 @@ final class ClaudeHookBridge: ObservableObject {
     /// connection end without an answer and Claude Code asks in the terminal.
     /// Cards for runs NotchFlow launched stay: they have no terminal to ask in.
     func handBackTerminalRequests() {
-        let ids = events.filter { $0.value == .permissionRequest }.map(\.key)
+        let ids = events.filter { $0.value == .permissionRequest && !launchedPermissionIDs.contains($0.key) }
+            .map(\.key)
         for id in ids {
             guard let connection = connections.removeValue(forKey: id) else { continue }
             events.removeValue(forKey: id)
@@ -463,6 +495,10 @@ final class ClaudeHookBridge: ObservableObject {
             if action in ("goal_set", "goal_completed"):
                 send_marker(payload, action)
                 return
+            if action == "launched":
+                # A NotchFlow-launched run in auto mode: the app shows the card
+                # and never hands it back to a terminal (there is none).
+                payload["notchflow_launched"] = True
             client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
             client.settimeout(TIMEOUT_SECONDS)
             sent = False
@@ -507,26 +543,42 @@ final class ClaudeHookBridge: ObservableObject {
     /// the default hook timeout is far shorter than that. It is set a little
     /// above the script's own wait so the script always gets to fail open itself
     /// rather than being killed mid-read.
-    private static func writeSettings(to url: URL, scriptPath: String) throws {
+    ///
+    /// With `autoMode`, the `PreToolUse` gate is left out: Claude's auto-mode
+    /// classifier reviews every call, and a hook answering first would take
+    /// that decision over. Only a `PermissionRequest` hook stays, for the calls
+    /// auto mode would still ask a person about; a headless run cannot ask,
+    /// so those reach the notch and silence there is a deny.
+    private static func writeSettings(to url: URL, scriptPath: String, autoMode: Bool = false) throws {
         let command = "/usr/bin/python3 \(shellSingleQuoted(scriptPath))"
-        let settings: [String: Any] = [
-            "hooks": [
-                "PreToolUse": [[
-                    "matcher": gatedTools.joined(separator: "|"),
-                    "hooks": [[
-                        "type": "command",
-                        "command": command,
-                        "timeout": Int(decisionTimeout) + 10
-                    ]]
-                ]],
-                "TaskCreated": [["hooks": [[
-                    "type": "command", "command": command + " goal_set"
-                ]]]],
-                "TaskCompleted": [["hooks": [[
-                    "type": "command", "command": command + " goal_completed"
-                ]]]]
-            ]
+        var hooks: [String: Any] = [
+            "TaskCreated": [["hooks": [[
+                "type": "command", "command": command + " goal_set"
+            ]]]],
+            "TaskCompleted": [["hooks": [[
+                "type": "command", "command": command + " goal_completed"
+            ]]]]
         ]
+        if autoMode {
+            hooks["PermissionRequest"] = [[
+                "matcher": "*",
+                "hooks": [[
+                    "type": "command",
+                    "command": command + " launched",
+                    "timeout": Int(decisionTimeout) + 10
+                ]]
+            ]]
+        } else {
+            hooks["PreToolUse"] = [[
+                "matcher": gatedTools.joined(separator: "|"),
+                "hooks": [[
+                    "type": "command",
+                    "command": command,
+                    "timeout": Int(decisionTimeout) + 10
+                ]]
+            ]]
+        }
+        let settings: [String: Any] = ["hooks": hooks]
         let data = try JSONSerialization.data(
             withJSONObject: settings,
             options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
@@ -552,7 +604,10 @@ final class ClaudeHookBridge: ObservableObject {
     ///  - the first modification keeps a copy beside it
     ///    (`settings.notchflow-backup.json`);
     ///  - an older NotchFlow `PermissionRequest` entry (a moved script path) is
-    ///    replaced rather than left to fail.
+    ///    replaced rather than left to fail;
+    ///  - an older NotchFlow global `PreToolUse` gate is removed: it took every
+    ///    call of every Terminal session, auto mode included
+    ///    (`NotchFlowHookEntries.removingLegacyClaudePreToolUseGate`).
     /// Fail-open still holds: with NotchFlow quit or Agentic mode off, the
     /// socket is gone, the script prints nothing, and Claude shows its own prompt.
     private static func ensureGlobalPermissionHook(scriptPath: String) {
@@ -574,6 +629,9 @@ final class ClaudeHookBridge: ObservableObject {
             original = data
         }
 
+        let legacy = NotchFlowHookEntries.removingLegacyClaudePreToolUseGate(from: configuration)
+        configuration = legacy.value
+
         // Guarded by a file test: if NotchFlow and its support folder are removed,
         // a bare `python3 <missing file>` exits 2, which Claude Code reads as a
         // blocking hook error. The guard makes a missing script a silent no-op.
@@ -589,21 +647,24 @@ final class ClaudeHookBridge: ObservableObject {
             ((group as? [String: Any])?["hooks"] as? [Any] ?? [])
                 .compactMap { ($0 as? [String: Any])?["command"] as? String }
         }
-        if groups.contains(where: { commands($0).contains(command) }) { return }
-        // Our own entry from a previous script location — superseded, not kept.
-        groups.removeAll { group in
-            commands(group).contains { $0.contains("NotchFlow/ClaudeHook/") && $0.contains(" permission") }
+        let permissionHookPresent = groups.contains(where: { commands($0).contains(command) })
+        if permissionHookPresent && legacy.removed == 0 { return }
+        if !permissionHookPresent {
+            // Our own entry from a previous script location — superseded, not kept.
+            groups.removeAll { group in
+                commands(group).contains { $0.contains("NotchFlow/ClaudeHook/") && $0.contains(" permission") }
+            }
+            groups.append([
+                "matcher": "*",
+                "hooks": [[
+                    "type": "command",
+                    "command": command,
+                    "timeout": Int(decisionTimeout) + 10
+                ]]
+            ])
+            hooks["PermissionRequest"] = groups
+            configuration["hooks"] = hooks
         }
-        groups.append([
-            "matcher": "*",
-            "hooks": [[
-                "type": "command",
-                "command": command,
-                "timeout": Int(decisionTimeout) + 10
-            ]]
-        ])
-        hooks["PermissionRequest"] = groups
-        configuration["hooks"] = hooks
 
         guard JSONSerialization.isValidJSONObject(configuration),
               let data = try? JSONSerialization.data(
