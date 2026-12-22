@@ -1195,10 +1195,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    /// Agent runs (CLI processes and Codex app-server turns) plus Ask rounds
-    /// still streaming, on screen or detached.
+    /// Agent runs (CLI processes and Codex app-server turns), Ask rounds still
+    /// streaming (on screen or detached) and file tray conversions. A
+    /// conversion times out after 5 minutes, well inside the grace.
     private func runningProductWork() -> Int {
         AgentTaskManager.shared.runningTasks.count + model.roundsInFlight
+            + FileConversionService.shared.running.count
     }
 
     /// The trial expired (or the license was refused) while the app was running,

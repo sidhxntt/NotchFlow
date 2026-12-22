@@ -332,6 +332,9 @@ struct NotchShelfView: View {
                     actions: actions,
                     isBusy: batch.contains { conversions.isRunning(key: $0.item.id.uuidString) }
                 ) { action in
+                    // During a license-block grace the tray is still on screen,
+                    // but nothing new starts (see `LicenseBlockGrace`).
+                    guard LicenseService.shared.state.allowsProductServices else { return }
                     // Each file is its own job under its own key, so every row
                     // reports its own progress and outcome on its type line.
                     for (item, url) in batch {
