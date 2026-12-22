@@ -946,9 +946,12 @@ enum Provider: String, CaseIterable, Identifiable, Sendable {
     ///   tool call the client must echo back *unchanged* (its arguments JSON) for
     ///   the provider to actually run the search — handled by the matching
     ///   canonical search tool's passthrough provider, not by local execution.
-    /// - `.chatModelSwap` (OpenAI): chat-completions has no search tool; the only
-    ///   path is to swap the request `model` to a search-capable id and add a
-    ///   parameter, which forces a search every turn.
+    ///
+    /// OpenAI is deliberately absent. Chat Completions has no search tool; its
+    /// only native search is swapping the request to a search model
+    /// (`gpt-5-search-api`), which replaced the model the user picked on every
+    /// Ask and searched before every answer, stable questions included. An
+    /// OpenAI Ask searches through the user's chosen search backend instead.
     enum ServerSearch {
         /// A `tools`-array entry (provider-shaped) the search rides on. Fully
         /// server-side; nothing comes back through the harness's tool loop.
@@ -957,14 +960,12 @@ enum Provider: String, CaseIterable, Identifiable, Sendable {
         /// `thinking: disabled`). The client echoes the call back; see
         /// `KimiSearchProvider`.
         case builtin(tool: [String: Any], bodyExtras: [String: Any])
-        /// Swap the request model to `model` and merge `bodyExtras` (e.g.
-        /// `web_search_options`). Used where chat-completions can't carry a tool.
-        case chatModelSwap(model: String, bodyExtras: [String: Any])
     }
 
     /// The native search shape for this provider, or `nil` for no native search.
-    /// Tier-1 coverage (Anthropic / OpenAI / Kimi / GLM / OpenRouter); the rest
-    /// fall through to `nil` and answer without searching.
+    /// Tier-1 coverage (Anthropic / Kimi / OpenRouter, plus GLM's client-side
+    /// tool); the rest fall through to `nil` and answer without searching unless
+    /// the user picked a search backend.
     var serverSearch: ServerSearch? {
         switch self {
         case .anthropic:
@@ -994,20 +995,15 @@ enum Provider: String, CaseIterable, Identifiable, Sendable {
             return .builtin(
                 tool: ["type": "builtin_function", "function": ["name": "$web_search"]],
                 bodyExtras: ["thinking": ["type": "disabled"]])
-        case .openai:
-            // Chat-completions has no search *tool*; the search-API model performs
-            // a web search every turn. `web_search_options` is its enabling param.
-            return .chatModelSwap(model: "gpt-5-search-api",
-                                  bodyExtras: ["web_search_options": [String: Any]()])
         default:
             return nil
         }
     }
 
     /// Whether this provider can run a *real* web search during a turn — either a
-    /// native server-side search (`serverSearch != nil`: Anthropic / OpenAI / Kimi
-    /// / OpenRouter) or the client-side `GLMSearchProvider` (GLM). The five vendors
-    /// that have neither (DeepSeek / Gemini / Qwen / MiniMax / MiMo) return false:
+    /// native server-side search (`serverSearch != nil`: Anthropic / Kimi /
+    /// OpenRouter) or the client-side `GLMSearchProvider` (GLM). The vendors that
+    /// have neither (OpenAI / DeepSeek / Gemini / Qwen / MiniMax / MiMo) return false:
     /// their requests go out unchanged and the model answers only from its training
     /// data, with no way to reach current information. The Settings provider menu
     /// uses this to demote the no-search vendors into a "not recommended" submenu.
@@ -1101,7 +1097,13 @@ struct OpenAICompatAIService: AIService {
     /// How long a streaming request may sit idle before `URLSession` aborts it, so
     /// a backend that opens the connection and then hangs can't pin the task open
     /// forever. Generous enough for slow first-token latency on real providers.
-    static let streamTimeout: TimeInterval = 60
+    ///
+    /// Kept just above `StreamStallGuard.maxSilence`, which owns the budget for a
+    /// reasoning model's quiet thinking phase. At 60 s this idle timer fired
+    /// first: a model that thought silently for over a minute (no keep-alives on
+    /// OpenAI's chat stream) was cut with `.timedOut`, and that retryable error
+    /// re-sent the whole billed request twice before the user saw "timed out".
+    static let streamTimeout: TimeInterval = StreamStallGuard.maxSilence + 10
 
     /// Drain an error response body up to `maxErrorBodyChars`, then stop reading —
     /// the rest of the (possibly unbounded) stream is dropped. Shared so both the
@@ -2997,6 +2999,50 @@ private enum ToolReasoningOptOut {
     }
 }
 
+/// Endpoint + model pairs that refused function tools outright, learned from the
+/// 400 the same way as `ToolReasoningOptOut`. A custom endpoint is where this
+/// happens: Ollama rejects `tools` for a model without the tools capability
+/// ("gemma3 does not support tools"), and llama.cpp's server does unless it runs
+/// with `--jinja`. Such a turn is replayed without `tools`, so the question still
+/// gets a plain answer instead of the same HTTP 400 on every Ask and Retry.
+private enum ToolSupportOptOut {
+    private static let lock = NSLock()
+    private static var keys: Set<String> = []
+
+    private static func key(_ endpoint: URL, _ model: String) -> String {
+        endpoint.absoluteString + "|" + model
+    }
+
+    static func remember(_ endpoint: URL, model: String) {
+        lock.lock(); defer { lock.unlock() }
+        keys.insert(key(endpoint, model))
+    }
+
+    static func applies(_ endpoint: URL, model: String) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return keys.contains(key(endpoint, model))
+    }
+}
+
+/// Anthropic keys whose organization refused the server-side web search tool
+/// with a 400 (an admin turned web search off in the Console). Learned once per
+/// launch; later turns on that key go out without the tool, so every Ask does
+/// not fail. In memory only, like the other opt-outs.
+private enum AnthropicSearchOptOut {
+    private static let lock = NSLock()
+    private static var keys: Set<String> = []
+
+    static func remember(_ apiKey: String) {
+        lock.lock(); defer { lock.unlock() }
+        keys.insert(apiKey)
+    }
+
+    static func applies(to apiKey: String) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return keys.contains(apiKey)
+    }
+}
+
 extension OpenAICompatAIService: AgentCapableService {
     /// Keep provider wire quirks at the service boundary. The registry and
     /// harness only ever deal in the canonical `web_search` capability.
@@ -3034,6 +3080,9 @@ extension OpenAICompatAIService: AgentCapableService {
                 // Flipped by the 400 below (or preset for a model we already
                 // learned about) — see `ToolReasoningOptOut`.
                 var noReasoning = false
+                // Likewise for an endpoint + model that refuses tools outright —
+                // see `ToolSupportOptOut`.
+                var noTools = ToolSupportOptOut.applies(provider.endpoint, model: model)
                 while true {
                     do {
                         var req = URLRequest(url: provider.endpoint)
@@ -3046,17 +3095,15 @@ extension OpenAICompatAIService: AgentCapableService {
                         }
 
                         // Server-side web search (XII-118): for OpenAI-compatible
-                        // vendors the native search rides in three different shapes.
-                        // `.tool` adds a tools-array entry; `.builtin` (Kimi) maps
-                        // the canonical tool to its wire alias and adds required body
-                        // fields; `.chatModelSwap` (OpenAI) swaps the model
-                        // and adds a parameter. Resolve the effective model + any extra
-                        // search tool/body up front, then build the request once.
+                        // vendors the native search rides in two shapes. `.tool`
+                        // adds a tools-array entry; `.builtin` (Kimi) maps the
+                        // canonical tool to its wire alias and adds required body
+                        // fields. The request always runs the model the user picked.
                         // A unified client-side searcher (Keenable by default, Exa
                         // when keyed) replaces every provider's native search — it
                         // rides in `tools` instead (see `ToolRegistry.standard(for:)`),
                         // so the vendor's own server search stands down.
-                        var effectiveModel = model
+                        let effectiveModel = model
                         var searchTool: [String: Any]? = nil
                         var bodyExtras: [String: Any] = [:]
                         let canonicalSearchAdvertised = tools.contains {
@@ -3072,9 +3119,6 @@ extension OpenAICompatAIService: AgentCapableService {
                             if canonicalSearchAdvertised {
                                 bodyExtras = extras
                             }
-                        case .chatModelSwap(let m, let extras):
-                            effectiveModel = m
-                            bodyExtras = extras
                         case nil:
                             break
                         }
@@ -3087,8 +3131,8 @@ extension OpenAICompatAIService: AgentCapableService {
                                      description: spec.description,
                                      schema: spec.schema)
                         }
-                        var wireTools = Self.wireTools(clientToolSpecs)
-                        if let searchTool { wireTools.append(searchTool) }
+                        var wireTools = noTools ? [] : Self.wireTools(clientToolSpecs)
+                        if let searchTool, !noTools { wireTools.append(searchTool) }
 
                         // No `temperature` — see `SamplingKnobs`.
                         var body: [String: Any] = [
@@ -3137,6 +3181,15 @@ extension OpenAICompatAIService: AgentCapableService {
                                 noReasoning = true
                                 continue
                             }
+                            // A server or model that takes no tools at all (a
+                            // local Ollama / llama.cpp model): learn it and replay
+                            // the turn without `tools`, so it still answers.
+                            if http.statusCode == 400, !wireTools.isEmpty, !noTools,
+                               AskStreamPolicy.isToolsUnsupported(bodyText) {
+                                ToolSupportOptOut.remember(provider.endpoint, model: effectiveModel)
+                                noTools = true
+                                continue
+                            }
                             // Likewise for an endpoint that won't take
                             // `stream_options`: drop it and replay, never let a
                             // token count cost the turn.
@@ -3156,6 +3209,7 @@ extension OpenAICompatAIService: AgentCapableService {
                         var finishReason: String? = nil
                         var yieldedText = false
                         var reportedModel = false
+                        var sawReasoning = false
                         var stall = StreamStallGuard()
 
                         for try await line in bytes.lines {
@@ -3205,6 +3259,13 @@ extension OpenAICompatAIService: AgentCapableService {
                                 emittedAny = true
                                 continuation.yield(.text(content))
                             }
+                            // Reasoning text the model never followed with an
+                            // answer turns an empty ending into a definite error.
+                            if !sawReasoning,
+                               ((delta["reasoning_content"] as? String)?.isEmpty == false
+                                || (delta["reasoning"] as? String)?.isEmpty == false) {
+                                sawReasoning = true
+                            }
                             if let toolCalls = delta["tool_calls"] as? [[String: Any]] {
                                 for tc in toolCalls {
                                     let idx = tc["index"] as? Int ?? 0
@@ -3239,8 +3300,16 @@ extension OpenAICompatAIService: AgentCapableService {
 
                         // A turn that produced neither text nor a tool call is an
                         // empty response — retry it like a transient failure while we
-                        // still can, otherwise surface it as an error.
+                        // still can, otherwise surface it as an error. A filtered or
+                        // reasoning-only ending is the provider's definite answer
+                        // (ASK-07), so it surfaces as that error with no retry.
                         if !yieldedText && namedCalls.isEmpty && !emittedAny {
+                            if let definite = StreamOutcomeError.emptyEnding(
+                                provider: provider.displayName,
+                                stopReason: finishReason,
+                                sawReasoning: sawReasoning) {
+                                throw definite
+                            }
                             if attempt < StreamRetry.maxRetries {
                                 attempt += 1
                                 try await StreamRetry.waitBeforeRetry(attempt)
@@ -3354,6 +3423,9 @@ extension AnthropicAIService: AgentCapableService {
                 // `OpenAICompatAIService.stream` for the rationale.
                 var emittedAny = false
                 var attempt = 0
+                // Set once this key's organization has refused the server-side
+                // search tool — see `AnthropicSearchOptOut`.
+                var noServerSearch = AnthropicSearchOptOut.applies(to: apiKey)
                 while true {
                     do {
                         var req = URLRequest(url: provider.endpoint)
@@ -3369,18 +3441,22 @@ extension AnthropicAIService: AgentCapableService {
                         // through this same SSE loop as `server_tool_use` /
                         // `web_search_tool_result` blocks (skipped below as unknown
                         // block types — the cited answer text streams as normal
-                        // `text_delta`). Requires the user to have enabled web search
-                        // in the Anthropic Console; if not, the API returns a
-                        // `web_search_tool_result_error` block and the model answers
-                        // without it.
+                        // `text_delta`). Web search has to be enabled for the
+                        // organization in the Anthropic Console. A failed search
+                        // comes back as an error block the model answers around,
+                        // but a request carrying the tool for an organization with
+                        // search turned off is refused with a 400, so that 400 is
+                        // learned below and the turn replays without the tool.
                         // The unified client-side searcher (Keenable by default, Exa
                         // when keyed) replaces native search for every provider (it
                         // rides as a client-side tool instead), so Anthropic's
                         // server-side web_search stands down too.
                         var wireTools = Self.wireTools(tools)
-                        if !APIKeyStore.unifiedSearchActive,
+                        var sentServerSearch = false
+                        if !APIKeyStore.unifiedSearchActive, !noServerSearch,
                            case .tool(let searchTool)? = provider.serverSearch {
                             wireTools.append(searchTool)
+                            sentServerSearch = true
                         }
                         var body: [String: Any] = [
                             "model": model,
@@ -3398,6 +3474,14 @@ extension AnthropicAIService: AgentCapableService {
                         }
                         guard (200..<300).contains(http.statusCode) else {
                             let bodyText = await OpenAICompatAIService.drainErrorBody(bytes.lines)
+                            // The organization refused the server search tool:
+                            // remember it for this key and replay without it.
+                            if http.statusCode == 400, sentServerSearch,
+                               AskStreamPolicy.isWebSearchRejected(bodyText) {
+                                AnthropicSearchOptOut.remember(apiKey)
+                                noServerSearch = true
+                                continue
+                            }
                             throw OpenAICompatAIService.ServiceError.http(provider: provider.displayName,
                                                                           status: http.statusCode, body: bodyText,
                                                                           retryAfter: StreamRetry.retryAfter(http))
@@ -3411,6 +3495,9 @@ extension AnthropicAIService: AgentCapableService {
                         // accumulate its partial JSON; text blocks stream as
                         // `text_delta`. The final `message_delta` carries `stop_reason`.
                         var blocks: [Int: (id: String, name: String, partialJSON: String)] = [:]
+                        // Open `server_tool_use` blocks, held until their input
+                        // has streamed in (see `content_block_start`).
+                        var serverBlocks: [Int: (block: [String: Any], partialJSON: String)] = [:]
                         var stopReason: String? = nil
                         var stall = StreamStallGuard()
 
@@ -3456,10 +3543,17 @@ extension AnthropicAIService: AgentCapableService {
                                     }
                                     blocks[idx] = (id: id, name: name, partialJSON: "")
                                 } else if let block = obj["content_block"] as? [String: Any],
-                                          let blockType = block["type"] as? String,
-                                          blockType == "server_tool_use" || blockType == "web_search_tool_result" {
-                                    // These blocks can contain encrypted content that
-                                    // Anthropic requires verbatim on `pause_turn`.
+                                          block["type"] as? String == "server_tool_use" {
+                                    // Its `input` (the search query) streams in
+                                    // behind the start like a client tool's, so the
+                                    // block is held until `content_block_stop` and
+                                    // replayed on `pause_turn` with its real input.
+                                    emittedAny = true
+                                    serverBlocks[idx] = (block: block, partialJSON: "")
+                                } else if let block = obj["content_block"] as? [String: Any],
+                                          block["type"] as? String == "web_search_tool_result" {
+                                    // Arrives whole. It can contain encrypted content
+                                    // that Anthropic requires verbatim on `pause_turn`.
                                     emittedAny = true
                                     continuation.yield(.serverContent(block))
                                 }
@@ -3473,10 +3567,13 @@ extension AnthropicAIService: AgentCapableService {
                                         continuation.yield(.text(t))
                                     }
                                 case "input_json_delta":
-                                    if let partial = delta["partial_json"] as? String,
-                                       var entry = blocks[idx] {
+                                    guard let partial = delta["partial_json"] as? String else { break }
+                                    if var entry = blocks[idx] {
                                         entry.partialJSON += partial
                                         blocks[idx] = entry
+                                    } else if var entry = serverBlocks[idx] {
+                                        entry.partialJSON += partial
+                                        serverBlocks[idx] = entry
                                     }
                                 default:
                                     break
@@ -3488,6 +3585,8 @@ extension AnthropicAIService: AgentCapableService {
                                     continuation.yield(.toolCall(id: b.id, name: b.name,
                                                                  input: AgentWire.decodeArgs(b.partialJSON)))
                                     blocks[idx] = nil
+                                } else if let s = serverBlocks.removeValue(forKey: idx) {
+                                    continuation.yield(.serverContent(Self.settledServerBlock(s)))
                                 }
                             case "message_delta":
                                 if let delta = obj["delta"] as? [String: Any],
@@ -3504,6 +3603,13 @@ extension AnthropicAIService: AgentCapableService {
                             }
                         }
                         if Task.isCancelled { continuation.finish(); return }
+                        // A server block the stream never closed still belongs to
+                        // the turn (and to a `pause_turn` replay).
+                        for idx in serverBlocks.keys.sorted() {
+                            if let s = serverBlocks[idx] {
+                                continuation.yield(.serverContent(Self.settledServerBlock(s)))
+                            }
+                        }
 
                         // A turn that produced neither text nor a tool call is an
                         // empty response — retry like a transient failure while we
@@ -3537,6 +3643,18 @@ extension AnthropicAIService: AgentCapableService {
             }
             continuation.onTermination = { _ in task.cancel() }
         }
+    }
+
+    /// A `server_tool_use` block with the input that streamed in after its start.
+    /// The start event carries `input: {}`; replaying that on `pause_turn` would
+    /// send Anthropic a search block without its query.
+    private static func settledServerBlock(
+        _ open: (block: [String: Any], partialJSON: String)) -> [String: Any] {
+        var block = open.block
+        if !open.partialJSON.trimmingCharacters(in: .whitespaces).isEmpty {
+            block["input"] = AgentWire.decodeArgs(open.partialJSON)
+        }
+        return block
     }
 
     /// Anthropic tool list: `[{name, description, input_schema}]`.
