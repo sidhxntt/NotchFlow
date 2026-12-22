@@ -41,6 +41,9 @@
 		A100AA01 /* AgentTranscriptStatus.swift in Sources */ = {isa = PBXBuildFile; fileRef = A100AA02 /* AgentTranscriptStatus.swift */; };
 		A100AA31 /* AIActivityProject.swift in Sources */ = {isa = PBXBuildFile; fileRef = A100AA32 /* AIActivityProject.swift */; };
 		A100AA03 /* AgentModelContextWindow.swift in Sources */ = {isa = PBXBuildFile; fileRef = A100AA04 /* AgentModelContextWindow.swift */; };
+		A100AC01 /* AIActivityProjectContext.swift in Sources */ = {isa = PBXBuildFile; fileRef = A100AC02 /* AIActivityProjectContext.swift */; };
+		A100AC03 /* AgentSessionOrigin.swift in Sources */ = {isa = PBXBuildFile; fileRef = A100AC04 /* AgentSessionOrigin.swift */; };
+		57A75C0000000000000000A1 /* TokenUsageAccounting.swift in Sources */ = {isa = PBXBuildFile; fileRef = 57A75C0000000000000000A2 /* TokenUsageAccounting.swift */; };
 		A100AA05 /* RestingNotchPriority.swift in Sources */ = {isa = PBXBuildFile; fileRef = A100AA06 /* RestingNotchPriority.swift */; };
 		A100AA33 /* AboutContentConfiguration.swift in Sources */ = {isa = PBXBuildFile; fileRef = A100AA34 /* AboutContentConfiguration.swift */; };
 		A100AA37 /* input.json in Resources */ = {isa = PBXBuildFile; fileRef = A100AA38 /* input.json */; };
@@ -98,6 +101,11 @@
 		A1001225 /* ShortcutsUtilityOverlayView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1001224 /* ShortcutsUtilityOverlayView.swift */; };
 		A1001223 /* DeviceUtilityOverlayView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1001222 /* DeviceUtilityOverlayView.swift */; };
 		A1001221 /* PowerUtilityOverlayView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1001220 /* PowerUtilityOverlayView.swift */; };
+		D91EB3DCC1FFE725D8AB85A8 /* CurrencyRates.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2F0A8C36DA5C07720423BD3C /* CurrencyRates.swift */; };
+		CB395E3568096F6717E55360 /* ConverterOverlayView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BEDEA036757EB81539324444 /* ConverterOverlayView.swift */; };
+		3943E33568BDACD718ECAC7F /* CalculatorOverlayView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E3F745300A3D17B314404AAE /* CalculatorOverlayView.swift */; };
+		CE2D39D73B7E9022DAA3712E /* CalculatorInput.swift in Sources */ = {isa = PBXBuildFile; fileRef = 37BC44AF4412AD66BC2809DD /* CalculatorInput.swift */; };
+		FD74A948D951AD0C353AE42C /* UnitConversion.swift in Sources */ = {isa = PBXBuildFile; fileRef = B40B61116E068AFC15212020 /* UnitConversion.swift */; };
 		A1001215 /* SystemUtilityService.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1001214 /* SystemUtilityService.swift */; };
 		A1001401 /* FileConversionService.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1001400 /* FileConversionService.swift */; };
 		A1001301 /* SystemMonitorService.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1001300 /* SystemMonitorService.swift */; };
@@ -105,6 +113,7 @@
 		A1001305 /* AIActivityMonitorView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1001304 /* AIActivityMonitorView.swift */; };
 		A1001901 /* UtilityFeatureRegistry.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1001900 /* UtilityFeatureRegistry.swift */; };
 		A1001903 /* UtilityProcessPolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1001902 /* UtilityProcessPolicy.swift */; };
+		A100F103 /* AskStreamPolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = A100F102 /* AskStreamPolicy.swift */; };
 		A1001905 /* ClipboardHistoryStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1001904 /* ClipboardHistoryStore.swift */; };
 		A1001907 /* TextSnippetStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1001906 /* TextSnippetStore.swift */; };
 		A1001909 /* URLCleaningService.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1001908 /* URLCleaningService.swift */; };
@@ -264,6 +273,9 @@
 		A100AA38 /* input.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = input.json; sourceTree = "<group>"; };
 		A100AA32 /* AIActivityProject.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Capabilities/AIActivityProject.swift; sourceTree = "<group>"; };
 		A100AA04 /* AgentModelContextWindow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Capabilities/AgentModelContextWindow.swift; sourceTree = "<group>"; };
+		A100AC02 /* AIActivityProjectContext.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Capabilities/AIActivityProjectContext.swift; sourceTree = "<group>"; };
+		A100AC04 /* AgentSessionOrigin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Capabilities/AgentSessionOrigin.swift; sourceTree = "<group>"; };
+		57A75C0000000000000000A2 /* TokenUsageAccounting.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Capabilities/TokenUsageAccounting.swift; sourceTree = "<group>"; };
 		A100AA06 /* RestingNotchPriority.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Capabilities/RestingNotchPriority.swift; sourceTree = "<group>"; };
 		A100AA08 /* AlertBannerText.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Capabilities/AlertBannerText.swift; sourceTree = "<group>"; };
 		A100AA10 /* AgentTranscriptFiles.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Capabilities/AgentTranscriptFiles.swift; sourceTree = "<group>"; };
@@ -324,6 +336,11 @@
 		A1001224 /* ShortcutsUtilityOverlayView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShortcutsUtilityOverlayView.swift; sourceTree = "<group>"; };
 		A1001222 /* DeviceUtilityOverlayView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceUtilityOverlayView.swift; sourceTree = "<group>"; };
 		A1001220 /* PowerUtilityOverlayView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PowerUtilityOverlayView.swift; sourceTree = "<group>"; };
+		2F0A8C36DA5C07720423BD3C /* CurrencyRates.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Capabilities/CurrencyRates.swift; sourceTree = "<group>"; };
+		BEDEA036757EB81539324444 /* ConverterOverlayView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConverterOverlayView.swift; sourceTree = "<group>"; };
+		E3F745300A3D17B314404AAE /* CalculatorOverlayView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CalculatorOverlayView.swift; sourceTree = "<group>"; };
+		37BC44AF4412AD66BC2809DD /* CalculatorInput.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Capabilities/CalculatorInput.swift; sourceTree = "<group>"; };
+		B40B61116E068AFC15212020 /* UnitConversion.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Capabilities/UnitConversion.swift; sourceTree = "<group>"; };
 		A1001214 /* SystemUtilityService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Capabilities/SystemUtilityService.swift; sourceTree = "<group>"; };
 		A1001400 /* FileConversionService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Capabilities/FileConversionService.swift; sourceTree = "<group>"; };
 		A1001300 /* SystemMonitorService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Capabilities/SystemMonitorService.swift; sourceTree = "<group>"; };
@@ -331,6 +348,7 @@
 		A1001304 /* AIActivityMonitorView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AIActivityMonitorView.swift; sourceTree = "<group>"; };
 		A1001900 /* UtilityFeatureRegistry.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Capabilities/UtilityFeatureRegistry.swift; sourceTree = "<group>"; };
 		A1001902 /* UtilityProcessPolicy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Capabilities/UtilityProcessPolicy.swift; sourceTree = "<group>"; };
+		A100F102 /* AskStreamPolicy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Capabilities/AskStreamPolicy.swift; sourceTree = "<group>"; };
 		A1001904 /* ClipboardHistoryStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Capabilities/ClipboardHistoryStore.swift; sourceTree = "<group>"; };
 		A1001906 /* TextSnippetStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Capabilities/TextSnippetStore.swift; sourceTree = "<group>"; };
 		A1001908 /* URLCleaningService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Capabilities/URLCleaningService.swift; sourceTree = "<group>"; };
@@ -540,6 +558,9 @@
 				A100AA34 /* AboutContentConfiguration.swift */,
 				A100AA08 /* AlertBannerText.swift */,
 				A100AA04 /* AgentModelContextWindow.swift */,
+				A100AC02 /* AIActivityProjectContext.swift */,
+				A100AC04 /* AgentSessionOrigin.swift */,
+				57A75C0000000000000000A2 /* TokenUsageAccounting.swift */,
 				A100AA02 /* AgentTranscriptStatus.swift */,
 				A100AA32 /* AIActivityProject.swift */,
 				A1001805 /* ClaudeHookBridge.swift */,
@@ -552,11 +573,17 @@
 				A1001224 /* ShortcutsUtilityOverlayView.swift */,
 				A1001222 /* DeviceUtilityOverlayView.swift */,
 				A1001220 /* PowerUtilityOverlayView.swift */,
+				2F0A8C36DA5C07720423BD3C /* CurrencyRates.swift */,
+				BEDEA036757EB81539324444 /* ConverterOverlayView.swift */,
+				E3F745300A3D17B314404AAE /* CalculatorOverlayView.swift */,
+				37BC44AF4412AD66BC2809DD /* CalculatorInput.swift */,
+				B40B61116E068AFC15212020 /* UnitConversion.swift */,
 				A1001214 /* SystemUtilityService.swift */,
 				A1001400 /* FileConversionService.swift */,
 				A1001300 /* SystemMonitorService.swift */,
 				A1001900 /* UtilityFeatureRegistry.swift */,
 				A1001902 /* UtilityProcessPolicy.swift */,
+				A100F102 /* AskStreamPolicy.swift */,
 				A1001904 /* ClipboardHistoryStore.swift */,
 				A1001906 /* TextSnippetStore.swift */,
 				A1001908 /* URLCleaningService.swift */,
@@ -1015,6 +1042,9 @@
 				A100AA33 /* AboutContentConfiguration.swift in Sources */,
 				A100AA07 /* AlertBannerText.swift in Sources */,
 				A100AA03 /* AgentModelContextWindow.swift in Sources */,
+				A100AC01 /* AIActivityProjectContext.swift in Sources */,
+				A100AC03 /* AgentSessionOrigin.swift in Sources */,
+				57A75C0000000000000000A1 /* TokenUsageAccounting.swift in Sources */,
 				A100AA01 /* AgentTranscriptStatus.swift in Sources */,
 				A100AA31 /* AIActivityProject.swift in Sources */,
 				A1001804 /* ClaudeHookBridge.swift in Sources */,
@@ -1073,11 +1103,17 @@
 				A1001225 /* ShortcutsUtilityOverlayView.swift in Sources */,
 				A1001223 /* DeviceUtilityOverlayView.swift in Sources */,
 				A1001221 /* PowerUtilityOverlayView.swift in Sources */,
+				D91EB3DCC1FFE725D8AB85A8 /* CurrencyRates.swift in Sources */,
+				CB395E3568096F6717E55360 /* ConverterOverlayView.swift in Sources */,
+				3943E33568BDACD718ECAC7F /* CalculatorOverlayView.swift in Sources */,
+				CE2D39D73B7E9022DAA3712E /* CalculatorInput.swift in Sources */,
+				FD74A948D951AD0C353AE42C /* UnitConversion.swift in Sources */,
 				A1001215 /* SystemUtilityService.swift in Sources */,
 				A1001401 /* FileConversionService.swift in Sources */,
 				A1001301 /* SystemMonitorService.swift in Sources */,
 				A1001901 /* UtilityFeatureRegistry.swift in Sources */,
 				A1001903 /* UtilityProcessPolicy.swift in Sources */,
+				A100F103 /* AskStreamPolicy.swift in Sources */,
 				A1001905 /* ClipboardHistoryStore.swift in Sources */,
 				A1001907 /* TextSnippetStore.swift in Sources */,
 				A1001909 /* URLCleaningService.swift in Sources */,

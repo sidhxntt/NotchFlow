@@ -21,10 +21,41 @@ final class UpdaterService: ObservableObject {
         case upToDate           // checked; this build is the latest
         case available(String)  // a newer version (e.g. "1.0.2") is published
         case updating           // download/swap in flight
+        case manualInstall      // no write access here: the disk image was opened instead
         case failed             // an attempted update failed; offer the releases page
     }
 
     @Published private(set) var phase: Phase = .unknown
+
+    /// A newer version a check found, kept across relaunches. `phase` lives in
+    /// memory and `checkIfDue` skips GitHub for 24 hours after a check, so
+    /// without this a quit or restart would hide the menu's "Update to X" item
+    /// and the home-page cue until the next day's check.
+    private let availableVersionKey = "updater_available_version"
+
+    private init() {
+        guard let saved = UserDefaults.standard.string(forKey: availableVersionKey) else { return }
+        if Self.isNewer(saved, than: Self.currentVersion) {
+            phase = .available(saved)
+        } else {
+            // This build is the saved version (or newer): the update happened.
+            UserDefaults.standard.removeObject(forKey: availableVersionKey)
+        }
+    }
+
+    /// Records a successful check's answer in `phase` and in the saved version.
+    /// Returns whether `latest` is newer than this build.
+    @discardableResult
+    private func applyCheckResult(_ latest: String) -> Bool {
+        let newer = Self.isNewer(latest, than: Self.currentVersion)
+        phase = newer ? .available(latest) : .upToDate
+        if newer {
+            UserDefaults.standard.set(latest, forKey: availableVersionKey)
+        } else {
+            UserDefaults.standard.removeObject(forKey: availableVersionKey)
+        }
+        return newer
+    }
 
     /// A user-initiated "Check for updates" in flight, and its momentary result.
     /// Separate from `phase` so the manual button can show a spinner and a brief
@@ -34,12 +65,18 @@ final class UpdaterService: ObservableObject {
         case idle       // no manual check happening; show the plain "Check for updates" link
         case checking   // request in flight — show a spinner
         case upToDate   // just confirmed current — show a fading "You're up to date"
+        case failed     // the explicit check could not reach GitHub — say so, offer a retry
     }
 
     @Published private(set) var manualCheck: ManualCheck = .idle
 
-    /// The canonical, complete release-note history on the NotchFlow website.
-    static let releaseNotesPage = URL(string: "https://www.notch.website/releases")!
+    /// Every published release with its notes and downloads: the GitHub
+    /// releases page of the configured repository. Builds without one (local
+    /// development) fall back to the project's own repository.
+    static var releaseNotesPage: URL {
+        repositoryPage?.appendingPathComponent("releases")
+            ?? URL(string: "https://github.com/sidhxntt/NotchFlow/releases")!
+    }
 
     /// A release build may supply its verified GitHub owner/repository through
     /// Info.plist. There is intentionally no guessed fallback: an incorrect
@@ -70,12 +107,13 @@ final class UpdaterService: ObservableObject {
         return URL(string: "https://github.com/\(repository)/releases/download/v\(version)/\(name)")
     }
 
-    private static var expectedTeamIdentifier: String? {
-        let value = (Bundle.main.object(forInfoDictionaryKey: "UpdateTeamIdentifier") as? String)?
-            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let pattern = #"^[A-Z0-9]{10}$"#
-        guard value.range(of: pattern, options: .regularExpression) != nil else { return nil }
-        return value
+    /// The Apple Team IDs an update may be signed by: normally one. A release
+    /// that moves to a new team ships with both, so copies already installed
+    /// accept the new team's next release (see RELEASING.md).
+    private static var acceptedTeamIdentifiers: Set<String>? {
+        let value = Bundle.main.object(forInfoDictionaryKey: "UpdateTeamIdentifier") as? String
+        let teams = UpdateArtifactVerifier.teamIdentifiers(fromInfoValue: value)
+        return teams.isEmpty ? nil : teams
     }
 
     /// The running app's marketing version. CI stamps the release tag into
@@ -105,6 +143,13 @@ final class UpdaterService: ObservableObject {
 
     private let lastCheckKey = "updater_last_check"
     private var checking = false
+    /// When the last silent check failed. A failure is never recorded as a
+    /// completed check, so the next launch or panel open tries again — but no
+    /// sooner than `failedCheckRetryInterval`, so an offline Mac, or a shared
+    /// network that has spent GitHub's unauthenticated 60 requests an hour,
+    /// is not asked again on every panel open.
+    private var lastFailedCheck: Date?
+    private static let failedCheckRetryInterval: TimeInterval = 60 * 60
     /// A release lookup is tiny and should finish quickly. Without an explicit
     /// bound, `URLSession` can leave the manual spinner up for its much longer
     /// default timeout when GitHub or a configured proxy is unreachable.
@@ -117,12 +162,18 @@ final class UpdaterService: ObservableObject {
            Date().timeIntervalSince(last) < 24 * 3600 {
             return
         }
+        if let failed = lastFailedCheck,
+           Date().timeIntervalSince(failed) < Self.failedCheckRetryInterval {
+            return
+        }
         check()
     }
 
     /// Un-throttled check — run when settings opens, so the Version row reflects
-    /// reality while the user is actually looking at it. A failed request is
-    /// visible: a broken release endpoint must not look like an idle updater.
+    /// reality while the user is actually looking at it. A failed request stays
+    /// silent: the phase keeps whatever it last knew, and `.failed` remains the
+    /// state of a failed *install*. Only the explicit "Check for updates"
+    /// (`checkManually`) reports that GitHub could not be reached.
     func check() {
         guard !checking, !demoPinned, phase != .updating else { return }
         checking = true
@@ -132,17 +183,14 @@ final class UpdaterService: ObservableObject {
             do {
                 release = try await Self.fetchLatest()
             } catch {
-                guard phase != .updating else { return }
-                phase = .failed
+                lastFailedCheck = Date()
                 return
             }
+            lastFailedCheck = nil
             UserDefaults.standard.set(Date(), forKey: lastCheckKey)
             // A check landing mid-update must not flip the phase under the swap.
             guard phase != .updating else { return }
-            let latest = release.version
-            phase = Self.isNewer(latest, than: Self.currentVersion)
-                ? .available(latest)
-                : .upToDate
+            applyCheckResult(release.version)
         }
     }
 
@@ -169,18 +217,16 @@ final class UpdaterService: ObservableObject {
             guard phase != .updating else { manualCheck = .idle; return }
             guard let release else {
                 // The request was explicit, so never turn a broken endpoint
-                // into a convincing idle button.
-                phase = .failed
-                manualCheck = .idle
+                // into a convincing idle button. It is a failed *check*, though,
+                // not a failed install: the phase is left alone.
+                manualCheck = .failed
                 return
             }
+            lastFailedCheck = nil
             UserDefaults.standard.set(Date(), forKey: lastCheckKey)
-            let latest = release.version
-            if Self.isNewer(latest, than: Self.currentVersion) {
-                phase = .available(latest)
+            if applyCheckResult(release.version) {
                 manualCheck = .idle       // the Update button now carries the signal
             } else {
-                phase = .upToDate
                 manualCheck = .upToDate    // the UI clears this back to .idle after a beat
             }
         }
@@ -227,14 +273,47 @@ final class UpdaterService: ObservableObject {
 
     // MARK: - Update
 
+    /// Installing relaunches NotchFlow, which ends every agent run it started,
+    /// cancels answers in progress, stops file tray conversions and drops
+    /// approval cards still waiting (their hooks then fall back to the CLI's
+    /// own behaviour). The update buttons call
+    /// this first and only proceed once it returns true.
+    ///
+    /// `askRoundsInFlight` comes from the caller's `NotchModel`; everything else
+    /// is read from the shared services here.
+    static func workAnUpdateWouldInterrupt(askRoundsInFlight: Int) -> Bool {
+        AgentTaskManager.shared.isRunning
+            || askRoundsInFlight > 0
+            || !ClaudeHookBridge.shared.sessionQueues.isEmpty
+            || !CodexTerminalHookBridge.shared.sessionQueues.isEmpty
+            || !CodexAppServerBridge.shared.sessionQueues.isEmpty
+            || !FileConversionService.shared.running.isEmpty
+    }
+
+    /// The same question `agenticModeBinding` asks before stopping work, for
+    /// the update relaunch. Returns true when the user chose to update anyway.
+    static func confirmUpdateInterruptingWork() -> Bool {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "Update now?"
+        alert.informativeText = "Work is still running. Updating relaunches NotchFlow, which stops every agent run it started, cancels answers in progress, stops file conversions and drops approval requests still waiting for you."
+        alert.addButton(withTitle: "Not Now")
+        alert.addButton(withTitle: "Update and Relaunch")
+        NSApp.activate(ignoringOtherApps: true)
+        return alert.runModal() == .alertSecondButtonReturn
+    }
+
     /// Download the latest release and swap it in. Runs the file work off the
     /// main actor; on success the app relaunches itself (this call never returns
     /// to a UI that needs cleaning up), on failure the old bundle is rolled back
     /// and the Version row shows the releases-page fallback.
+    ///
+    /// Callers go through `NotchModel.installUpdate()`, which asks first when
+    /// `workAnUpdateWouldInterrupt` (see `confirmUpdateInterruptingWork`).
     func update() {
         guard case .available(let advertisedVersion) = phase else { return }
         guard let manualDMGURL = Self.manualDMGURL(for: advertisedVersion),
-              let teamIdentifier = Self.expectedTeamIdentifier
+              let teamIdentifiers = Self.acceptedTeamIdentifiers
         else {
             phase = .failed
             return
@@ -244,10 +323,14 @@ final class UpdaterService: ObservableObject {
             manualDMGURL: manualDMGURL
         )
         guard case .automatic(let destination, let stagingParent) = installPlan else {
+            // Not a failure: the app runs from somewhere this account cannot
+            // replace (a standard user with the app in /Applications, a
+            // read-only or mounted volume). The disk image opens instead, and
+            // the Version row says to finish the install from it.
             if case .manualDMG(let url, _) = installPlan {
                 NSWorkspace.shared.open(url)
             }
-            phase = .failed
+            phase = .manualInstall
             return
         }
         phase = .updating
@@ -280,7 +363,7 @@ final class UpdaterService: ObservableObject {
                         destination: destination,
                         stagingParent: stagingParent,
                         version: release.version,
-                        teamIdentifier: teamIdentifier
+                        teamIdentifiers: teamIdentifiers
                     )
                 }.value
                 try Self.relaunch(destination)
@@ -358,7 +441,7 @@ final class UpdaterService: ObservableObject {
         destination: URL,
         stagingParent: URL,
         version: String,
-        teamIdentifier: String
+        teamIdentifiers: Set<String>
     ) throws {
         let fm = FileManager.default
         defer { try? fm.removeItem(at: zip) }
@@ -380,7 +463,7 @@ final class UpdaterService: ObservableObject {
 
         let verifier = UpdateArtifactVerifier(
             expectedBundleIdentifier: UpdateArtifactVerifier.bundleIdentifier,
-            expectedTeamIdentifier: teamIdentifier,
+            acceptedTeamIdentifiers: teamIdentifiers,
             expectedVersion: version
         )
         try UpdateInstallPlanner.replaceInstalledBundle(

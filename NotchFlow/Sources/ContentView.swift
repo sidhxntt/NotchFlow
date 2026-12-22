@@ -47,8 +47,17 @@ struct ContentView: View {
                             capabilities.endIncomingFileDrag()
                             model.openPanel(on: metrics.displayID)
                             var shelfItems: [NotchShelfItem] = []
+                            // The drop target says "Drop here to add to File
+                            // tray", so a folder joins the tray like any other
+                            // item. It sets the agent's project only when the
+                            // user is already writing an agent task (and one
+                            // can run); the target says so in that case.
+                            let agentTakesFolders = capabilities.agenticModeEnabled
+                                && !AgentEngine.available.isEmpty
+                                && model.agentComposeActive
                             for item in items {
-                                if let url = item.url,
+                                if agentTakesFolders,
+                                   let url = item.url,
                                    url.isFileURL,
                                    !capabilities.shouldAddToShelf(url: url, target: .chatNotch) {
                                     model.handleAgentFolderDrop(url)
@@ -75,11 +84,15 @@ struct ContentView: View {
                 .onChange(of: agentDropTargeted) { _, targeted in
                     // The drag reaching the island is the open gesture: unfurl so
                     // the drop lands on the (visible) idle prompt, exactly like a
-                    // hover would have.
-                    if targeted, !model.isOpen(on: metrics.displayID) {
+                    // hover would have. Only a FILE drag opens a resting island:
+                    // selected text, a link or a brush stroke dragged past the
+                    // top of the screen is on its way somewhere else (INP-07).
+                    // An island that is already open still takes those drops.
+                    let carriesFiles = NSPasteboard(name: .drag).types?.contains(.fileURL) == true
+                    if targeted, carriesFiles, !model.isOpen(on: metrics.displayID) {
                         model.openPanel(on: metrics.displayID)
                     }
-                    if targeted {
+                    if targeted, carriesFiles || model.isOpen(on: metrics.displayID) {
                         withAnimation(.spring(response: 0.34, dampingFraction: 0.78)) {
                             capabilities.prepareForIncomingFileDrop()
                         }
@@ -101,6 +114,17 @@ struct ContentView: View {
             // ignores the keyboard entirely — including Esc, which the recorder
             // uses to cancel.
             if ShortcutRecording.isActive { return false }
+            // ⌘Q, ⌘H and ⌘W reach this panel only because opening the island
+            // made NotchFlow the active app, so they were meant for the app the
+            // user was in. Quitting would take running agent tasks with it, and
+            // hiding would hide the overlay itself: all three fold the island
+            // instead (INP-02). Quit stays in the menu bar item.
+            if event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
+               let key = event.charactersIgnoringModifiers?.lowercased(),
+               ["q", "h", "w"].contains(key) {
+                model.beginClose(sequenced: !reduceMotion)
+                return true
+            }
             // In Agent, ⌘↵ starts this task and opens its live detail page.
             // Outside Agent it keeps its original meaning: submit the current line
             // to the *other family* — Ask ⇄ Capture (Note/Remind) — as the
@@ -146,7 +170,11 @@ struct ContentView: View {
                !model.showHistory, model.agentDetailTaskID == nil,
                fieldEditorIsFirstResponder() {
                 model.toggleAgentBucket()
-                capabilities.workspaceTab = model.agentComposeActive ? .agent : .chat
+                // Stay on Chat either way: the task field and the folder / model
+                // chips live under the Chat input. The Agent tab is the roster
+                // and has no field, so switching there armed a compose the user
+                // had nowhere to type into.
+                capabilities.workspaceTab = .chat
                 return true
             }
             // ⌘F summons the recent-list filter. The chip is gone — this is the only
@@ -674,7 +702,7 @@ private struct FocusEarWidthsKey: PreferenceKey {
 /// A focus-timer phase boundary, in the two-eared idiom the media and accessory
 /// previews already use: what just ENDED on the left shoulder, what that started
 /// on the right. It is the only notice the user gets while the panel is folded,
-/// so it holds for `FocusTimerStore.transitionWindow` and then folds flat.
+/// so it holds until the user opens the notch.
 private struct CollapsedFocusTimerEars: View {
     let transition: FocusTimerTransition
     let notchWidth: CGFloat
@@ -1051,7 +1079,8 @@ struct NotchIsland: View {
             accessoryEvent: capabilities.accessoryConnectionEvent != nil,
             focusTransition: focusTimer.transition != nil,
             agentSteady: agentSteadySession != nil,
-            nowPlaying: NotchCapabilityPresentation.supportsCollapsedPreview(capabilities.media),
+            nowPlaying: NotchCapabilityPresentation.supportsCollapsedPreview(
+                capabilities.media, gateOpen: capabilities.mediaEarOpen),
             clipboardSense: model.clipboardSense != .idle)
     }
 
@@ -1379,6 +1408,11 @@ struct NotchIsland: View {
         // because an external session is waiting.
         guard pending, capabilities.agenticModeEnabled else { return }
         capabilities.workspaceTab = .agent
+        // Opened by the request, not by the user: show the card, but leave the
+        // keyboard with the app the user is typing in (see
+        // `keyboardDeferredForApproval`). An already open panel keeps the
+        // keyboard it has.
+        if !model.open { model.keyboardDeferredForApproval = true }
         model.openPanel(on: metrics.displayID)
     }
 
@@ -1518,6 +1552,7 @@ struct NotchIsland: View {
                 }
             }
             .frame(height: metrics.restHeight + topBleed)
+            .onChange(of: sensing, initial: true) { _, shown in model.senseHintVisible = shown }
             // THE transaction the ear transitions ride. Every occupant is chosen
             // by `restingSlot`, so keying here animates every possible swap —
             // including the ones nobody enumerated (a call landing on top of a
@@ -1640,7 +1675,10 @@ struct NotchIsland: View {
         // signpost — the island's own `onDrop` takes the file wherever it lands.
         .overlay(alignment: .top) {
             if capabilities.incomingFileDrag, isOpen {
-                IncomingFileDropTarget(topInset: metrics.restHeight)
+                IncomingFileDropTarget(topInset: metrics.restHeight,
+                                       folderSetsAgentProject: capabilities.agenticModeEnabled
+                                           && !AgentEngine.available.isEmpty
+                                           && model.agentComposeActive)
                     .allowsHitTesting(false)
                     .transition(.opacity)
             }
@@ -1962,7 +2000,7 @@ struct NotchIsland: View {
 /// The force-click setting hand-off is isolated from `NotchIsland`'s large
 /// modifier stack so that the dialog remains a normal, independently-sized
 /// overlay rather than contributing to the compiler's generic expression.
-private struct ForceClickLookupGate: ViewModifier {
+struct ForceClickLookupGate: ViewModifier {
     @ObservedObject var model: NotchModel
     let isOpen: Bool
 
@@ -2067,6 +2105,9 @@ private extension View {
 /// The drop signpost shown over the open island during a file drag.
 private struct IncomingFileDropTarget: View {
     let topInset: CGFloat
+    /// The user is writing an agent task: a dropped folder becomes its project
+    /// instead of joining the tray.
+    var folderSetsAgentProject = false
 
     var body: some View {
         ZStack {
@@ -2083,6 +2124,11 @@ private struct IncomingFileDropTarget: View {
                 Text("Drop here to add to File tray")
                     .font(.sf(13, weight: .semibold))
                     .foregroundStyle(Tokens.text1)
+                if folderSetsAgentProject {
+                    Text("A folder sets the agent task's project")
+                        .font(.sf(10.5, weight: .medium))
+                        .foregroundStyle(Tokens.text2)
+                }
                 Text("Holding a file on the top edge opens Mission Control")
                     .font(.sf(10.5, weight: .medium))
                     .foregroundStyle(Tokens.text3)
@@ -2117,6 +2163,12 @@ struct KeyEventCatcher: NSViewRepresentable {
                     // actually holds the keyboard may act, or N panels would each
                     // consume/act on the same Esc.
                     guard let self, self.window?.isKeyWindow == true else { return event }
+                    // This monitor runs before the input method sees the key.
+                    // Mid-composition, Return must commit the candidate and Esc
+                    // cancel it, never submit, stop a run or close the panel.
+                    // Command chords are not composition keys and still pass.
+                    if PromptField.keyWindowHasMarkedText,
+                       !event.modifierFlags.contains(.command) { return event }
                     if self.handler?(event) == true { return nil }
                     return event
                 }

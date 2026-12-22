@@ -23,6 +23,10 @@ final class AgentSessionActivityStore: ObservableObject {
         let discoveryMessage: String?
     }
     private var markers: [String: Marker] = [:]
+    /// Socket markers for a session nothing else has shown yet, held until a
+    /// transcript scan finds that session (see `recordExternal`).
+    private var heldMarkers: [String: Marker] = [:]
+    private static let heldMarkerLifetime: TimeInterval = 60
     /// Terminal rows explicitly cleared from the roster. The source transcript
     /// is never touched; a future active state for the same id can still return.
     private var dismissedCompletedSessionKeys = Set<String>()
@@ -68,6 +72,65 @@ final class AgentSessionActivityStore: ObservableObject {
         markers[markerKey] = Marker(value: normalized, receivedAt: Date())
         rebuild(from: scannedSessions, at: Date())
         refresh()
+    }
+
+    /// A marker that arrived on a hook socket.
+    ///
+    /// The sockets are protected only by file mode, so any process running as
+    /// this user can write to them (APR-17). A marker may therefore change the
+    /// state of a session NotchFlow already knows — one its transcript scan
+    /// found, or one with a pending approval — but it cannot invent a session:
+    /// a marker for an unknown id is held, and applied only if a scan finds
+    /// that session's transcript within a minute. A real CLI writes its
+    /// transcript as it starts, so a genuine first marker is only delayed to the
+    /// next scan; a forged "Goal completed" for a made-up session never shows.
+    func recordExternal(marker: AgentSessionMarker) {
+        guard let normalized = normalized(marker) else { return }
+        let markerKey = key(normalized.source, normalized.sessionID)
+        // A NotchFlow-launched run is known too: its transcript is never in the
+        // scan (`claude -p` writes an sdk-cli one, which the scan leaves out),
+        // so without this its goal markers were held and then thrown away.
+        let known = markers[markerKey] != nil
+            || scannedSessions.contains { key($0.source, $0.id) == markerKey }
+            || AgentTaskManager.shared.tasks.contains {
+                $0.isRunning && $0.sessionID == normalized.sessionID
+            }
+        guard known else {
+            heldMarkers[markerKey] = Marker(value: marker, receivedAt: Date())
+            return
+        }
+        record(marker: marker)
+    }
+
+    /// Drops every marker for `sessionID`: a NotchFlow task card was dismissed.
+    /// Its approvals and goals left markers that no transcript scan will ever
+    /// settle (launched runs are not in the scan), so they would otherwise
+    /// stand as a "Working" row with no project for the markers' 30 minutes
+    /// once the card that hid them is gone.
+    func forgetMarkers(sessionID: String) {
+        let stale = markers.filter { $0.value.value.sessionID == sessionID }.map(\.key)
+            + heldMarkers.filter { $0.value.value.sessionID == sessionID }.map(\.key)
+        guard !stale.isEmpty else { return }
+        for id in stale {
+            markers.removeValue(forKey: id)
+            heldMarkers.removeValue(forKey: id)
+        }
+        rebuild(from: scannedSessions, at: Date())
+    }
+
+    /// Applies held markers whose session the latest scan found, and forgets
+    /// the ones that waited too long.
+    private func releaseHeldMarkers(at now: Date) {
+        guard !heldMarkers.isEmpty else { return }
+        let scannedKeys = Set(scannedSessions.map { key($0.source, $0.id) })
+        for (heldKey, held) in heldMarkers {
+            if scannedKeys.contains(heldKey) {
+                heldMarkers.removeValue(forKey: heldKey)
+                record(marker: held.value)
+            } else if now.timeIntervalSince(held.receivedAt) > Self.heldMarkerLifetime {
+                heldMarkers.removeValue(forKey: heldKey)
+            }
+        }
     }
 
     /// Remove only terminal session cards. Active Working, Planning, permission,
@@ -139,6 +202,13 @@ final class AgentSessionActivityStore: ObservableObject {
             rebuild(from: scannedSessions, at: now)
             return
         }
+        // Generic mode promises no AI activity (SET-03). The roster is only
+        // drawn in Agentic mode, so the two-second walk of every agent CLI's
+        // transcript folders, and the Codex usage import, wait until it is on.
+        guard NotchCapabilityStore.shared.agenticModeEnabled else {
+            rebuild(from: scannedSessions, at: now)
+            return
+        }
         scanInFlight = true
         let importIsDue = lastCodexUsageImportAt.map {
             now.timeIntervalSince($0) >= Self.codexUsageImportInterval
@@ -161,6 +231,7 @@ final class AgentSessionActivityStore: ObservableObject {
                 self.updateCodexHierarchy(snapshot.codexHierarchy)
                 self.discoveryMessage = snapshot.discoveryMessage
                 self.rebuild(from: snapshot.sessions, at: Date())
+                self.releaseHeldMarkers(at: Date())
             }
             // Initial session discovery is latency-sensitive; the token history
             // is not. Publish the small, current roster before starting the
@@ -195,8 +266,15 @@ final class AgentSessionActivityStore: ObservableObject {
                 if let goal = marker.value.goal { all[index].goal = goal }
                 else { all[index].apply(status: marker.value.status) }
             } else {
+                // A session the scan has not read yet (just after launch, or a
+                // transcript still being created) still has a folder: the hook
+                // that sent the marker reported its cwd. Without it the row
+                // reads "External session" until the next scan.
+                let directory = marker.value.workingDirectory
                 all.append(.init(id: marker.value.sessionID, source: marker.value.source,
-                                 status: marker.value.status, goal: marker.value.goal))
+                                 status: marker.value.status,
+                                 projectName: Self.projectName(for: directory),
+                                 workingDirectory: directory, goal: marker.value.goal))
                 indexes[id] = all.count - 1
             }
         }
@@ -321,7 +399,8 @@ final class AgentSessionActivityStore: ObservableObject {
     private nonisolated static func importRecentCodexUsage(now: Date) async {
         let root = FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent(".codex/sessions", isDirectory: true)
-        let oldest = now.addingTimeInterval(-8 * 24 * 60 * 60)
+        // The meter's own cutoff, so an event this offers is one it still keeps.
+        let oldest = TokenUsageHorizon.oldestCountable(now: now)
         for file in recentCodexFiles(root, since: oldest, now: now).sorted(by: { $0.modifiedAt > $1.modifiedAt }) {
             let url = file.url
             // Two bounds, both load-bearing on a long-lived session.
@@ -339,11 +418,31 @@ final class AgentSessionActivityStore: ObservableObject {
             // changed, so the mtime check above can never skip it. Only events
             // newer than the newest one already taken from this file are worth
             // offering to the ledger.
-            let alreadyImportedThrough = importedCodexUsageThrough(url)
-                let sessionID = url.deletingPathExtension().lastPathComponent
-                let project = lines(data).first(where: { $0["type"] as? String == "session_meta" })
+            let sessionID = url.deletingPathExtension().lastPathComponent
+            // The persisted through-date, or — when it is missing (first run
+            // after an update, or the defaults write was lost) — the newest
+            // event the meter already counted from this session under any
+            // identifier, so a changed identifier scheme can't count it again.
+            let alreadyImportedThrough = max(
+                importedCodexUsageThrough(url),
+                TokenMeter.shared.newestCountedDate(identifierPrefix: "codex:\(sessionID):") ?? .distantPast)
+                // `session_meta` is the rollout's first line, which a tail read
+                // of a long rollout does not reach; the facts read the head.
+                let facts = codexFacts(url, modifiedAt: file.fileModifiedAt)
+                // Only sessions someone worked in, in a folder of their own —
+                // which includes the `codex exec` agents NotchFlow launched
+                // itself, though the roster leaves those out (see
+                // `AgentSessionOrigin.countsCodexUsage`).
+                if let facts {
+                    let launched = TokenMeter.shared.isNotchFlowCodexSession(facts.identity.id)
+                        || TokenMeter.shared.isNotchFlowCodexSession(facts.identity.parentID)
+                    guard AgentSessionOrigin.countsCodexUsage(background: facts.background,
+                                                              launchedByNotchFlow: launched,
+                                                              cwd: facts.cwd) else { continue }
+                }
+                let project = projectKey(for: facts?.cwd) ?? lines(data).first(where: { $0["type"] as? String == "session_meta" })
                     .flatMap { $0["payload"] as? [String: Any] }
-                    .flatMap { projectName(for: string($0["cwd"])) }
+                    .flatMap { projectKey(for: string($0["cwd"])) }
                 if let context = CodexTranscriptContext.latest(in: data) {
                     TokenMeter.shared.recordContext(provider: "Codex", project: project, used: context.used,
                                                     window: context.window, at: file.modifiedAt)
@@ -370,7 +469,7 @@ final class AgentSessionActivityStore: ObservableObject {
     private nonisolated static func importRecentClaudeUsage(now: Date) async {
         let root = FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent(".claude/projects", isDirectory: true)
-        let oldest = now.addingTimeInterval(-8 * 24 * 60 * 60)
+        let oldest = TokenUsageHorizon.oldestCountable(now: now)
         guard let files = FileManager.default.enumerator(at: root,
             includingPropertiesForKeys: [.contentModificationDateKey, .isRegularFileKey],
             options: [.skipsHiddenFiles]) else { return }
@@ -387,9 +486,14 @@ final class AgentSessionActivityStore: ObservableObject {
                   let data = read(url, limit: 4 * 1024 * 1024, tail: true)
             else { continue }
             let entries = lines(data)
+            // Usage is shown per project, and only for sessions someone worked
+            // in: a plugin's background runs are not the user's projects.
+            let cwd = entries.compactMap { string($0["cwd"]) }.first
+            guard !AgentSessionOrigin.isBackgroundClaude(entrypoint: entries.compactMap { string($0["entrypoint"]) }.first),
+                  AgentSessionOrigin.isUserFolder(cwd) else { continue }
             let sessionID = entries.compactMap { string($0["sessionId"]) ?? string($0["session_id"]) }.first
                 ?? url.deletingPathExtension().lastPathComponent
-            let project = entries.compactMap { string($0["cwd"]) }.first.flatMap(projectName)
+            let project = projectKey(for: cwd)
             for event in ClaudeTranscriptUsage.events(in: data, identifierPrefix: "claude:\(sessionID)")
             where event.timestamp >= oldest && event.timestamp <= now {
                 TokenMeter.shared.record(input: event.input, output: event.output, provider: "Claude",
@@ -400,7 +504,12 @@ final class AgentSessionActivityStore: ObservableObject {
         }
     }
 
-    private struct CodexRecord { let id: String; let parent: String?; let child: Bool; let state: AgentSessionState }
+    private struct CodexRecord {
+        let id: String; let parent: String?; let child: Bool
+        /// An auto-review thread: kept in the hierarchy, left out of the badge.
+        var reviewer = false
+        let state: AgentSessionState
+    }
     private struct CodexSessionSnapshot {
         let sessions: [AgentSessionState]
         let hierarchy: CodexSessionHierarchy
@@ -419,7 +528,7 @@ final class AgentSessionActivityStore: ObservableObject {
                 return (record.id, parent)
             }))
         let activeChildIDs = Set(records.lazy
-            .filter { $0.child && !$0.state.status.isSettled }
+            .filter { $0.child && !$0.reviewer && !$0.state.status.isSettled }
             .map(\.id))
         let sessions = records.filter { !$0.child }.map { record -> AgentSessionState in
             var state = record.state
@@ -442,6 +551,9 @@ final class AgentSessionActivityStore: ObservableObject {
         let model: String?
         let cwd: String?
         let goal: AgentGoal?
+        let autoApprovals: Bool
+        /// A `codex exec` or MCP-served run, not a person in a session.
+        let background: Bool
     }
 
     /// Parsed rollouts, keyed by path and invalidated by size and modification
@@ -472,7 +584,17 @@ final class AgentSessionActivityStore: ObservableObject {
     /// The newest event timestamp already taken from this rollout. Everything at
     /// or before it is in the ledger under an identifier the ledger would only
     /// deduplicate, so re-offering it is pure cost.
-    private nonisolated(unsafe) static var importedCodexUsageThroughDate: [String: Date] = [:]
+    ///
+    /// Persisted: kept in memory only, every relaunch re-read each rollout's
+    /// tail and re-offered every event in it, leaving the identifiers as the
+    /// only thing between those events and the total. Entries are dropped once
+    /// their date is past the identifier retention window, when nothing that
+    /// old can be offered anyway.
+    private nonisolated(unsafe) static var importedCodexUsageThroughDate: [String: Date] = {
+        let stored = UserDefaults.standard.dictionary(forKey: codexImportedThroughKey) as? [String: Double] ?? [:]
+        return stored.mapValues { Date(timeIntervalSince1970: $0) }
+    }()
+    private nonisolated static let codexImportedThroughKey = "stats.tokens.codexImportedThrough.v1"
 
     private nonisolated static func importedCodexUsageThrough(_ url: URL) -> Date {
         codexFactsLock.lock(); defer { codexFactsLock.unlock() }
@@ -480,8 +602,17 @@ final class AgentSessionActivityStore: ObservableObject {
     }
 
     private nonisolated static func noteCodexUsageImported(_ url: URL, through date: Date) {
-        codexFactsLock.lock(); defer { codexFactsLock.unlock() }
+        codexFactsLock.lock()
+        guard importedCodexUsageThroughDate[url.path] != date else {
+            codexFactsLock.unlock()
+            return
+        }
         importedCodexUsageThroughDate[url.path] = date
+        let oldest = Date().addingTimeInterval(-TokenUsageHorizon.identifierRetention)
+        importedCodexUsageThroughDate = importedCodexUsageThroughDate.filter { $0.value >= oldest }
+        let stored = importedCodexUsageThroughDate.mapValues(\.timeIntervalSince1970)
+        codexFactsLock.unlock()
+        UserDefaults.standard.set(stored, forKey: codexImportedThroughKey)
     }
 
     private nonisolated static func codexFacts(_ url: URL, modifiedAt: Date) -> CodexFileFacts? {
@@ -517,7 +648,11 @@ final class AgentSessionActivityStore: ObservableObject {
                 return string(payload["model"])
             }.first,
             cwd: string(meta["cwd"]),
-            goal: CodexTranscriptStatus.goal(in: tailEntries))
+            goal: CodexTranscriptStatus.goal(in: tailEntries),
+            autoApprovals: AgentAutoModePolicy.isCodexAutoReview(
+                CodexTranscriptStatus.approvalsReviewer(in: tailEntries)),
+            background: AgentSessionOrigin.isBackgroundCodex(source: meta["source"],
+                                                             originator: string(meta["originator"])))
 
         codexFactsLock.lock()
         codexFactsCache[url.path] = (stamp, facts)
@@ -528,6 +663,10 @@ final class AgentSessionActivityStore: ObservableObject {
     private nonisolated static func parseCodex(_ url: URL, modifiedAt: Date,
                                                 cacheModifiedAt: Date, now: Date) -> CodexRecord? {
         guard let facts = codexFacts(url, modifiedAt: cacheModifiedAt) else { return nil }
+        // Only sessions someone is working in, in a folder of their own. A
+        // sub-agent is kept here for the hierarchy and judged by its parent.
+        guard facts.identity.isSubagent
+                || (!facts.background && AgentSessionOrigin.isUserFolder(facts.cwd)) else { return nil }
         let identity = facts.identity
         let id = identity.id
         let used = facts.used
@@ -540,6 +679,7 @@ final class AgentSessionActivityStore: ObservableObject {
             completed: facts.completed, aborted: facts.aborted,
             inactiveFor: max(0, now.timeIntervalSince(modifiedAt))))
         return .init(id: id, parent: identity.parentID, child: identity.isSubagent,
+                     reviewer: identity.isApprovalReviewer,
                      state: .init(id: id, source: .codex, status: resolvedStatus,
                                   contextUsed: used,
                                   contextWindow: used.map { _ in
@@ -548,7 +688,9 @@ final class AgentSessionActivityStore: ObservableObject {
                                           model: model, source: .codex, observedUsed: used)
                                   },
                                   projectName: projectName(for: facts.cwd), modelName: model,
-                                  workingDirectory: facts.cwd, goal: facts.goal))
+                                  workingDirectory: facts.cwd, goal: facts.goal,
+                                  autoApprovals: facts.autoApprovals,
+                                  lastActivityAt: modifiedAt))
     }
 
     /// Everything in a Claude transcript derived from bytes rather than time.
@@ -561,6 +703,16 @@ final class AgentSessionActivityStore: ObservableObject {
         let workingDirectory: String?
         let model: String?
         let planSummary: String?
+        let autoApprovals: Bool
+        /// How the session was started (`cli`, `claude-vscode`, `sdk-cli`…).
+        let entrypoint: String?
+
+        /// A person working in one of their own folders, not a plugin's
+        /// worker or a script.
+        var isUserSession: Bool {
+            !AgentSessionOrigin.isBackgroundClaude(entrypoint: entrypoint)
+                && AgentSessionOrigin.isUserFolder(workingDirectory)
+        }
     }
 
     private nonisolated(unsafe) static var claudeFactsCache: [String: (stamp: String, facts: ClaudeFileFacts, lastUsed: Date)] = [:]
@@ -597,7 +749,9 @@ final class AgentSessionActivityStore: ObservableObject {
             reading: ClaudeTranscriptStatus.reading(in: entries),
             workingDirectory: entries.reversed().compactMap { string($0["cwd"]) }.first,
             model: ClaudeTranscriptStatus.modelName(in: entries),
-            planSummary: ClaudeTranscriptStatus.planSummary(in: entries)
+            planSummary: ClaudeTranscriptStatus.planSummary(in: entries),
+            autoApprovals: AgentAutoModePolicy.isClaudeAuto(ClaudeTranscriptStatus.permissionMode(in: entries)),
+            entrypoint: entries.reversed().compactMap { string($0["entrypoint"]) }.first
         )
         claudeFactsLock.lock()
         claudeFactsCache[url.path] = (stamp, facts, Date())
@@ -620,10 +774,41 @@ final class AgentSessionActivityStore: ObservableObject {
         let files = recentFiles(root, now: now, predicate: { !$0.path.contains("/subagents/") })
             .sorted { $0.modifiedAt > $1.modifiedAt }
         let configuredModel = claudeConfiguredModel()
+        let proven = claudeProvenWindows(files: files, now: now)
         return .init(sessions: files.compactMap { parseClaude($0.url, modifiedAt: $0.modifiedAt,
                                                               cacheModifiedAt: $0.fileModifiedAt, now: now,
-                                                              configuredModel: configuredModel) },
+                                                              configuredModel: configuredModel,
+                                                              provenWindows: proven) },
                      transcriptsFound: files.count)
+    }
+
+    /// The long-context tier each Claude model has proven on this machine.
+    ///
+    /// A Claude transcript never records its window, and the `[1m]` opt-in is
+    /// not always in settings: a plan can run Opus on 1M by default. The one
+    /// hard evidence is occupancy — a session holding 350k is not on a 200k
+    /// window — and it holds for every session of that same model, so a fresh
+    /// session at 40k reads against 1M rather than "40k / 200k · 20%".
+    ///
+    /// Remembered for a while so a restart doesn't drop back to 200k until a
+    /// session crosses it again; re-proven by every scan that sees one.
+    private nonisolated static let provenWindowsKey = "agent.claude.provenContextWindows"
+    private nonisolated static let provenWindowLifetime: TimeInterval = 14 * 24 * 60 * 60
+
+    private nonisolated static func claudeProvenWindows(files: [AgentTranscriptFiles.Entry], now: Date) -> [String: Int] {
+        let defaults = UserDefaults.standard
+        var stored = (defaults.dictionary(forKey: provenWindowsKey) as? [String: [String: Double]]) ?? [:]
+        stored = stored.filter { now.timeIntervalSince1970 - ($0.value["at"] ?? 0) < provenWindowLifetime }
+        for file in files {
+            guard let facts = claudeFacts(file.url, modifiedAt: file.fileModifiedAt),
+                  let model = facts.model?.lowercased(),
+                  let tier = AgentModelContextWindow.provenTier(source: .claude, used: facts.used)
+            else { continue }
+            let known = Int(stored[model]?["window"] ?? 0)
+            stored[model] = ["window": Double(max(known, tier)), "at": now.timeIntervalSince1970]
+        }
+        defaults.set(stored, forKey: provenWindowsKey)
+        return stored.compactMapValues { $0["window"].map(Int.init) }
     }
 
     /// The `model` the user set in Claude Code's settings, e.g. `opus[1m]`.
@@ -652,11 +837,13 @@ final class AgentSessionActivityStore: ObservableObject {
 
     private nonisolated static func parseClaude(_ url: URL, modifiedAt: Date,
                                                  cacheModifiedAt: Date, now: Date,
-                                                 configuredModel: String?) -> AgentSessionState? {
+                                                 configuredModel: String?,
+                                                 provenWindows: [String: Int] = [:]) -> AgentSessionState? {
         // The newest entry carrying a session id, not literally the last line:
         // `file-history-snapshot` (and other bookkeeping records) have none and
         // are routinely appended last, which used to drop the session entirely.
-        guard let facts = claudeFacts(url, modifiedAt: cacheModifiedAt), let id = facts.id else { return nil }
+        guard let facts = claudeFacts(url, modifiedAt: cacheModifiedAt), let id = facts.id,
+              facts.isUserSession else { return nil }
         let used = facts.used
         // Claude keeps each root transcript beside a directory named after that
         // session; its child transcripts live inside that directory's `subagents`.
@@ -680,13 +867,16 @@ final class AgentSessionActivityStore: ObservableObject {
         // the model id and the session's own occupancy rather than assumed.
         let window = used.map { _ in
             AgentModelContextWindow.window(for: claudeWindowModel(transcript: model, configured: configuredModel),
-                                           source: .claude, observedUsed: used)
+                                           source: .claude, observedUsed: used,
+                                           proven: model.flatMap { provenWindows[$0.lowercased()] })
         }
         return .init(id: id, source: .claude, status: resolvedStatus,
                      contextUsed: used, contextWindow: window, subagentCount: children,
                      projectName: projectName(for: workingDirectory), modelName: model,
                      workingDirectory: workingDirectory,
-                     planSummary: facts.planSummary)
+                     planSummary: facts.planSummary,
+                     autoApprovals: facts.autoApprovals,
+                     lastActivityAt: modifiedAt)
     }
 
     /// Codex shards transcripts by calendar date. Looking in just those recent
@@ -716,10 +906,29 @@ final class AgentSessionActivityStore: ObservableObject {
     }
     private nonisolated static func lines(_ data: Data) -> [[String: Any]] { String(decoding: data, as: UTF8.self).split(separator: "\n").compactMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any] } }
     private nonisolated static func string(_ value: Any?) -> String? { guard let value = value as? String else { return nil }; let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines); return trimmed.isEmpty ? nil : trimmed }
+    /// The roster's short project label: the folder name of the project key,
+    /// so a session in a git worktree reads as the repository it belongs to.
     private nonisolated static func projectName(for workingDirectory: String?) -> String? {
-        guard let workingDirectory else { return nil }
-        let name = (workingDirectory as NSString).lastPathComponent
+        guard let key = projectKey(for: workingDirectory) else { return nil }
+        let name = (key as NSString).lastPathComponent
         return name.isEmpty || name == "/" ? nil : name
+    }
+
+    /// What usage and the AI activity monitor group a session under: its full
+    /// working directory (OBS-04, two folders with one name stay apart), or the
+    /// main repository when that directory is a linked git worktree (OBS-05).
+    /// The worktree's own `.git` file names its repository; once the worktree
+    /// is deleted, `AIActivityProject.key` still recognises the usual layouts.
+    nonisolated static func projectKey(for workingDirectory: String?) -> String? {
+        guard let raw = workingDirectory?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty else { return nil }
+        let path = (raw as NSString).standardizingPath
+        guard path != "/" else { return nil }
+        if let contents = try? String(contentsOfFile: path + "/.git", encoding: .utf8),
+           let repository = AIActivityProject.repositoryRoot(fromGitFile: contents, worktree: path) {
+            return repository
+        }
+        return AIActivityProject.key(forWorkingDirectory: path)
     }
     private nonisolated static func number(_ value: Any?) -> Int? { if let value = value as? Int { return value }; return (value as? NSNumber)?.intValue }
 }

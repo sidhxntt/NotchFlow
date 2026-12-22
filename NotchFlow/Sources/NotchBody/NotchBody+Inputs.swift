@@ -347,7 +347,7 @@ extension NotchBody {
     func updateCue(version: String, height: CGFloat,
                            hovered: Binding<Bool>) -> some View {
         Button {
-            updater.update()
+            model.installUpdate()
         } label: {
             HStack(spacing: 5) {
                 LucideIcon(mark: LucideIcons.circleFadingArrowUp, size: 12)

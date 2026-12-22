@@ -35,6 +35,8 @@ struct InlineSettingsView: View {
     /// The one-click OpenRouter OAuth flow. Observed so the Account row tracks
     /// its phases (waiting on the browser, exchanging, failed) live.
     @ObservedObject var orAuth = OpenRouterAuth.shared
+    /// Owns the Terminal hook consent and the add/remove actions in Agent.
+    @ObservedObject var terminalHooks = CodexTerminalHookBridge.shared
 
     /// The provider whose model is in effect — the backend that answers. Changed
     /// only by picking a model; key management never touches it.
@@ -112,10 +114,9 @@ struct InlineSettingsView: View {
     /// True while `EXA_API_KEY` forces the Exa key — field is then informational.
     var exaEnvOverride: Bool { APIKeyStore.hasExaEnvOverride() }
 
-    /// The user's chosen search backend. Pick one and that's what
-    /// runs — like the model picker, one choice with no "Default" / native fallback.
-    /// `nil` only until the user (or the Search tab's first appearance) settles it on
-    /// a concrete backend; `selectedBackend` fills that gap for display.
+    /// The user's chosen search backend. Pick one and that's what runs, like the
+    /// model picker. `nil` is the provider's own web search, offered in the menu
+    /// as "Model's own search".
     @State var searchBackend: APIKeyStore.SearchBackend? = APIKeyStore.preferredSearchBackend
 
     /// Keenable search key state — a standalone search backend, keyed (its HTTP API
@@ -218,11 +219,11 @@ struct InlineSettingsView: View {
     /// setting gets a home without redesigning the panel.
     enum Section: String, CaseIterable, Identifiable {
         case chat = "Chat"       // inherited Notchi assistant, capture, and search settings
-        case agent = "Agent"     // task and prompt shortcuts
+        case agent = "Agent"     // runner, sessions and approvals
         case media = "Media"     // system now-playing behaviour
         case utilities = "Utilities" // clipboard and utility services
         case appearance = "Appearance" // global notch style and display placement
-        case global = "Global"   // app presence, permissions, language, and network
+        case global = "Global"   // app presence, permissions, network, and shortcuts
         case stats = "Stats"     // what the archive adds up to — read-only
         case about = "About"     // version + self-update
         case licenses = "Licenses" // third-party attribution and licences
@@ -266,13 +267,36 @@ struct InlineSettingsView: View {
     var section: Section {
         get {
             switch model.settingsSection {
-            case "Model", "Capture": return .chat
+            case "Model": return .chat
+            case "Capture": return .utilities
             case "Shortcuts": return .agent
             case "General": return .global
             default: return Section(rawValue: model.settingsSection) ?? .chat
             }
         }
         nonmutating set { model.settingsSection = newValue.rawValue }
+    }
+
+    /// Re-reads every value this view mirrors from its store. Key editing is
+    /// left alone while the key section is open, so a change elsewhere never
+    /// swaps the key someone is typing for another provider's.
+    func resyncMirrors() {
+        if pendingModel == nil {
+            provider = APIKeyStore.selectedProvider
+            modelID = APIKeyStore.storedModel(for: provider)
+        }
+        if !keySectionOpen, keyScope != provider {
+            keyScope = provider
+            apiKey = APIKeyStore.stored(for: provider)
+            editingKey = apiKey.isEmpty
+        }
+        placement = .current
+        dockIconVisibility = .current
+        menuBarIconVisibility = .current
+        launchAtLogin = LaunchAtLogin.isRequested
+        launchAtLoginNeedsApproval = LaunchAtLogin.needsApproval
+        noteDestination = .current
+        notesFolderDisplay = FileNotesService.folderDisplayPath
     }
 
     /// Which screens carry an island — mirrors the persisted value; writes go
@@ -301,12 +325,14 @@ struct InlineSettingsView: View {
     /// login-item status (`SMAppService`), not `UserDefaults`. Writes go through
     /// `selectLaunchAtLogin`, which registers/unregisters the item and reverts
     /// this optimistic flag if the OS refuses.
-    @State var launchAtLogin: Bool = LaunchAtLogin.isEnabled
+    @State var launchAtLogin: Bool = LaunchAtLogin.isRequested
+    /// Registered, but macOS is holding it for the user to allow in Login Items.
+    @State var launchAtLoginNeedsApproval: Bool = LaunchAtLogin.needsApproval
 
-    /// How eagerly the resting notch opens under the pointer — mirrors the
-    /// persisted value; writes go through `selectHoverSensitivity`. Read live by
-    /// `NotchModel.hoverEntered`, so a change applies to the very next hover.
-    @State var hoverSensitivity: HoverSensitivity = .current
+    // Hover sensitivity has no mirror here: the slider reads the model's
+    // published `hoverSensitivity`, so a change made from chat shows at once
+    // and the old level can be picked again. Writes go through
+    // `selectHoverSensitivity`.
     /// Where the hover slider's ticks actually sit (normalized 0…1), so its
     /// labels line up under the marks rather than under an equal-width guess.
     @State var hoverTickCenters: [CGFloat]?
@@ -393,14 +419,15 @@ struct InlineSettingsView: View {
     /// `@Published`), so the menu title reads this mirror rather than the service.
     @State var clipboardLimit: Int = ClipboardHistoryService.shared.limit
 
-    /// The Agent pane's four stored knobs, mirrored into view state. They live on
+    /// The Agent pane's stored knobs, mirrored into view state. They live on
     /// value types in `Capabilities` (nothing there may depend on SwiftUI), so
     /// there is no publisher to observe — the mirror is what redraws the row, and
     /// each setter writes both.
-    @State var permissionDelay: TimeInterval = AgentPermissionPolicy.delay
     @State var stalledAfter: TimeInterval = AgentSessionTerminal.stalledAfter
     @State var sessionWindow: TimeInterval = AgentSessionObservation.activeFileWindow
     @State var showsSubagents: Bool = AgentDisplayPolicy.showsSubagents
+    @State var approvalSoundEnabled: Bool = ApprovalSoundPolicy.isEnabled
+    @State var respectsAutoMode: Bool = AgentAutoModePolicy.respectsAutoMode
 
     /// The day the Stats grid's pointer is on. Lives here, not in the pane,
     /// because the readout naming it is drawn in the panel header — the pane's
@@ -423,10 +450,17 @@ struct InlineSettingsView: View {
             if presentedInSettingsWindow {
                 // Keep every mature setting and its interaction intact while the
                 // desktop window supplies the native sidebar and title bar.
-                paneContent
-                    .padding(.horizontal, 20)
-                    .padding(.vertical, 14)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                VStack(alignment: .leading, spacing: 0) {
+                    windowHeader
+                    paneContent
+                        .padding(.horizontal, 20)
+                        .padding(.vertical, 14)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                // The Force Click pressure slider lives here, so the Look Up
+                // conflict it can raise has to be answered here too; on the
+                // island alone the slider just snapped back with no word why.
+                .modifier(ForceClickLookupGate(model: model, isOpen: true))
             } else {
                 VStack(alignment: .leading, spacing: 0) {
                     header
@@ -511,6 +545,17 @@ struct InlineSettingsView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: .appIconAppearanceChanged)) { _ in
             appIconAppearanceRevision &+= 1
+        }
+        // The values below are copied into view state when the pane opens. The
+        // menu bar's model picker and chat ("turn off live activity") can change
+        // them while Settings stays open, so re-read them whenever one of those
+        // announces a change, and whenever the window comes back to the front.
+        .onReceive(NotificationCenter.default.publisher(for: .aiBackendChanged)) { _ in resyncMirrors() }
+        .onReceive(NotificationCenter.default.publisher(for: .displayPlacementChanged)) { _ in resyncMirrors() }
+        .onReceive(NotificationCenter.default.publisher(for: .dockIconVisibilityChanged)) { _ in resyncMirrors() }
+        .onReceive(NotificationCenter.default.publisher(for: .menuBarIconVisibilityChanged)) { _ in resyncMirrors() }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in
+            if presentedInSettingsWindow { resyncMirrors() }
         }
         // Turning agentic mode off from the Global row retires Chat, Agent, and
         // Stats (see `sidebarSections`). Without this, a user who was reading one
@@ -668,44 +713,47 @@ struct InlineSettingsView: View {
                     .captionLabel()
                     .padding(.top, 2)
                 searchBackendRow
-                    // No stored pick yet → commit the shown default so the
-                    // UI and what actually runs never disagree.
-                    .onAppear {
-                        if searchBackend == nil { selectSearchBackend(selectedBackend) }
-                    }
                 // Only the picked backend's key row shows — like the model
-                // choice above, one pick, one field to fill.
-                switch selectedBackend {
-                case .keenable: keenableKeyRow
-                case .exa:      exaKeyRow
-                case .anysearch: anySearchKeyRow
+                // choice above, one pick, one field to fill. The provider's own
+                // search needs none.
+                switch searchBackend {
+                case nil:        EmptyView()
+                case .keenable?: keenableKeyRow
+                case .exa?:      exaKeyRow
+                case .anysearch?: anySearchKeyRow
                 }
-                Text("Capture")
-                    .captionLabel()
-                    .padding(.top, 2)
-                copySenseRow
-                selectionContextRow
-                noteDestinationRow
+                // The Capture group (copy sensing, selected text, note
+                // destination) lives on Utilities: those keep running with
+                // Agentic mode off, when this page isn't offered at all.
             case .agent:
                 agentSettingsSection
-                Text("Keyboard")
-                    .captionLabel()
-                    .padding(.top, 2)
-                shortcutsSection
             case .media:
                 mediaSettingsSection
             case .utilities:
                 utilitiesSettingsSection
             case .global:
                 agenticModeRow
+                    // Re-read the CLIs' hook files for `terminalHooksRemovalRow`.
+                    .onAppear { terminalHooks.refreshTerminalHooksPresence() }
                 Text(L("general.appPresence"))
                     .captionLabel()
                     .padding(.top, 2)
                 launchAtLoginRow
                 dockIconRow
                 menuBarIconRow
+                // Agent → Terminal approvals is gone with agentic mode off, but
+                // hooks added earlier stay in the CLIs' files until removed.
+                if !capabilities.agenticModeEnabled {
+                    terminalHooksRemovalRow
+                }
                 permissionsSection
                 advancedSection
+                // Here rather than on Agent: the summon shortcut stays registered
+                // with agentic mode off, when the Agent page is not offered.
+                Text("Keyboard")
+                    .captionLabel()
+                    .padding(.top, 2)
+                shortcutsSection
             case .appearance:
                 // Three small, literal groups: visual style, how the notch reacts,
                 // and which displays carry it. App-level presence in macOS (launch,

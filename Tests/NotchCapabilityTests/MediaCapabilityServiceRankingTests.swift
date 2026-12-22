@@ -98,4 +98,29 @@ final class MediaCapabilityServiceRankingTests: XCTestCase {
                        "two dedicated sources must still rank purely by recency between each other")
         XCTAssertFalse(MediaCapabilityService.ranksBelow(spotify, music))
     }
+
+    func testAPinnedPlayerOnlyReportsItsOwnError() {
+        let errors: [(MediaSource, String?)] = [(.appleMusic, "music"), (.spotify, nil), (.nowPlaying, nil)]
+        XCTAssertNil(MediaCapabilityService.relevantError(errors: errors, pinned: .spotify, shown: .spotify),
+                     "a Music Automation error must not show while Spotify is pinned")
+        XCTAssertEqual(MediaCapabilityService.relevantError(errors: errors, pinned: .appleMusic, shown: .appleMusic), "music")
+    }
+
+    func testAutomaticPrefersTheShownPlayersError() {
+        let errors: [(MediaSource, String?)] = [(.appleMusic, "music"), (.spotify, "spotify"), (.nowPlaying, nil)]
+        XCTAssertEqual(MediaCapabilityService.relevantError(errors: errors, pinned: nil, shown: .spotify), "spotify")
+        XCTAssertEqual(MediaCapabilityService.relevantError(errors: errors, pinned: nil, shown: .nowPlaying), "music")
+    }
+
+    func testAutomationMessageNamesThePlayerAndIgnoresOtherFailures() {
+        let message = AppleScriptMediaController.messageForAutomationFailure(code: -1743, playerName: "Spotify")
+        XCTAssertEqual(message?.contains("control Spotify"), true)
+        XCTAssertNil(AppleScriptMediaController.messageForAutomationFailure(code: -1728, playerName: "Spotify"))
+        XCTAssertNil(AppleScriptMediaController.messageForAutomationFailure(code: nil, playerName: "Spotify"))
+    }
+
+    func testFollowPlayerNamesTheCatchAllSourceForWhatItCovers() {
+        XCTAssertEqual(MediaSource.nowPlaying.followPlayerLabel, "Browser & other apps")
+        XCTAssertEqual(MediaSource.spotify.followPlayerLabel, "Spotify")
+    }
 }

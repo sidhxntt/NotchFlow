@@ -38,7 +38,9 @@ directory and the app's preferences:
 - Agent-run records and logs, so a run can be reopened or recovered after a restart.
 - File tray items: references to files you drop, plus copies of dropped text,
   images or links, kept until you remove them.
-- Settings, prompt shortcuts and Pomodoro history.
+- Settings, prompt shortcuts, Pomodoro history and the Calculator tape.
+- Clipboard history entries you pin, if they are text, so they survive a quit
+  (see Clipboard below).
 - A small diagnostics log with the provider name, time, HTTP status and error
   category. It can also record the process name of an unrecognised system
   window that appears over the notch (see below). It is designed not to contain
@@ -56,7 +58,9 @@ is sent anywhere unless a row below says so.
 
 - **Clipboard.** With Copy to file or clipboard history on, NotchFlow reads what
   you copy. Clipboard history is held in memory only, up to the limit you set,
-  and is gone when the app quits. Items that password managers mark as
+  and is gone when the app quits, except text entries you pin: those are saved
+  in `ClipboardPins.json`, readable only by your user account, until you unpin
+  them or clear the history. Items that password managers mark as
   concealed or transient are skipped.
 - **Selected text.** When you run a prompt shortcut on a selection, the selected
   text is read and sent, with the shortcut's instruction, to the provider you chose.
@@ -87,7 +91,11 @@ are.
   `~/.codex/notchflow-codex-hook.py`. Codex asks you to trust new hooks with
   `/hooks` before they run.
 - **Claude Code:** one `PermissionRequest` entry in `~/.claude/settings.json`,
-  and the script `~/.claude/notchflow/notchflow-hook.py`. The first change keeps
+  status entries under `PreToolUse` and `PostToolUse` (only for
+  `AskUserQuestion` and `ExitPlanMode`), `Notification` (`idle_prompt`), `Stop`
+  and `UserPromptSubmit` that report a question, a plan, idle or finished and
+  never decide anything, and the script
+  `~/.claude/notchflow/notchflow-hook.py`. The first change keeps
   a copy of your original file as `settings.notchflow-backup.json`, and a
   settings file that cannot be read is never rewritten. NotchFlow also removes a
   `PreToolUse` entry that versions before 1.6 added, which sent every command of
@@ -137,6 +145,7 @@ NotchFlow server.
 | The AI provider or signed-in CLI you configure | Your prompt, the conversation context you include, and attachments you add | When you Ask, run an agent, or use a provider feature |
 | A web-search service (Exa, Keenable, AnySearch) or your provider's built-in search | The search query | When an answer needs a web search you have set up |
 | Open-Meteo | Your approximate location, rounded to about 1 km | When the Utilities tab shows weather and you allowed Location |
+| Frankfurter (currency rates) | A request for the latest European Central Bank reference rates, the same for everyone, with no key, account or personal data | When the Converter shows currency, at most every few hours, or when you press Refresh in Settings |
 | GitHub | A request for the latest release and the update download; a request for the recommended model list (`manifests/models.json` in the NotchFlow repository), with no identifying headers | When NotchFlow checks for or installs an update; the model list at most every six hours while the app is in use |
 | Dodo Payments | Your license key and an opaque install name. It returns the purchase email, which NotchFlow compares on your Mac with the one you typed; the email you type is not sent | When you buy, activate, validate or deactivate a license |
 | Apple apps and services | The note, reminder, calendar, camera or location request | When you use those features, under Apple's policies and your settings |

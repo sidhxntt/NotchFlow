@@ -12,14 +12,14 @@
 ![macOS 14+](https://img.shields.io/badge/macOS-14%2B-black?logo=apple)
 ![Apple silicon](https://img.shields.io/badge/Apple%20silicon-arm64-black?logo=apple)
 
-[notch.website](https://notch.website) ·
+[notchflow.netlify.app](https://notchflow.netlify.app/) ·
 [Release Notes](CHANGELOG.md)
 
 Direct download · Apple silicon · macOS 14+
 
 </div>
 
-NotchFlow is a private macOS companion that brings AI chat, notes, reminders, and coding agents to your Mac's notch. Whatever you type is recognized as a chat, a note, a reminder, or a coding-agent task; prompts and local history stay on your Mac unless you deliberately send them to a provider or service.
+NotchFlow is a private macOS companion that brings AI chat, notes, reminders, and coding agents to your Mac's notch. Type a line and send it as a chat, a note, a reminder, or a coding-agent task; prompts and local history stay on your Mac unless you deliberately send them to a provider or service.
 
 ## Install
 
@@ -47,18 +47,20 @@ Or hand it to **Claude Code / Codex**:
 
 Every new installation begins with a full **seven-day trial** (seven consecutive 24-hour periods from its first successful launch). When the trial ends, NotchFlow blocks every product feature until a valid license is activated.
 
-Choose **Buy License** in the blocked screen or the License section of Settings → About to purchase through Lemon Squeezy. Lemon Squeezy emails your license key after payment succeeds; enter that key in NotchFlow to activate this Mac. You can enter the same key again to restore a purchase on another permitted personal Mac.
+Choose **Buy License** in the blocked screen or the License section of Settings → About to purchase through Dodo Payments. Dodo Payments emails your license key after payment succeeds; enter that key in NotchFlow to activate this Mac. To move the license to another Mac, deactivate it in Settings → About on the old Mac and enter the same key on the new one.
 
-A valid paid NotchFlow license is **perpetual**: it keeps the product available forever and includes all future NotchFlow updates. It is not a subscription. NotchFlow has no separate product account; Lemon Squeezy processes the purchase and license-key delivery.
+A valid paid NotchFlow license is **perpetual**: it keeps the product available forever and includes all future NotchFlow updates. It is not a subscription. NotchFlow has no separate product account; Dodo Payments, as merchant of record, processes the purchase and delivers the license key. Each license activates NotchFlow on one Mac at a time.
 
-## Automatic intent detection
+## Ask, capture, or hand off
 
-NotchFlow automatically figures out what you type:
+Every line goes where you send it. NotchFlow never guesses from the text:
 
-- **Ask** — get an answer instantly
-- **Note** — save to Apple Notes or a Markdown file
-- **Remind** — turn it into an Apple Reminder
-- **Agent** — hand a coding task and a project folder to Codex, Claude Code, Grok, and more
+- **Ask** — the default. Press Enter and get an answer.
+- **Capture** — press Tab, start the line with `:` or `"`, or type `/capture` (or `/note`). A captured line that names a time ("call mom tomorrow 6pm", "water plants every day") becomes an Apple Reminder that rings then; anything else is saved to Apple Notes or your Markdown folder.
+- **Remind** — `/remind` files the line in Apple Reminders even when it names no time.
+- **Agent** — hand a coding task and a project folder to Codex, Claude Code, Grok, and more.
+
+With copy sensing on, copying a line that reads like a note or a reminder lights up the resting notch; copy it again to file it.
 
 <img src=".github/shots/verb-ask.jpg" width="860" alt="Asking a question in the notch: the answer streams in below the prompt." />
 
@@ -103,7 +105,7 @@ NotchFlow is drawn in macOS Liquid Glass — including the edge glow and physica
 
 NotchFlow has no separate product account. Prompts, chats, notes, reminders, agent sessions, clipboard, and history stay on your Mac, or go directly to the AI provider you configured. NotchFlow does not relay request content.
 
-Read the tracked [Privacy Policy](PRIVACY.md) for permissions, local storage, provider/network use, Lemon Squeezy licensing, retention, and deletion. The same policy is published at the configured in-app [privacy URL](https://sidhxntt.github.io/NotchFlow/privacy/).
+Read the tracked [Privacy Policy](PRIVACY.md) for permissions, local storage, provider/network use, Dodo Payments licensing, retention, and deletion. The same policy is published at the configured in-app [privacy URL](https://sidhxntt.github.io/NotchFlow/privacy/).
 
 ## Questions
 
@@ -117,7 +119,7 @@ NotchFlow itself has no account. For hosted AI, connect a provider with its API 
 
 **What happens after the seven-day trial?**
 
-NotchFlow blocks every product feature until you activate a valid paid license. Select Buy License to purchase through Lemon Squeezy; it emails a license key that you enter in the app. The paid license is perpetual and covers future updates.
+NotchFlow blocks every product feature until you activate a valid paid license. Select Buy License to purchase through Dodo Payments; it emails a license key that you enter in the app. The paid license is perpetual and covers future updates.
 
 **Will I get future updates?**
 
@@ -141,11 +143,22 @@ NotchFlow does not operate a user-data backend. AI prompts and deliberately adde
 
 **Why does NotchFlow ask for system permissions?**
 
-NotchFlow needs permission for Notes automation, Reminders, and notifications. Settings → General shows the status of each authorization.
+Each permission backs one feature, and macOS asks the first time you use it: Notes automation (filing notes into Apple Notes), Music and Spotify automation (the notch player, asked when you first open the Media tab or use its controls), System Events automation (starting the screen saver), Reminders, Calendar (upcoming events), notifications, Accessibility (selected-text context and the resting notch's call and notification cues), Location (the temperature under the clock), and the camera (the webcam preview). Settings → Global → System permissions shows the status of Reminders, Notes, notifications, Accessibility, and Location; the others are listed in System Settings → Privacy & Security.
 
 **How do I uninstall NotchFlow?**
 
-Drag `NotchFlow.app` from `/Applications` to the Trash.
+1. While NotchFlow is still installed, open Settings → Agent and choose **Remove terminal hooks** (with agentic mode off, the same button is on Settings → Global), so Claude Code and Codex stop calling NotchFlow's approval hook. If you hold a licence you want to use on another Mac, deactivate it in Settings → About.
+2. Quit NotchFlow and drag `NotchFlow.app` from `/Applications` to the Trash.
+3. To remove the data it keeps, download and run the uninstall script:
+
+   ```bash
+   curl -fsSLO https://raw.githubusercontent.com/sidhxntt/notchflow/main/scripts/uninstall.sh
+   bash uninstall.sh            # lists what it would remove
+   bash uninstall.sh --delete   # removes it
+   ```
+
+   That covers `~/Library/Application Support/NotchFlow` (history, attached images, agent run logs, File tray copies, diagnostics), `~/Library/Caches/com.notchflow.app`, the app's preferences, and its Keychain items (API keys, licence, trial). Older builds kept history in `~/Library/Application Support/Notch`; add `--include-legacy` to remove NotchFlow's files there too.
+4. If NotchFlow opened at login, remove it in System Settings → General → Login Items.
 
 ## Developers
 
@@ -153,4 +166,4 @@ Open `NotchFlow.xcodeproj` (Xcode 16+), or run `./scripts/reinstall.sh`.
 
 ## Product license
 
-The downloadable NotchFlow product requires a valid Lemon Squeezy license after its seven-day trial. A paid license is perpetual and includes all future NotchFlow updates. NotchFlow's source and product are proprietary; applicable third-party and Notchi-derived notices are available in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and in the app.
+The downloadable NotchFlow product requires a valid Dodo Payments license after its seven-day trial. A paid license is perpetual and includes all future NotchFlow updates. NotchFlow's source and product are proprietary; applicable third-party and Notchi-derived notices are available in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and in the app.

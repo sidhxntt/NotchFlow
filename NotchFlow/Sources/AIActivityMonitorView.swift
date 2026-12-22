@@ -33,34 +33,80 @@ struct AIActivityMonitorView: View {
         }
     }
 
-    /// Historical usage is persisted in TokenMeter; live sessions join the same
-    /// project immediately so Claude and Codex never split merely because one
-    /// provider has not yet emitted a usage record. A live session's context is
-    /// read from its transcript just now, so it wins over the stored snapshot
-    /// (which only Codex records at all).
-    private var projectEntries: [TokenMeter.ProjectActivity] {
-        var entries = TokenMeter.shared.projectActivities()
-        let live: [(project: String, provider: String, used: Int?, window: Int?)] =
-            sessions.sessions.map { (AIActivityProject.display($0.projectName), $0.source.displayName,
-                                     $0.contextUsed, $0.contextWindow) }
-            + tasks.tasks.map { ($0.folder.lastPathComponent, $0.engine.displayName, nil, nil) }
-        for session in live {
-            if let index = entries.firstIndex(where: { $0.project == session.project }) {
-                let current = entries[index]
-                let providers = Array(Set(current.providers + [session.provider])).sorted()
-                entries[index] = .init(id: current.id, project: current.project, providers: providers,
-                                       sessionCount: current.sessionCount + 1,
-                                       contextUsed: session.used ?? current.contextUsed,
-                                       contextWindow: session.used != nil ? session.window : current.contextWindow)
-            } else {
-                entries.append(.init(id: session.project, project: session.project, providers: [session.provider],
-                                     sessionCount: 1, contextUsed: session.used, contextWindow: session.window))
-            }
-        }
-        return entries.sorted { $0.project.localizedCaseInsensitiveCompare($1.project) == .orderedAscending }
+    /// One project row: recorded usage from TokenMeter joined with the live
+    /// sessions in that folder.
+    struct ProjectEntry: Identifiable {
+        let id: String
+        let project: String
+        let providers: [String]
+        let sessionCount: Int
+        /// Live sessions only. A finished session's last context is not the
+        /// project's context, so stored snapshots are not shown as current.
+        let live: [AIActivityContextCandidate]
     }
 
-    private func projectList(entries: [TokenMeter.ProjectActivity], selected: TokenMeter.ProjectActivity?) -> some View {
+    /// Historical usage is persisted in TokenMeter; live sessions join the same
+    /// project immediately so Claude and Codex never split merely because one
+    /// provider has not yet emitted a usage record. Context is per session, so
+    /// it is kept per session here and resolved per provider in the card.
+    private var projectEntries: [ProjectEntry] {
+        // Usage recorded before background runs were filtered out still names
+        // their folders (`~/.claude-mem/observer-sessions/-123`); those are
+        // not the user's projects. Keys without a path (legacy bare names,
+        // "External sessions") are kept as they were.
+        let history = TokenMeter.shared.projectActivities().filter {
+            !$0.project.contains("/") || AgentSessionOrigin.isUserFolder($0.project)
+        }
+        var live: [String: [AIActivityContextCandidate]] = [:]
+        var order: [String] = history.map(\.project)
+        func add(_ project: String, _ candidate: AIActivityContextCandidate) {
+            if live[project] == nil, !order.contains(project) { order.append(project) }
+            var list = live[project] ?? []
+            // A NotchFlow-launched run is also visible as a transcript. Keep
+            // one row per session: the transcript's freshness, and the window
+            // the CLI reported when the run has one.
+            if let id = candidate.sessionID.map(AIActivityProjectContext.canonicalSessionID),
+               let index = list.firstIndex(where: { $0.sessionID.map(AIActivityProjectContext.canonicalSessionID) == id }) {
+                let existing = list[index]
+                list[index] = .init(provider: existing.provider, sessionID: existing.sessionID,
+                                    used: existing.used ?? candidate.used,
+                                    window: candidate.window ?? existing.window,
+                                    lastActivityAt: existing.lastActivityAt ?? candidate.lastActivityAt)
+            } else {
+                list.append(candidate)
+            }
+            live[project] = list
+        }
+        for session in sessions.sessions {
+            add(AIActivityProject.display(AgentSessionActivityStore.projectKey(for: session.workingDirectory)),
+                .init(provider: Self.usageProvider(for: session.source.displayName), sessionID: session.id,
+                      used: session.contextUsed, window: session.contextWindow,
+                      lastActivityAt: session.lastActivityAt))
+        }
+        for task in tasks.tasks {
+            add(AIActivityProject.display(AgentSessionActivityStore.projectKey(for: task.folder.path)),
+                .init(provider: Self.usageProvider(for: task.engine.displayName), sessionID: task.sessionID,
+                      used: task.contextUsed, window: task.contextWindow,
+                      lastActivityAt: task.finishedAt ?? task.startedAt))
+        }
+        let entries = order.map { project -> ProjectEntry in
+            let recorded = history.first { $0.project == project }
+            let sessions = live[project] ?? []
+            let providers = Set((recorded?.providers ?? []) + sessions.map(\.provider))
+            return .init(id: project, project: project, providers: providers.sorted(),
+                         sessionCount: AIActivityProjectContext.sessionCount(recorded: recorded?.sessionIDs ?? [],
+                                                                              live: sessions),
+                         live: sessions)
+        }
+        return entries.sorted { label($0, among: entries).localizedCaseInsensitiveCompare(label($1, among: entries)) == .orderedAscending }
+    }
+
+    /// Projects are keyed by full path; this is the short name shown for one.
+    private func label(_ entry: ProjectEntry, among entries: [ProjectEntry]) -> String {
+        AIActivityProject.label(for: entry.project, among: entries.map(\.project))
+    }
+
+    private func projectList(entries: [ProjectEntry], selected: ProjectEntry?) -> some View {
         card(
             title: "AI activity",
             caption: "\(TokenMeter.shared.reading.total.formatted()) recorded tokens",
@@ -85,7 +131,7 @@ struct AIActivityMonitorView: View {
                             Image(systemName: "folder.fill").font(.system(size: 11, weight: .semibold))
                                 .foregroundStyle(entry.id == selected?.id ? Tokens.accent : Tokens.text3).frame(width: 15)
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(entry.project).font(.sf(10.5, weight: .semibold)).lineLimit(1)
+                                Text(label(entry, among: entries)).font(.sf(10.5, weight: .semibold)).lineLimit(1)
                                 Text(entry.providers.joined(separator: " · ")).font(.sf(9.5, weight: .medium)).foregroundStyle(Tokens.text3).lineLimit(1)
                             }
                             Spacer(minLength: 4)
@@ -111,7 +157,7 @@ struct AIActivityMonitorView: View {
                             .background(Color.white.opacity(0.05), in: Circle())
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("Remove \(entry.project) from AI activity")
+                    .accessibilityLabel("Remove \(label(entry, among: entries)) from AI activity")
                     }
                 }
                 }
@@ -128,7 +174,7 @@ struct AIActivityMonitorView: View {
     }
 
     @ViewBuilder
-    private func projectDetail(entry: TokenMeter.ProjectActivity?, provider: String) -> some View {
+    private func projectDetail(entry: ProjectEntry?, provider: String) -> some View {
         card(title: "Usage") {
             // Bounded to the same body height as the list beside it. Both cards
             // are equalised by the layout, so leaving this one to grow would set
@@ -147,17 +193,19 @@ struct AIActivityMonitorView: View {
     }
 
     @ViewBuilder
-    private func detailContent(entry: TokenMeter.ProjectActivity?, selectedProvider: String) -> some View {
+    private func detailContent(entry: ProjectEntry?, selectedProvider: String) -> some View {
         Group {
             if let entry {
-                Text(entry.project).font(.sf(12, weight: .semibold)).foregroundStyle(Tokens.text1).lineLimit(1)
+                Text(label(entry, among: projectEntries)).font(.sf(12, weight: .semibold)).foregroundStyle(Tokens.text1).lineLimit(1).help(entry.project)
                 providerCarousel(selectedProvider)
                 statRow("Sessions", entry.sessionCount.formatted())
-                if entry.providers.map(Self.usageProvider).contains(selectedProvider), let used = entry.contextUsed {
-                    let window = max(used, entry.contextWindow ?? used)
-                    statRow("Context", "\(used.formatted()) / \(window.formatted())")
-                    statRow("Context remaining", max(0, window - used).formatted())
-                    statRow("Context used", "\(Int((Double(used) / Double(max(1, window)) * 100).rounded()))%")
+                if let context = AIActivityProjectContext.reading(provider: selectedProvider, among: entry.live) {
+                    // Context belongs to one session. With several live, say
+                    // which one these numbers are.
+                    statRow(context.liveSessions > 1 ? "Context (latest of \(context.liveSessions) live)" : "Context",
+                            "\(context.used.formatted()) / \(context.window.formatted())")
+                    statRow("Context remaining", context.remaining.formatted())
+                    statRow("Context used", "\(context.percentUsed)%")
                 }
                 Divider().overlay(Color.white.opacity(0.08))
                 let fiveHour = TokenMeter.shared.usage(provider: selectedProvider, window: .fiveHours, project: entry.project)
@@ -244,7 +292,7 @@ struct AIActivityMonitorView: View {
 
     /// The page a project opens on: its own provider when it has exactly the
     /// pages' spelling of one, else the first it has.
-    private static func defaultProvider(for entry: TokenMeter.ProjectActivity) -> String? {
+    private static func defaultProvider(for entry: ProjectEntry) -> String? {
         let own = entry.providers.map(usageProvider)
         return providerPages.first { own.contains($0) }
     }

@@ -31,11 +31,14 @@ extension AgentTaskManager {
                           prompt: prompt, startedAt: Date(),
                           armedModel: model, armedEffort: effort)
         tasks.append(t)
-        if engine == .codex {
+        // The app-server turn carries text only. A round with pasted images
+        // goes through `codex exec`, whose `-i` flag is the image transport.
+        if engine == .codex, imagesJPEG.isEmpty {
             launchCodexAppServer(taskID: t.id, folder: folder, prompt: prompt,
                                  model: model, effort: effort)
             return t.id
         }
+        if engine == .codex { processBackedCodexTasks.insert(t.id) }
         launch(taskID: t.id, binary: binary, engine: engine, folder: folder,
                prompt: prompt, model: model, effort: effort,
                imagesJPEG: imagesJPEG, resumeSession: nil)
@@ -47,43 +50,229 @@ extension AgentTaskManager {
     /// so the Agent tab can make a per-session decision without a Terminal jump.
     private func launchCodexAppServer(taskID: UUID, folder: URL, prompt: String,
                                       model: String?, effort: AgentEffort?) {
-        appServerPrompts[taskID] = prompt
+        beginAppServerRound(taskID: taskID, prompt: prompt, promptMarkerID: nil)
+        if let missing = Self.missingFolderReason(folder) {
+            finishAppServerRound(taskID: taskID, outcome: .failure, reason: missing)
+            return
+        }
         CodexAppServerBridge.shared.startTurn(
             folder: folder, prompt: prompt, model: model, effort: effort,
             onThreadStarted: { [weak self] threadID in
-                guard let self, let i = self.taskIndex(taskID) else { return }
+                // False tells the bridge not to start the turn: the task was
+                // stopped or dismissed while the thread was still opening.
+                guard let self, let i = self.taskIndex(taskID),
+                      self.tasks[i].isRunning else { return false }
                 self.tasks[i].sessionID = threadID
+                // Stats counts the thread's tokens from its rollout, whatever
+                // `source` Codex files it under (`countsCodexUsage`).
+                TokenMeter.shared.noteNotchFlowCodexSession(threadID)
                 self.tasks[i].activity = "Thinking"
+                // The marker now names the thread, so a run the app dies during
+                // files as interrupted with a session the Recent row can resume.
+                self.refreshInFlight(self.tasks[i])
+                return true
             },
-            onText: { [weak self] delta in
-                guard let self, let i = self.taskIndex(taskID), self.tasks[i].isRunning else { return }
-                self.tasks[i].result += delta
-                self.tasks[i].activity = "Responding"
+            onText: { [weak self] delta, itemID in
+                self?.applyAppServerText(delta, itemID: itemID, taskID: taskID)
             },
-            onFinished: { [weak self] success in
-                self?.settleCodexAppServer(taskID: taskID, success: success)
+            onItem: { [weak self] item in
+                self?.applyAppServerItem(item, taskID: taskID)
+            },
+            onFinished: { [weak self] success, reason in
+                self?.finishAppServerRound(taskID: taskID,
+                                           outcome: success ? .success : .failure,
+                                           reason: reason)
             })
     }
 
-    private func settleCodexAppServer(taskID: UUID, success: Bool) {
+    /// Open the bookkeeping for one app-server round: its trail slice, its
+    /// watchdog, and its in-flight marker.
+    ///
+    /// The marker is what lets a quit or crash mid-turn leave a Recent row. The
+    /// turn itself cannot be re-adopted (the app-server is a child on pipes and
+    /// dies with the app), so recovery files the round as interrupted, with the
+    /// thread id as the session to resume.
+    private func beginAppServerRound(taskID: UUID, prompt: String, promptMarkerID: UUID?) {
+        appServerRounds[taskID]?.watchdog?.cancel()
+        let start = taskIndex(taskID).map { tasks[$0].log.count } ?? 0
+        let round = AppServerRound(prompt: prompt, logStartIndex: start,
+                                   promptMarkerID: promptMarkerID)
+        appServerRounds[taskID] = round
+        // The process path's 30-minute ceiling, for turns that have no process
+        // to signal: interrupt the turn and file it as failed with that reason.
+        round.watchdog = Task { @MainActor [weak self, weak round] in
+            try? await Task.sleep(nanoseconds: UInt64(Self.timeout * 1_000_000_000))
+            guard !Task.isCancelled, let self, let round,
+                  self.appServerRounds[taskID] === round else { return }
+            self.stopAppServerTurn(taskID: taskID, outcome: .failure,
+                                   reason: Self.timeoutReason)
+        }
+        if let task = tasks.first(where: { $0.id == taskID }) { refreshInFlight(task) }
+        ensureStallWatch()
+    }
+
+    /// One message delta. Deltas of separate agent messages are joined with a
+    /// paragraph break rather than run together.
+    private func applyAppServerText(_ delta: String, itemID: String?, taskID: UUID) {
+        guard let round = appServerRounds[taskID], let i = taskIndex(taskID),
+              tasks[i].isRunning else { return }
+        round.text.append(delta, itemID: itemID)
+        round.lastOutputAt = Date()
+        tasks[i].result = round.text.text
+        tasks[i].activity = "Responding"
+    }
+
+    /// One `item/started` / `item/completed`: the same work-trail rows and
+    /// changed-files count the `codex exec` parser produces, through the same
+    /// `applyProgress` every other engine uses.
+    private func applyAppServerItem(_ item: CodexAppServerItem, taskID: UUID) {
+        guard let round = appServerRounds[taskID] else { return }
+        var progress = AgentProgress()
+        let completed = item.phase == .completed
+        /// The entry this item opened, opening it now if `started` never came.
+        func entry(_ title: String) -> UUID {
+            if let id = round.openEntries[item.itemID] { return id }
+            let new = AgentLogEntry(id: UUID(), title: String(title.prefix(200)), mono: true)
+            round.openEntries[item.itemID] = new.id
+            progress.entries.append(new)
+            return new.id
+        }
+        switch item.kind {
+        case .command(let command, let output, _, let status):
+            guard !command.isEmpty else { return }
+            progress.activity = "$ " + String(command.prefix(80))
+            let id = entry("$ " + command)
+            if completed {
+                round.openEntries[item.itemID] = nil
+                progress.completedEntries.append(id)
+                let out = (output ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                if status == "declined" {
+                    progress.details.append((id, "Not approved", true))
+                } else if !out.isEmpty {
+                    progress.details.append((id, String(out.suffix(2000)), status == "failed"))
+                }
+            }
+        case .fileChange(let changes, let status):
+            for change in changes {
+                let name = (change.path as NSString).lastPathComponent
+                let verb: String
+                switch change.kind {
+                case "add": verb = "Creating "
+                case "delete": verb = "Deleting "
+                default: verb = "Editing "
+                }
+                progress.activity = verb + name
+                // Only an applied change counts toward "N files changed"; a
+                // declined or failed patch left the file as it was.
+                if completed, status != "declined", status != "failed" {
+                    progress.changedFiles.append(name)
+                    progress.entries.append(AgentLogEntry(id: UUID(), title: verb + name,
+                                                          mono: true))
+                }
+            }
+        case .webSearch(let query):
+            guard !query.isEmpty else { return }
+            progress.activity = "Searching " + String(query.prefix(60))
+            let id = entry("Searching " + query)
+            if completed {
+                round.openEntries[item.itemID] = nil
+                progress.completedEntries.append(id)
+            }
+        case .toolCall(let name, _):
+            guard !name.isEmpty else { return }
+            progress.activity = String(name.prefix(80))
+            let id = entry(name)
+            if completed {
+                round.openEntries[item.itemID] = nil
+                progress.completedEntries.append(id)
+            }
+        case .reasoning(let text):
+            progress.activity = L("agent.thinking")
+            if completed, !text.isEmpty {
+                progress.entries.append(AgentLogEntry(id: UUID(), title: text, mono: false,
+                                                      kind: .thinking))
+            }
+        case .agentMessage(let text):
+            // The streamed deltas already fill the card's text; the finished
+            // message also joins the trail as narration, as on the exec path.
+            guard completed, !text.isEmpty else { return }
+            progress.entries.append(AgentLogEntry(id: UUID(), title: text, mono: false))
+        case .other:
+            return
+        }
+        applyProgress(progress, for: taskID)
+    }
+
+    /// File the app-server round in flight on `taskID`: the app-server twin of
+    /// `settle`. Every way such a round ends comes through here: the turn
+    /// completing, the server refusing it or exiting, Stop, the watchdog, and a
+    /// licence or Agentic-mode shutdown.
+    func finishAppServerRound(taskID: UUID, outcome: Outcome, reason: String? = nil) {
         guard let i = taskIndex(taskID), tasks[i].isRunning else { return }
+        let round = appServerRounds.removeValue(forKey: taskID)
+        round?.watchdog?.cancel()
         var task = tasks[i]
-        let turnPrompt = appServerPrompts.removeValue(forKey: taskID) ?? task.prompt
+        let turnPrompt = round?.prompt ?? task.prompt
         task.finishedAt = Date()
         task.activity = nil
-        task.outcome = success ? .success : .failure
-        if !success { task.failureReason = "Codex ended before completing this turn." }
-        let answer = task.result.trimmingCharacters(in: .whitespacesAndNewlines)
-        task.exchanges.append(AgentExchange(prompt: turnPrompt,
-                                            answer: answer.isEmpty ? (success ? L("agent.done", task.engine.displayName, NotchModel.formatAgentElapsed(task.elapsed)) : task.failureReason ?? "Codex failed") : answer))
+        task.outcome = outcome
+        task.failureReason = outcome == .failure
+            ? Self.withPrivacyHint(reason ?? "Codex ended before completing this turn.",
+                                   stderr: "", folder: task.folder)
+            : nil
+        let body = task.result.trimmingCharacters(in: .whitespacesAndNewlines)
+        let answer: String
+        switch outcome {
+        case .success:
+            answer = body.isEmpty
+                ? L("agent.done", task.engine.displayName,
+                    NotchModel.formatAgentElapsed(task.elapsed))
+                : body
+        case .cancelled:
+            answer = body.isEmpty ? L("agent.cancelled") : L("agent.cancelled") + "\n" + body
+        case .failure:
+            // Labelled first, so a round that printed something and then failed
+            // (or hit the limit) never reads as a finished job.
+            let head = L("agent.failed", task.engine.displayName)
+                + (task.failureReason.map { "\n" + $0 } ?? "")
+            answer = body.isEmpty ? head : head + "\n\n" + body
+        }
+        // Same marker and trail handling as `settle`: the follow-up marker is
+        // a live placeholder only, and the round's own rows ride its exchange.
+        var roundStart = round?.logStartIndex ?? task.log.count
+        if let markerID = round?.promptMarkerID {
+            if let markerIndex = task.log.firstIndex(where: { $0.id == markerID }) {
+                task.log.remove(at: markerIndex)
+                if markerIndex < roundStart { roundStart -= 1 }
+            }
+            for exchangeIndex in task.exchanges.indices {
+                task.exchanges[exchangeIndex].log.removeAll { $0.id == markerID }
+            }
+        }
+        let roundLog = roundStart < task.log.count ? Array(task.log[roundStart...]) : []
+        task.exchanges.append(AgentExchange(prompt: turnPrompt, answer: answer, log: roundLog))
         tasks[i] = task
         onSettled?(task)
-        if success {
-            NotificationService.shared.postAgentFinished(engineName: task.engine.displayName,
-                                                          prompt: task.prompt,
-                                                          failureReason: nil,
-                                                          success: true,
-                                                          threadID: task.id)
+        guard outcome != .cancelled else {
+            // The user said stop, so nothing queued behind this turn restarts it.
+            pendingFollowUps[taskID] = nil
+            return
+        }
+        NotificationService.shared.postAgentFinished(engineName: task.engine.displayName,
+                                                      prompt: turnPrompt,
+                                                      failureReason: task.failureReason,
+                                                      success: outcome == .success,
+                                                      threadID: task.id)
+        // Follow-ups typed while this turn ran: dispatch the oldest now, the
+        // same way `settle` does for the process-backed engines.
+        if var queue = pendingFollowUps[taskID], !queue.isEmpty {
+            let next = queue.removeFirst()
+            pendingFollowUps[taskID] = queue.isEmpty ? nil : queue
+            if let i = taskIndex(taskID) {
+                beginFollowUpRound(index: i, prompt: next.prompt,
+                                   imagesJPEG: next.imagesJPEG, appendMarker: false,
+                                   existingMarkerID: next.markerID)
+            }
         }
     }
 
@@ -97,7 +286,15 @@ extension AgentTaskManager {
     /// round one's (codex `exec resume -i`; claude's stream-json vision blocks
     /// work the same under `--resume`).
     func followUp(taskID: UUID, prompt: String, imagesJPEG: [Data] = []) {
-        guard LicenseService.shared.state.allowsProductServices else { return }
+        guard LicenseService.shared.state.allowsProductServices else {
+            // The card is still on screen while running rounds finish after a
+            // license block; say why the line went nowhere instead of eating it.
+            if LicenseBlockGraceStatus.shared.isActive, let i = taskIndex(taskID) {
+                tasks[i].log.append(AgentLogEntry(
+                    id: UUID(), title: L("agent.followUp.refusedForLicense", prompt), mono: false))
+            }
+            return
+        }
         guard NotchCapabilityStore.shared.agenticModeEnabled else { return }
         guard let i = taskIndex(taskID) else {
             DiagnosticsLog.shared.record(provider: "Agent", kind: "agent-followup-dropped")
@@ -139,7 +336,16 @@ extension AgentTaskManager {
             DiagnosticsLog.shared.record(provider: "Agent/\(t.engine.displayName)",
                                          kind: t.sessionID == nil
                                             ? "agent-followup-dropped" : "agent-binary-missing")
+            // A queued line's marker is already in the trail, and a typed one
+            // has left the field: say it went nowhere rather than let it read
+            // as sent.
             pendingFollowUps[t.id] = nil
+            tasks[i].log.append(AgentLogEntry(
+                id: UUID(),
+                title: t.sessionID == nil
+                    ? L("agent.followUp.noSession")
+                    : L("agent.followUp.engineMissing", t.engine.displayName),
+                mono: false))
             return
         }
 
@@ -160,11 +366,15 @@ extension AgentTaskManager {
             markerID = existingMarkerID
         }
         tasks[i] = t
-        if t.engine == .codex {
+        // A task whose rounds run as `codex exec` processes stays on that path,
+        // and a follow-up that carries images moves the task onto it.
+        if t.engine == .codex, imagesJPEG.isEmpty, !processBackedCodexTasks.contains(t.id) {
             launchCodexAppServerContinuation(taskID: t.id, threadID: session,
-                                              prompt: prompt, effort: t.armedEffort)
+                                              prompt: prompt, effort: t.armedEffort,
+                                              promptMarkerID: markerID)
             return
         }
+        if t.engine == .codex { processBackedCodexTasks.insert(t.id) }
         launch(taskID: t.id, binary: binary, engine: t.engine, folder: t.folder,
                prompt: prompt, model: t.armedModel, effort: t.armedEffort,
                imagesJPEG: imagesJPEG, resumeSession: session,
@@ -172,17 +382,26 @@ extension AgentTaskManager {
     }
 
     private func launchCodexAppServerContinuation(taskID: UUID, threadID: String,
-                                                   prompt: String, effort: AgentEffort?) {
-        appServerPrompts[taskID] = prompt
+                                                   prompt: String, effort: AgentEffort?,
+                                                   promptMarkerID: UUID?) {
+        beginAppServerRound(taskID: taskID, prompt: prompt, promptMarkerID: promptMarkerID)
+        let folder = tasks.first(where: { $0.id == taskID })?.folder
+        if let folder, let missing = Self.missingFolderReason(folder) {
+            finishAppServerRound(taskID: taskID, outcome: .failure, reason: missing)
+            return
+        }
         CodexAppServerBridge.shared.continueTurn(
-            threadID: threadID, prompt: prompt, effort: effort,
-            onText: { [weak self] delta in
-                guard let self, let i = self.taskIndex(taskID), self.tasks[i].isRunning else { return }
-                self.tasks[i].result += delta
-                self.tasks[i].activity = "Responding"
+            threadID: threadID, folder: folder, prompt: prompt, effort: effort,
+            onText: { [weak self] delta, itemID in
+                self?.applyAppServerText(delta, itemID: itemID, taskID: taskID)
             },
-            onFinished: { [weak self] success in
-                self?.settleCodexAppServer(taskID: taskID, success: success)
+            onItem: { [weak self] item in
+                self?.applyAppServerItem(item, taskID: taskID)
+            },
+            onFinished: { [weak self] success, reason in
+                self?.finishAppServerRound(taskID: taskID,
+                                           outcome: success ? .success : .failure,
+                                           reason: reason)
             })
     }
 
@@ -215,6 +434,7 @@ extension AgentTaskManager {
         let markerID = UUID()
         t.log.append(AgentLogEntry(id: markerID, title: "› " + prompt, mono: false))
         tasks.append(t)
+        if engine == .codex { processBackedCodexTasks.insert(taskID) }
         launch(taskID: taskID, binary: binary, engine: engine, folder: folder,
                prompt: prompt, model: nil, effort: nil,
                imagesJPEG: imagesJPEG, resumeSession: session,
@@ -271,6 +491,8 @@ extension AgentTaskManager {
     /// to hand the *next* press on to whatever comes after stopping.
     @discardableResult
     func cancel(taskID: UUID) -> Bool {
+        // A Codex turn on the shared app-server has no process of its own to signal.
+        if runs[taskID] == nil { return cancelAppServerTurn(taskID: taskID) }
         guard let run = runs[taskID],
               tasks.first(where: { $0.id == taskID })?.isRunning == true,
               !run.cancelRequested else { return false }
@@ -285,6 +507,29 @@ extension AgentTaskManager {
         return true
     }
 
+    /// Stop a Codex turn that runs on the shared app-server: ask the server to
+    /// interrupt it (best effort), then settle the task as cancelled here so the
+    /// card never depends on the server answering.
+    private func cancelAppServerTurn(taskID: UUID) -> Bool {
+        stopAppServerTurn(taskID: taskID, outcome: .cancelled, reason: nil)
+    }
+
+    /// End a Codex app-server turn from this side — Stop, or the watchdog. The
+    /// interrupt is best effort; the task settles here either way, so the card
+    /// never depends on the server answering.
+    @discardableResult
+    func stopAppServerTurn(taskID: UUID, outcome: Outcome, reason: String?) -> Bool {
+        guard let i = taskIndex(taskID), tasks[i].isRunning,
+              tasks[i].engine == .codex, runs[taskID] == nil else { return false }
+        if let threadID = tasks[i].sessionID {
+            CodexAppServerBridge.shared.interruptTurn(threadID: threadID)
+            CodexAppServerBridge.shared.abandonTurn(threadID: threadID)
+            CodexAppServerBridge.shared.dropApprovals(threadID: threadID)
+        }
+        finishAppServerRound(taskID: taskID, outcome: outcome, reason: reason)
+        return true
+    }
+
     /// Cancel all app-owned work when product entitlement is lost. CLI process
     /// runs settle through their normal termination handlers; app-server turns
     /// have no `RunState`, so they are settled synchronously before the shared
@@ -292,6 +537,19 @@ extension AgentTaskManager {
     /// no completion race can launch another round.
     func suspendForLicenseBlock() {
         suspendAgentRuntime()
+    }
+
+    /// The first step of a license block while rounds are still running (see
+    /// `LicenseBlockGrace`): the running rounds may finish, but a line queued
+    /// behind one would start a new round, so it is dropped now. Its marker
+    /// stays in the trail with a note, so the instruction is not silently lost.
+    func dropQueuedFollowUpsForLicenseBlock() {
+        for (taskID, queued) in pendingFollowUps where !queued.isEmpty {
+            guard let i = taskIndex(taskID) else { continue }
+            tasks[i].log.append(AgentLogEntry(id: UUID(), title: L("agent.followUp.droppedForLicense"),
+                                              mono: false))
+        }
+        pendingFollowUps.removeAll()
     }
 
     /// Agentic mode is a complete opt-out from app-owned agents and approval
@@ -303,34 +561,14 @@ extension AgentTaskManager {
 
     private func suspendAgentRuntime() {
         pendingFollowUps.removeAll()
-        externalMonitorTimer?.invalidate()
-        externalMonitorTimer = nil
-        externalTrackedTools.removeAll()
-        externalApprovals = []
-
         let processTaskIDs = Array(runs.keys)
         for id in processTaskIDs { cancel(taskID: id) }
 
-        let appServerIndices = tasks.indices.filter {
-            tasks[$0].isRunning && runs[tasks[$0].id] == nil
-        }
-        for index in appServerIndices {
-            var task = tasks[index]
-            let prompt = appServerPrompts.removeValue(forKey: task.id) ?? task.prompt
-            task.finishedAt = Date()
-            task.activity = nil
-            task.outcome = .cancelled
-            task.failureReason = nil
-            task.activePermissionTool = nil
-            task.activePermissionEntryID = nil
-            task.activePermissionStartedAt = nil
-            let partial = task.result.trimmingCharacters(in: .whitespacesAndNewlines)
-            let answer = partial.isEmpty
-                ? L("agent.cancelled")
-                : L("agent.cancelled") + "\n" + partial
-            task.exchanges.append(AgentExchange(prompt: prompt, answer: answer))
-            tasks[index] = task
-            onSettled?(task)
+        let appServerTaskIDs = tasks.filter {
+            $0.isRunning && runs[$0.id] == nil
+        }.map(\.id)
+        for id in appServerTaskIDs {
+            finishAppServerRound(taskID: id, outcome: .cancelled)
         }
         CodexAppServerBridge.shared.shutdownForLicenseBlock()
         ClaudeHookBridge.shared.shutdownForLicenseBlock()
@@ -351,6 +589,9 @@ extension AgentTaskManager {
     @discardableResult
     func interrupt(taskID: UUID, prompt: String, imagesJPEG: [Data] = []) -> Bool {
         guard LicenseService.shared.state.allowsProductServices else { return false }
+        if interruptAppServerTurn(taskID: taskID, prompt: prompt, imagesJPEG: imagesJPEG) {
+            return true
+        }
         guard let i = taskIndex(taskID), tasks[i].isRunning,
               let run = runs[taskID], tasks[i].sessionID != nil else {
             followUp(taskID: taskID, prompt: prompt, imagesJPEG: imagesJPEG)
@@ -362,12 +603,39 @@ extension AgentTaskManager {
         return true
     }
 
+    /// The app-server half of `interrupt`: a Codex turn on the shared
+    /// app-server has no process to kill, so the turn is interrupted on the
+    /// server, filed as cancelled like any stopped round, and the new line opens
+    /// the next round on the same thread right away (the bridge starts it once
+    /// the interrupted turn has ended). Anything queued behind it stays queued,
+    /// as on the process path. False when there is no such turn to stop, and
+    /// the caller queues the line instead.
+    private func interruptAppServerTurn(taskID: UUID, prompt: String, imagesJPEG: [Data]) -> Bool {
+        guard runs[taskID] == nil, appServerRounds[taskID] != nil,
+              let i = taskIndex(taskID), tasks[i].isRunning, tasks[i].engine == .codex,
+              let threadID = tasks[i].sessionID,
+              CodexAppServerBridge.shared.hasActiveTurn(threadID: threadID) else { return false }
+        let queued = pendingFollowUps[taskID]
+        guard stopAppServerTurn(taskID: taskID, outcome: .cancelled, reason: nil),
+              let index = taskIndex(taskID) else { return false }
+        // The cancel cleared the queue; an interrupt keeps it.
+        pendingFollowUps[taskID] = queued
+        beginFollowUpRound(index: index, prompt: prompt, imagesJPEG: imagesJPEG,
+                           appendMarker: true, existingMarkerID: nil)
+        return true
+    }
+
     /// Dismiss one finished task's card. Never clears a running task. Any
     /// follow-ups still queued go with it — their task can no longer settle.
     func dismissFinished(taskID: UUID) {
         guard let i = taskIndex(taskID), !tasks[i].isRunning else { return }
+        let session = tasks[i].sessionID
         tasks.remove(at: i)
+        // The card hid this run's roster row; markers its approvals or goals
+        // left would now show as a stray "Working" row.
+        if let session { AgentSessionActivityStore.shared.forgetMarkers(sessionID: session) }
         pendingFollowUps[taskID] = nil
+        processBackedCodexTasks.remove(taskID)
     }
 
     /// Clear only successfully completed work from the roster. Failed,
@@ -383,44 +651,5 @@ extension AgentTaskManager {
     func openFolder(taskID: UUID) {
         guard let folder = tasks.first(where: { $0.id == taskID })?.folder else { return }
         NSWorkspace.shared.open(folder)
-    }
-
-    /// NotchFlow intentionally sends permission handling back to the terminal
-    /// rather than attempting to answer an agent's approval request itself.
-    /// Open Terminal in the run's working directory so the relevant session is
-    /// immediately discoverable without changing the run's approval state.
-    func openTerminalForPermission(taskID: UUID) {
-        guard let task = tasks.first(where: { $0.id == taskID }) else { return }
-        let escapedPath = task.folder.path
-            .replacingOccurrences(of: "\\", with: "\\\\")
-            .replacingOccurrences(of: "\"", with: "\\\"")
-        let source = "tell application \"Terminal\"\nactivate\ndo script \"cd \\\"\(escapedPath)\\\"\"\nend tell"
-        var error: NSDictionary?
-        NSAppleScript(source: source)?.executeAndReturnError(&error)
-        if error != nil, let terminal = NSWorkspace.shared.urlForApplication(
-            withBundleIdentifier: "com.apple.Terminal") {
-            NSWorkspace.shared.open(terminal)
-        }
-    }
-
-    /// Focus the user-owned Terminal process that is waiting for this external
-    /// session's answer. If Terminal is not open, start it in the session's
-    /// working folder; no approval is ever sent by NotchFlow.
-    func openTerminalForExternalApproval(_ approval: ExternalApproval) {
-        if let terminal = NSRunningApplication.runningApplications(
-            withBundleIdentifier: "com.apple.Terminal").first {
-            terminal.activate(options: [.activateIgnoringOtherApps])
-            return
-        }
-        let escapedPath = approval.folder.path
-            .replacingOccurrences(of: "\\", with: "\\\\")
-            .replacingOccurrences(of: "\"", with: "\\\"")
-        let source = "tell application \"Terminal\"\nactivate\ndo script \"cd \\\"\(escapedPath)\\\"\"\nend tell"
-        var error: NSDictionary?
-        NSAppleScript(source: source)?.executeAndReturnError(&error)
-        if error != nil, let terminal = NSWorkspace.shared.urlForApplication(
-            withBundleIdentifier: "com.apple.Terminal") {
-            NSWorkspace.shared.open(terminal)
-        }
     }
 }

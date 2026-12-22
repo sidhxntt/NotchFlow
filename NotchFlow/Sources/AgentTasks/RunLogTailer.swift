@@ -26,13 +26,20 @@ final class RunLogTailer: @unchecked Sendable {
 
     deinit { timer.cancel() }
 
-    /// Runs on `queue`. `availableData` on a regular file returns what sits
-    /// between the current offset and EOF — empty (without blocking) when
-    /// nothing new arrived.
+    /// The most one read takes. A re-adopted run replays its log from offset
+    /// zero, and a chatty run's log can be hundreds of megabytes: reading it in
+    /// one gulp held all of it in memory and handed the parser (and then the
+    /// main thread) one enormous batch. In slices, the card catches up over a
+    /// few ticks instead.
+    static let chunkSize = 4 * 1_048_576
+
+    /// Runs on `queue`. Reads at most one chunk from the current offset —
+    /// empty (without blocking) when nothing new arrived.
     private func poll() {
         guard !finished, let handle else { return }
-        let data = handle.availableData
-        if !data.isEmpty { onData(data) }
+        guard let data = try? handle.read(upToCount: Self.chunkSize), !data.isEmpty
+        else { return }
+        onData(data)
     }
 
     /// Stop polling and synchronously drain the rest of the file. Idempotent;
@@ -43,9 +50,7 @@ final class RunLogTailer: @unchecked Sendable {
             guard !finished else { return }
             finished = true
             guard let handle else { return }
-            while true {
-                let data = handle.availableData
-                guard !data.isEmpty else { break }
+            while let data = try? handle.read(upToCount: Self.chunkSize), !data.isEmpty {
                 onData(data)
             }
             try? handle.close()

@@ -109,6 +109,13 @@ final class SystemUtilityServiceTests: XCTestCase {
         XCTAssertNil(BatteryDetails(health: nil, cycleCount: nil, maximumCapacityPercent: nil, estimatedMinutes: nil).estimatedTimeLabel)
     }
 
+    /// On AC power with the battery full (or held by optimized charging) macOS
+    /// reports 0 minutes; -1 while it is still estimating. Neither is a time.
+    func testBatteryDetailsHidesZeroAndUnknownEstimates() {
+        XCTAssertNil(BatteryDetails(health: nil, cycleCount: nil, maximumCapacityPercent: nil, estimatedMinutes: 0).estimatedTimeLabel)
+        XCTAssertNil(BatteryDetails(health: nil, cycleCount: nil, maximumCapacityPercent: nil, estimatedMinutes: -1).estimatedTimeLabel)
+    }
+
     func testHealthyBatteryRegistryStatusShowsNormal() {
         XCTAssertEqual(SystemUtilityService.batteryHealthLabel(permanentFailureStatus: 0), "Normal")
         XCTAssertEqual(SystemUtilityService.batteryHealthLabel(permanentFailureStatus: 1), "Service Recommended")

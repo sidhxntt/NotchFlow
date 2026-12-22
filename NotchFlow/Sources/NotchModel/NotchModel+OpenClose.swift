@@ -142,7 +142,12 @@ extension NotchModel {
     /// `velocity` is the cursor's approach vector (zero for non-hover opens);
     /// it must land before `open` so the island's animation reads it fresh.
     func openPanel(on display: CGDirectDisplayID?, velocity: CGVector = .zero) {
-        guard LicenseService.shared.state.allowsProductServices else {
+        // While rounds that were running at a license block finish, the panel
+        // still opens so their cards and approval prompts can be seen and
+        // answered. Nothing new starts from it: every submit path reads the
+        // license state itself (see `LicenseBlockGrace`).
+        guard LicenseService.shared.state.allowsProductServices
+                || LicenseBlockGraceStatus.shared.isActive else {
             openRestrictedLicenseSettings()
             return
         }
@@ -177,6 +182,9 @@ extension NotchModel {
             // programmatic opens (settings / What's New), which can
             // fire without the cursor on the island.
             Haptics.alignment()
+            // Opening the notch is how the user acknowledges a finished focus or
+            // break block, which otherwise stays on the resting shoulders.
+            FocusTimerStore.shared.acknowledgeTransition()
             pasteboardChangeCountAtOpen = pasteboardChangeCountAtRest
             if mode == .idle, turns.isEmpty, let round = inFlightRounds.last {
                 // A round is still streaming in the background — the busy
@@ -235,7 +243,8 @@ extension NotchModel {
     /// through `openPanel` (idle prompt, clipboard baseline preserved) on the open
     /// edge and a hard `fullClose` on the close edge — no hover required.
     func toggleSummon(on display: CGDirectDisplayID?) {
-        guard LicenseService.shared.state.allowsProductServices else {
+        guard LicenseService.shared.state.allowsProductServices
+                || LicenseBlockGraceStatus.shared.isActive else {
             openRestrictedLicenseSettings()
             return
         }
@@ -262,6 +271,15 @@ extension NotchModel {
     private func openRestrictedLicenseSettings() {
         settingsSection = InlineSettingsView.Section.about.rawValue
         NotificationCenter.default.post(name: .openSettingsRequested, object: nil)
+    }
+
+    /// A submit refused because the license is blocked while earlier rounds
+    /// finish: the panel is open, so a silent no-op would look like a broken
+    /// Return key. Settings → About carries the explanation and the way back.
+    /// The typed text stays in the field.
+    func explainLicenseBlockForNewWork() {
+        guard LicenseBlockGraceStatus.shared.isActive else { return }
+        openRestrictedLicenseSettings()
     }
 
     /// Open the panel straight into the "What's New" release notes — the path ⌘↵,
@@ -421,10 +439,13 @@ extension NotchModel {
             return
         }
         let sinceEdit = Date().timeIntervalSince(lastEditAt)
-        if sinceEdit < Self.typingGrace {
+        if sinceEdit < Self.typingGrace || PromptField.keyWindowHasMarkedText {
+            // A live input-method composition is typing too, even though marked
+            // text never reaches `text` until it commits: folding now would end
+            // the field's editing and could drop the half-composed word (INP-04).
             armLeaveWatch(LeaveWatch(display: display, sequenced: sequenced,
                                      armedMouse: mouse, movedOut: true),
-                          after: Self.typingGrace - sinceEdit)
+                          after: max(0.35, Self.typingGrace - sinceEdit))
             return
         }
         // Route through the two-beat dissolve so the content fades before the
@@ -462,10 +483,10 @@ extension NotchModel {
             return
         }
         let sinceEdit = Date().timeIntervalSince(lastEditAt)
-        if sinceEdit < Self.typingGrace {
+        if sinceEdit < Self.typingGrace || PromptField.keyWindowHasMarkedText {
             var held = watch
             held.movedOut = true
-            armLeaveWatch(held, after: Self.typingGrace - sinceEdit)
+            armLeaveWatch(held, after: max(0.35, Self.typingGrace - sinceEdit))
             return
         }
         leaveWatch = nil
@@ -533,6 +554,9 @@ extension NotchModel {
         // supersede-cancel can't reach the detached round.
         task = nil
         open = false
+        // After `open`, never before: cleared while still open, the open
+        // observer would take the keyboard just as the panel goes away.
+        keyboardDeferredForApproval = false
         // The two-beat close has landed (or this was a direct hard close): the shell
         // is retracting now, so drop the dissolve flag. Clearing it here also disarms
         // any in-flight `beginClose` timer — its `guard self.closing` then no-ops.
@@ -547,6 +571,11 @@ extension NotchModel {
         mode = .idle
         isAnswerPinned = false
         utilityOverlayPresented = false
+        // The Devices overlay stops its camera preview when it disappears, but a
+        // panel that folds away can keep the overlay mounted. Closing is the one
+        // moment the preview can never be wanted, so turn the camera off here too
+        // (UTL-06) — also cancelling a start still waiting on its prompt.
+        UtilityCapabilityService.shared.stopWebcam()
         fromPromptShortcut = false
         promptShortcutContext = nil
         clearSelectionContext()

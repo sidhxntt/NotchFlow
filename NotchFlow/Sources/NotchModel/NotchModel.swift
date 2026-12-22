@@ -161,12 +161,19 @@ final class NotchModel: ObservableObject {
         /// records filed before the trail was persisted.
         var agentLog: [AgentLogEntry]? = nil
 
+        /// When this turn was created — what Stats buckets the message on, so a
+        /// follow-up a week later doesn't move the whole thread to that day.
+        /// `nil` on turns saved before this existed; those fall back to their
+        /// row's `t`.
+        var createdAt: Date? = nil
+
         init(id: UUID = UUID(), role: String, text: String,
              streaming: Bool = false, usedClipboard: Bool = false,
-             hidesUserBubble: Bool = false) {
+             hidesUserBubble: Bool = false, createdAt: Date? = Date()) {
             self.id = id; self.role = role; self.text = text
             self.streaming = streaming; self.usedClipboard = usedClipboard
             self.hidesUserBubble = hidesUserBubble
+            self.createdAt = createdAt
         }
 
         // Same defensive decode as `HistoryItem` (see the long note there): turns
@@ -176,7 +183,7 @@ final class NotchModel: ObservableObject {
         // it. `decodeIfPresent` + defaults is what keeps old saved conversations
         // loadable. `role`/`text` are required — every saved turn has them.
         // `toolActivity` is deliberately absent: it's runtime-only UI state.
-        enum CodingKeys: String, CodingKey { case id, role, text, streaming, hidesUserBubble, usedClipboard, sources, isError, regenModel, answerModel, imageFiles, isAgent, agentLog }
+        enum CodingKeys: String, CodingKey { case id, role, text, streaming, hidesUserBubble, usedClipboard, sources, isError, regenModel, answerModel, imageFiles, isAgent, agentLog, createdAt }
 
         init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -193,6 +200,7 @@ final class NotchModel: ObservableObject {
             imageFiles   = try c.decodeIfPresent([String].self, forKey: .imageFiles) ?? []
             isAgent      = try c.decodeIfPresent(Bool.self, forKey: .isAgent) ?? false
             agentLog     = try c.decodeIfPresent([AgentLogEntry].self, forKey: .agentLog)
+            createdAt    = try c.decodeIfPresent(Date.self, forKey: .createdAt)
         }
     }
 
@@ -309,9 +317,11 @@ final class NotchModel: ObservableObject {
         /// bubble for it.
         var conversation: [Turn] {
             guard source.isThread else { return [] }
+            // Rebuilt turns are as old as the row they came from, not as new
+            // as the moment it was reopened.
             return turns ?? [
-                Turn(role: "user", text: q),
-                Turn(role: "assistant", text: a),
+                Turn(role: "user", text: q, createdAt: t),
+                Turn(role: "assistant", text: a, createdAt: t),
             ]
         }
 
@@ -470,6 +480,18 @@ final class NotchModel: ObservableObject {
     /// merely because the pointer is outside the notch when the callback arrives.
     /// Esc remains a deliberate close; this only gates hover-driven collapse.
     @Published var directApprovalPending = false
+
+    /// The panel is open because an approval arrived, not because the user came
+    /// to it, so it shows the card without taking the keyboard.
+    ///
+    /// An ordinary open makes the panel key and activates the app (see the
+    /// open observer in `AppDelegate`). Doing that for an approval would pull
+    /// the keyboard out of whatever the user is typing in: the next keystrokes
+    /// would land in the notch's prompt, and Return would submit them. The
+    /// keyboard is handed over only when the pointer really moves onto the
+    /// panel (`hoverEntered`); a click on a card needs no keyboard at all.
+    /// Cleared on close.
+    @Published var keyboardDeferredForApproval = false
 
     /// A utility overlay (Pomodoro / Quick note / Reminder) is on screen. It does
     /// NOT hold the panel open — the overlay folds on leave like every other
@@ -649,7 +671,10 @@ final class NotchModel: ObservableObject {
     /// by the compose row's model chip — picking a model picks its engine.
     @Published var agentArmedEngine: AgentEngine =
         AgentEngine.storedPreference ?? .codex {
-        didSet { AgentEngine.rememberPreference(agentArmedEngine) }
+        didSet {
+            AgentEngine.rememberPreference(agentArmedEngine)
+            dropAgentImagesTheEngineCannotTake()
+        }
     }
 
     /// The armed run's explicit model pick — a flag value from the armed
@@ -674,6 +699,11 @@ final class NotchModel: ObservableObject {
     /// via `--input-format stream-json`). Session-only, cleared when the compose
     /// exits — an attachment belongs to the task being written, not the mode.
     @Published var agentComposeImages: [NSImage] = []
+
+    /// A one-line notice in the agent compose, in place of the engine's
+    /// authority line: why attached images were removed, or why a task did not
+    /// start. Cleared by the next edit to the task text.
+    @Published var agentComposeNotice: String? = nil
 
     /// Images explicitly ⌘V-pasted into an ordinary Ask. Kept separate from the
     /// system clipboard: copying an image never changes the UI or silently sends
@@ -807,6 +837,9 @@ final class NotchModel: ObservableObject {
     @Published var text = "" {      // current input (idle prompt or follow-up)
         didSet {
             let empty = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            // An agent compose notice answers the last thing that happened;
+            // writing the task again moves past it.
+            if agentComposeNotice != nil, text != oldValue, !empty { agentComposeNotice = nil }
             // Deleting the hand-typed sigil retires its little explanation beside
             // the caret — but NOT the mode it pinned. The pin is sticky now (see
             // `manualPanelOverride`); switching back is Tab's job, or the pill's.
@@ -1075,7 +1108,16 @@ final class NotchModel: ObservableObject {
     /// True while a note write is in flight (the AppleScript runs off-thread and
     /// the first one waits on the TCC prompt), so the record view can show a quiet
     /// "Saving…" cue instead of looking like nothing happened on Enter.
-    @Published var noteSaving = false
+    @Published var noteSaving = false {
+        didSet { if !noteSaving { noteSavingDetail = nil } }
+    }
+    /// A longer "Saving…" for a Notes write that has been waiting a while — almost
+    /// always the first-run Automation prompt sitting unanswered behind another
+    /// window (CAP-01). Cleared with `noteSaving`.
+    @Published var noteSavingDetail: String? = nil
+
+    /// The cue line every save surface shows while a write is in flight.
+    var noteSavingCue: String { noteSavingDetail ?? L("input.saving") }
 
     /// Monotonic id for the *current* capture write (XII-117). `submitNote` /
     /// `submitReminder` bump this and capture the new value; their async callback
@@ -1563,16 +1605,20 @@ final class NotchModel: ObservableObject {
     var senseClip: String?
     /// When the current hint appeared (the `senseMinReaction` anchor).
     var senseHintShownAt: Date?
+    /// Whether the resting notch is actually drawing the copy-sense strip, as
+    /// ContentView resolved it. Music, agent work or Live activity off can hold
+    /// the slot, and a re-copy must never file a hint nobody could see. A hint
+    /// that comes into view only now is timed from now.
+    var senseHintVisible = false {
+        didSet {
+            if senseHintVisible, !oldValue, case .hinting = clipboardSense { senseHintShownAt = Date() }
+        }
+    }
     /// The clip a sense confirm has (or is currently) filing — suppresses both a
     /// re-hint and the in-panel capture chip for the same text, so one copied line
     /// can't be filed twice. Cleared if the write fails (the chip then returns as
     /// the retry path — the text is still safe in the clipboard).
     var senseCapturedClip: String?
-    /// True once a read was attempted while the system's pasteboard-privacy state
-    /// is `ask`/`default` (macOS 15.4+). One attempt lets the system surface its
-    /// access alert so the user can decide; after that the watcher stays quiet
-    /// until Settings says always-allow, instead of prompting on every copy.
-    var senseAskAttempted = false
 
     // MARK: - Agent to Codex (XII: agent-to-Codex)
 
@@ -1587,18 +1633,36 @@ final class NotchModel: ObservableObject {
     /// means "the selected provider", which is every regenerate-with pick.
     var regenOverrideProvider: Provider?
 
+    /// The pinned backend each pinned answer ran on (a prompt shortcut's pin or a
+    /// "regenerate with" pick), keyed by answer turn id. Retry and Regenerate read
+    /// it so a pinned round re-runs on its pin. In memory only.
+    var roundPins: [UUID: ModelPin] = [:]
+
     /// Shared tail of retry/regenerate: drop the newest Q/A pair, lift the question
     /// back into the input, and re-run `submit()` so a fresh answer streams into a
     /// clean pair. No-op when there's no question to re-run. A non-nil `model` runs
     /// this one regeneration on that model only (XII-135).
+    ///
+    /// The re-run is the same question, so it keeps what the question carried:
+    /// its images, its hidden bubble (a prompt shortcut's envelope), the pinned
+    /// backend it ran on, and, for a thread's first question, the thread id, so
+    /// the round replaces its Recent row instead of adding a duplicate.
     func resubmitLastQuestion(model: String? = nil) {
         guard let lastUser = turns.last(where: { $0.role == "user" }) else { return }
         let question = lastUser.text
+        let previousAnswerID = turns.last?.role == "assistant" ? turns.last?.id : nil
         if turns.last?.role == "assistant" { turns.removeLast() }
         if turns.last?.role == "user" { turns.removeLast() }
-        regenOverrideModel = model
+        let previousPin = previousAnswerID.flatMap { roundPins.removeValue(forKey: $0) }
+        if let model {
+            // A "regenerate with" pick names one of the selected provider's models.
+            armModelPin(ModelPin(provider: APIKeyStore.selectedProvider, model: model))
+        } else {
+            armModelPin(previousPin)
+        }
+        askComposeImages = lastUser.imageFiles.compactMap { Self.historyImage(named: $0) }
         text = question
-        submit()
+        submit(hideUserBubble: lastUser.hidesUserBubble, keepThreadID: turns.isEmpty)
     }
 
     // MARK: - History images
@@ -1609,6 +1673,9 @@ final class NotchModel: ObservableObject {
     /// merge would replace the whole archive with them.
     var historyLoaded = false
     var historySaveDeferred = false
+    /// `saveHistoryNow` callers that arrived before the load. They are answered
+    /// only once the merged archive has really been written.
+    var deferredHistorySaveWaiters: [@Sendable (Bool) -> Void] = []
     /// A Chat clear can race the launch-time history read. Once armed, it owns only
     /// Ask / Notes / Reminders rows at or after its cutoff; Agent remains intact.
     var chatHistoryClearedBeforeLoad: Date?

@@ -104,6 +104,19 @@ public enum ClaudeTranscriptStatus {
         }.first
     }
 
+    /// The session's current permission mode, from the newest
+    /// `{"type":"permission-mode","permissionMode":…}` record. Claude Code
+    /// writes one at the start of every turn and on every Shift+Tab change, so
+    /// the newest one is the mode the session is in now.
+    public static func permissionMode(in entries: [[String: Any]]) -> String? {
+        for item in entries.reversed() where item["type"] as? String == "permission-mode" {
+            if let mode = nonEmpty(item["permissionMode"]) ?? nonEmpty(item["permission_mode"]) {
+                return mode
+            }
+        }
+        return nil
+    }
+
     /// The plan the session is presenting, from the newest `ExitPlanMode` call.
     ///
     /// The marker hook cannot supply this — it reads `command`/`file_path`/
@@ -276,15 +289,34 @@ public struct CodexSessionIdentity: Equatable, Sendable {
     public let id: String
     public let parentID: String?
     public let isSubagent: Bool
+    /// An auto-review (guardian) thread Codex spawns to judge one approval:
+    /// a child for grouping approvals, but not work the user delegated, so it
+    /// does not count toward the session's sub-agent badge.
+    public let isApprovalReviewer: Bool
 
-    public init(id: String, parentID: String?, isSubagent: Bool) {
+    public init(id: String, parentID: String?, isSubagent: Bool, isApprovalReviewer: Bool = false) {
         self.id = id
         self.parentID = parentID
         self.isSubagent = isSubagent
+        self.isApprovalReviewer = isApprovalReviewer
     }
 }
 
 public enum CodexTranscriptStatus {
+
+    /// Who reviews this session's approval requests, from the newest
+    /// `turn_context` record (`user`, `auto_review` or `guardian_subagent`).
+    /// Codex writes one per turn, so a mid-session `/approvals` change shows up
+    /// on the next turn.
+    public static func approvalsReviewer(in entries: [[String: Any]]) -> String? {
+        for item in entries.reversed() where item["type"] as? String == "turn_context" {
+            if let payload = item["payload"] as? [String: Any],
+               let reviewer = nonEmpty(payload["approvals_reviewer"]) {
+                return reviewer
+            }
+        }
+        return nil
+    }
 
     /// The newest goal update is authoritative. Codex writes a full goal object
     /// each time its lifecycle changes, so there is no need to infer completion
@@ -334,7 +366,13 @@ public enum CodexTranscriptStatus {
             ?? (spawn?["thread_spawn"] as? [String: Any]).flatMap { nonEmpty($0["parent_thread_id"]) }
             ?? (isSubagent ? nonEmpty(meta["session_id"]).flatMap { $0 == id ? nil : $0 } : nil)
 
-        return CodexSessionIdentity(id: id, parentID: parentID, isSubagent: isSubagent)
+        // Auto-review writes `source: {"subagent": {"other": "guardian"}}` and
+        // `thread_source: "guardian_review"`.
+        let isReviewer = nonEmpty(meta["thread_source"]) == "guardian_review"
+            || nonEmpty(spawn?["other"]) == "guardian"
+
+        return CodexSessionIdentity(id: id, parentID: parentID, isSubagent: isSubagent,
+                                    isApprovalReviewer: isReviewer)
     }
 
     private static func nonEmpty(_ value: Any?) -> String? {

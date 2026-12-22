@@ -81,10 +81,13 @@ enum APIKeyStore {
     }
 
     /// Save (or clear, when empty) the user's key for `provider` in Keychain.
-    static func save(_ key: String, for provider: Provider) {
+    /// Returns whether the Keychain accepted the change, so Settings never says
+    /// "Saved" (or "removed") for a write that didn't happen.
+    @discardableResult
+    static func save(_ key: String, for provider: Provider) -> Bool {
         let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { delete(provider); return }
-        _ = writeSecret(trimmed, forKey: defaultsKey(for: provider))
+        guard !trimmed.isEmpty else { return delete(provider) }
+        return writeSecret(trimmed, forKey: defaultsKey(for: provider))
     }
 
     // MARK: - Auxiliary (non-provider) service keys
@@ -125,13 +128,14 @@ enum APIKeyStore {
     static var exaActive: Bool { currentExaKey() != nil }
 
     /// Save (or clear, when empty) the user's Exa key in Keychain.
-    static func saveExaKey(_ key: String) {
+    /// Returns whether the Keychain accepted the change.
+    @discardableResult
+    static func saveExaKey(_ key: String) -> Bool {
         let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty {
-            _ = deleteSecret(forKey: exaDefaultsKey)
-        } else {
-            _ = writeSecret(trimmed, forKey: exaDefaultsKey)
+            return deleteSecret(forKey: exaDefaultsKey)
         }
+        return writeSecret(trimmed, forKey: exaDefaultsKey)
     }
 
     // Keenable is an optional standalone search backend (`KeenableSearchProvider`).
@@ -142,7 +146,8 @@ enum APIKeyStore {
     private static let keenableEnvVar = "KEENABLE_API_KEY"
 
     /// The effective Keenable key right now: `KEENABLE_API_KEY` env var → stored
-    /// entry. `nil` when neither is set — then Keenable runs on its key-free tier.
+    /// entry. `nil` when neither is set — then Keenable is inactive (its HTTP API
+    /// has no key-free tier) and the provider's own search runs instead.
     static func currentKeenableKey() -> String? {
         if let env = ProcessInfo.processInfo.environment[keenableEnvVar],
            !env.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -166,13 +171,14 @@ enum APIKeyStore {
     }
 
     /// Save (or clear, when empty) the user's Keenable key in Keychain.
-    static func saveKeenableKey(_ key: String) {
+    /// Returns whether the Keychain accepted the change.
+    @discardableResult
+    static func saveKeenableKey(_ key: String) -> Bool {
         let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty {
-            _ = deleteSecret(forKey: keenableDefaultsKey)
-        } else {
-            _ = writeSecret(trimmed, forKey: keenableDefaultsKey)
+            return deleteSecret(forKey: keenableDefaultsKey)
         }
+        return writeSecret(trimmed, forKey: keenableDefaultsKey)
     }
 
     /// Whether Keenable search is active (a key is available from env or Settings).
@@ -205,13 +211,14 @@ enum APIKeyStore {
         return env?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
     }
 
-    static func saveAnySearchKey(_ key: String) {
+    /// Returns whether the Keychain accepted the change.
+    @discardableResult
+    static func saveAnySearchKey(_ key: String) -> Bool {
         let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty {
-            _ = deleteSecret(forKey: anySearchDefaultsKey)
-        } else {
-            _ = writeSecret(trimmed, forKey: anySearchDefaultsKey)
+            return deleteSecret(forKey: anySearchDefaultsKey)
         }
+        return writeSecret(trimmed, forKey: anySearchDefaultsKey)
     }
 
     /// Which web-search backend the user picks. Like the model picker, you choose
@@ -363,8 +370,9 @@ enum APIKeyStore {
         return key
     }
 
-    private static func delete(_ provider: Provider) {
-        _ = deleteSecret(forKey: defaultsKey(for: provider))
+    @discardableResult
+    private static func delete(_ provider: Provider) -> Bool {
+        deleteSecret(forKey: defaultsKey(for: provider))
     }
 
     private static func readSecret(forKey key: String) -> String? {
@@ -460,14 +468,21 @@ enum CustomProvider {
     ///   `http://localhost:11434`              → `…:11434/v1/chat/completions`
     ///   `http://localhost:1234/v1`            → `…/v1/chat/completions`
     ///   `https://host/v1/chat/completions`    → unchanged
-    /// A scheme-less host gets `https://`. `nil` when nothing usable is stored —
-    /// the provider then reads as unconfigured everywhere.
+    /// A scheme-less host gets `https://`, except one on this Mac or the local
+    /// network (`localhost:11434`, `192.168.1.20:1234`, `[::1]:8080`, a bare
+    /// `nas` name), which gets `http://` (SET-06): Ollama and LM Studio serve
+    /// plain HTTP, and guessing TLS there only produced an SSL error that hid
+    /// the real fix. `nil` when nothing usable is stored — the provider then
+    /// reads as unconfigured everywhere.
     static var chatEndpoint: URL? { normalized(baseURL) }
 
     static func normalized(_ raw: String) -> URL? {
         var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !s.isEmpty else { return nil }
-        if !s.contains("://") { s = "https://" + s }
+        if !s.contains("://") {
+            let local = URL(string: "http://" + s).map { ReadPageTool.isLocalOrPrivateHost($0.host) } ?? false
+            s = (local ? "http://" : "https://") + s
+        }
         while s.hasSuffix("/") { s.removeLast() }
         guard let url = URL(string: s), let host = url.host, !host.isEmpty,
               let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https"

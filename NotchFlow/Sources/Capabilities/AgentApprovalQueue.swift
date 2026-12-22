@@ -53,6 +53,11 @@ public struct AgentApproval: Equatable, Identifiable, Sendable {
     /// request detail so the compact UI can show only its final folder name.
     public let workingDirectory: String?
     public let source: AgentApprovalSource
+    /// The exact text being authorized — a shell command with its line breaks
+    /// intact, a file path, a URL — when the transport supplies one. `title` is
+    /// a one-line label and folds whitespace, which hides a command separator;
+    /// the card draws this instead, through `ApprovalDisplayText`.
+    public let requestText: String?
 
     /// `source` defaults to `.codex` only so `CodexAppServerBridge`, which
     /// predates this generalisation, still constructs these unchanged. New
@@ -60,7 +65,8 @@ public struct AgentApproval: Equatable, Identifiable, Sendable {
     public init(id: String, threadID: String, itemID: String, title: String,
                 detail: String? = nil, workingDirectory: String? = nil,
                 source: AgentApprovalSource = .codex,
-                sessionGroupID: String? = nil) {
+                sessionGroupID: String? = nil,
+                requestText: String? = nil) {
         self.id = id
         self.threadID = threadID
         self.sessionGroupID = sessionGroupID ?? threadID
@@ -69,6 +75,23 @@ public struct AgentApproval: Equatable, Identifiable, Sendable {
         self.detail = detail
         self.workingDirectory = workingDirectory
         self.source = source
+        self.requestText = requestText
+    }
+
+    /// What the card shows as the request: the verbatim text when there is
+    /// one, the label otherwise.
+    public var displayRequest: String { requestText ?? title }
+
+    /// A one-line label to show above `displayRequest`, only when it says
+    /// something the request text does not: "Write notes.txt" above the full
+    /// path says which tool is asking, while a command's label is the command
+    /// itself and would only repeat it.
+    public var requestLabel: String? {
+        guard let requestText else { return nil }
+        func folded(_ text: String) -> String {
+            text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        }
+        return folded(requestText) == folded(title) ? nil : title
     }
 
     /// The only directory text shown in the compact approval card.
@@ -86,7 +109,8 @@ public struct AgentApproval: Equatable, Identifiable, Sendable {
     public func grouped(under sessionGroupID: String) -> AgentApproval {
         AgentApproval(id: id, threadID: threadID, itemID: itemID, title: title,
                       detail: detail, workingDirectory: workingDirectory,
-                      source: source, sessionGroupID: sessionGroupID)
+                      source: source, sessionGroupID: sessionGroupID,
+                      requestText: requestText)
     }
 }
 
@@ -347,9 +371,9 @@ public enum AgentSessionTerminal: Equatable, Sendable {
     /// killed mid-tool, a permission prompt left unanswered, a session abandoned.
     ///
     /// 180s sits above the 99th percentile, so genuinely slow work is not
-    /// libelled, and below the scanner's own five-minute activity window, so the
-    /// rule still has room to act before the session ages out of the roster
-    /// entirely. It is the default, not a law: a user whose work runs long single
+    /// libelled, and far inside the scanner's activity window
+    /// (`AgentSessionObservation.activeFileWindow`, 24 hours by default), so the
+    /// rule acts long before the session ages out of the roster entirely. It is the default, not a law: a user whose work runs long single
     /// tools (a full test suite under one Bash call) can raise it from
     /// Settings → Agent, and one who wants stalls surfaced faster can lower it.
     public static let defaultStalledAfter: TimeInterval = 180
@@ -549,12 +573,18 @@ public struct CodexTranscriptUsageEvent: Equatable, Sendable {
 /// Extracts provider-reported usage from Codex JSONL transcripts without
 /// guessing at token counts or assigning a whole session lifetime to today.
 public enum CodexTranscriptUsage {
+    /// Each event's identifier is `<prefix>:<epoch ms>-<total input>-<total
+    /// output>`: the record's own timestamp and the cumulative counters it
+    /// reports. Both belong to the record itself, so the same record gets the
+    /// same identifier however much of the file a read covered and across
+    /// relaunches. A line index inside a tail read shifted every time the
+    /// file grew, and every shift counted the same turn again.
     public static func incrementalEvents(in data: Data,
                                          identifierPrefix: String) -> [CodexTranscriptUsageEvent] {
         var prior: (input: Int, output: Int)?
         var events: [CodexTranscriptUsageEvent] = []
 
-        for (index, line) in String(decoding: data, as: UTF8.self).split(separator: "\n").enumerated() {
+        for line in String(decoding: data, as: UTF8.self).split(separator: "\n") {
             guard let item = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
                   item["type"] as? String == "event_msg",
                   let payload = item["payload"] as? [String: Any],
@@ -566,12 +596,30 @@ public enum CodexTranscriptUsage {
                   let timestamp = timestamp(item["timestamp"]) else { continue }
 
             defer { prior = (input, output) }
-            guard let prior else { continue }
-            let inputDelta = max(0, input - prior.input)
-            let outputDelta = max(0, output - prior.output)
+            let inputDelta: Int
+            let outputDelta: Int
+            if let prior {
+                if input < prior.input || output < prior.output {
+                    // The counters went backwards: a restarted process that
+                    // did not restore the session's totals. Everything they
+                    // report now was spent since that restart.
+                    (inputDelta, outputDelta) = (input, output)
+                } else {
+                    (inputDelta, outputDelta) = (input - prior.input, output - prior.output)
+                }
+            } else {
+                // The first record in what was read. Its delta is knowable
+                // only when it is the session's first request (the lifetime
+                // totals equal that request's own); otherwise it is only the
+                // baseline the next record is measured from.
+                let last = info["last_token_usage"] as? [String: Any]
+                guard number(last?["input_tokens"]) == input,
+                      number(last?["output_tokens"]) == output else { continue }
+                (inputDelta, outputDelta) = (input, output)
+            }
             guard inputDelta + outputDelta > 0 else { continue }
-            let ordinal = number(item["ordinal"]).map(String.init) ?? String(index)
-            events.append(.init(id: "\(identifierPrefix):\(ordinal)", timestamp: timestamp,
+            let millis = Int64((timestamp.timeIntervalSince1970 * 1000).rounded())
+            events.append(.init(id: "\(identifierPrefix):\(millis)-\(input)-\(output)", timestamp: timestamp,
                                 input: inputDelta, output: outputDelta))
         }
         return events
@@ -593,27 +641,34 @@ public enum CodexTranscriptUsage {
 
 /// Extracts one real Claude usage reading per provider message. Claude writes
 /// multiple streaming snapshots with the same message id, so those snapshots
-/// are intentionally counted once.
+/// are intentionally counted once, at the largest value any of them reported:
+/// the output count can still be growing in the earlier ones.
 public enum ClaudeTranscriptUsage {
     public static func events(in data: Data, identifierPrefix: String) -> [CodexTranscriptUsageEvent] {
-        var seen = Set<String>()
-        var events: [CodexTranscriptUsageEvent] = []
+        var order: [String] = []
+        var readings: [String: (timestamp: Date, input: Int, output: Int)] = [:]
         for line in String(decoding: data, as: UTF8.self).split(separator: "\n") {
             guard let item = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
                   item["type"] as? String == "assistant",
                   let message = item["message"] as? [String: Any],
                   let usage = message["usage"] as? [String: Any],
-                  let identifier = (message["id"] as? String) ?? (item["uuid"] as? String),
-                  seen.insert(identifier).inserted
+                  let identifier = (message["id"] as? String) ?? (item["uuid"] as? String)
             else { continue }
             let input = number(usage["input_tokens"]) + number(usage["cache_read_input_tokens"]) + number(usage["cache_creation_input_tokens"])
             let output = number(usage["output_tokens"])
-            guard input + output > 0,
-                  let timestamp = date(item["timestamp"] as? String)
-            else { continue }
-            events.append(.init(id: "\(identifierPrefix):\(identifier)", timestamp: timestamp, input: input, output: output))
+            if let seen = readings[identifier] {
+                readings[identifier] = (seen.timestamp, max(seen.input, input), max(seen.output, output))
+                continue
+            }
+            guard let timestamp = date(item["timestamp"] as? String) else { continue }
+            order.append(identifier)
+            readings[identifier] = (timestamp, input, output)
         }
-        return events
+        return order.compactMap { identifier in
+            guard let reading = readings[identifier], reading.input + reading.output > 0 else { return nil }
+            return .init(id: "\(identifierPrefix):\(identifier)", timestamp: reading.timestamp,
+                         input: reading.input, output: reading.output)
+        }
     }
 
     private static func number(_ value: Any?) -> Int {
@@ -683,13 +738,24 @@ public struct AgentSessionState: Equatable, Identifiable, Sendable {
     /// The latest goal lifecycle state for this session, if its runtime emits
     /// one. This does not replace `status`: goals span multiple ordinary turns.
     public var goal: AgentGoal?
+    /// The session lets its own CLI decide approvals: Claude Code's auto mode,
+    /// or Codex's auto-review. Such a session rarely asks the notch anything,
+    /// so the card says so instead of looking like it is waiting on nobody.
+    public var autoApprovals: Bool
+    /// When the session's transcript was last written. Several live sessions
+    /// can share a project; the AI activity monitor shows the newest one's
+    /// context rather than whichever happened to be listed last.
+    public var lastActivityAt: Date?
 
     public init(id: String, source: AgentApprovalSource, status: AgentSessionStatus,
                 contextUsed: Int? = nil, contextWindow: Int? = nil,
                 subagentCount: Int = 0, projectName: String? = nil, modelName: String? = nil,
                 workingDirectory: String? = nil, planSummary: String? = nil,
-                goal: AgentGoal? = nil) {
+                goal: AgentGoal? = nil, autoApprovals: Bool = false,
+                lastActivityAt: Date? = nil) {
         self.id = id; self.source = source; self.status = status; self.projectName = projectName
+        self.autoApprovals = autoApprovals
+        self.lastActivityAt = lastActivityAt
         self.modelName = modelName
         self.workingDirectory = workingDirectory
         self.contextUsed = contextUsed; self.contextWindow = contextWindow
@@ -856,6 +922,52 @@ public enum AgentSessionPreviewAnnouncement: Equatable, Sendable {
 /// What the agent roster is allowed to draw. Display-only: the counts and states
 /// behind these are still computed, so turning one off hides a cue rather than
 /// changing what the app believes about a session.
+/// "Respect auto mode": when a CLI is set to decide approvals itself (Claude
+/// Code's auto mode, Codex's auto-review), NotchFlow watches the session
+/// instead of taking those decisions over. NotchFlow's hooks predate both
+/// modes, and a hook that answers wins over the CLI's own reviewer, so without
+/// this every decision ended up in the notch even in auto mode.
+///
+/// Off: runs started from the notch go back to NotchFlow's own gate (Claude
+/// with `acceptEdits` and the `PreToolUse` hook, Codex threads with a person as
+/// reviewer), and a Terminal Codex session on auto-review sends its requests to
+/// the notch instead of its reviewer. A Terminal Claude session is the same
+/// either way: with no global `PreToolUse` gate any more, only what Claude
+/// itself would ask reaches the notch, through its `PermissionRequest` hook.
+public enum AgentAutoModePolicy {
+    private static let key = "agentRespectsAutoMode"
+
+    public static var respectsAutoMode: Bool {
+        get { UserDefaults.standard.object(forKey: key) as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: key) }
+    }
+
+    /// Claude Code's `permission_mode` / `permissionMode` value for auto mode.
+    public static func isClaudeAuto(_ mode: String?) -> Bool {
+        mode == "auto"
+    }
+
+    /// Claude modes in which the session decides every call itself and would
+    /// never show a person a prompt for it: auto mode (its classifier),
+    /// `dontAsk` (deny what is not pre-allowed) and `bypassPermissions`.
+    public static func claudeDecidesItself(_ mode: String?) -> Bool {
+        mode == "auto" || mode == "dontAsk" || mode == "bypassPermissions"
+    }
+
+    /// Codex `approvals_reviewer` values that hand approvals to Codex's own
+    /// reviewer agent instead of a person.
+    public static func isCodexAutoReview(_ reviewer: String?) -> Bool {
+        reviewer == "auto_review" || reviewer == "guardian_subagent"
+    }
+
+    /// Whether a Terminal Codex approval should be left to Codex's reviewer:
+    /// the session uses auto-review and the user wants auto mode respected.
+    public static func defersToCodexReviewer(_ reviewer: String?,
+                                             respectsAutoMode: Bool = respectsAutoMode) -> Bool {
+        respectsAutoMode && isCodexAutoReview(reviewer)
+    }
+}
+
 public enum AgentDisplayPolicy {
     private static let subagentsKey = "agentShowsSubagents"
 
@@ -991,5 +1103,276 @@ public struct AgentSessionMarker: Equatable, Sendable {
         guard let value = value as? String else { return nil }
         let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? nil : trimmed
+    }
+}
+
+// MARK: - Approval safety
+
+/// What an approval card shows the user, made safe to read.
+///
+/// An approval card asks the user to authorize an exact string. Anything that
+/// makes the string on screen differ from the string that runs is a way to get
+/// a "yes" for something the user never saw:
+///  - a newline or carriage return is a command separator to a shell, but a
+///    single-line label folds it into a space (`echo ok` + newline + `rm -rf ~`);
+///  - right-to-left overrides and other bidi controls reorder what is drawn
+///    without reordering what is executed;
+///  - zero-width characters and other invisible format characters hide text;
+///  - a Cyrillic or Greek letter inside a Latin word looks like its Latin twin
+///    (`сurl` with a Cyrillic `с` is a different program from `curl`).
+///
+/// `make` keeps every character the user is authorizing and adds visible
+/// markers instead of dropping anything, so what is drawn can always be mapped
+/// back to what runs. Pure and UI-free so the rules are tested here.
+public struct ApprovalDisplayText: Equatable, Sendable {
+    /// Why the card adds a caution line under the text.
+    public enum Warning: String, CaseIterable, Equatable, Sendable {
+        case lineBreaks
+        case controlCharacters
+        case directionControls
+        case invisibleCharacters
+        case lookAlikeLetters
+
+        /// One short sentence per warning, in the card's own voice.
+        public var message: String {
+            switch self {
+            case .lineBreaks: return "Runs more than one line"
+            case .controlCharacters: return "Contains control characters"
+            case .directionControls: return "Contains text-direction controls"
+            case .invisibleCharacters: return "Contains invisible characters"
+            case .lookAlikeLetters: return "Contains look-alike letters"
+            }
+        }
+    }
+
+    /// The text to draw. Every marker is printable, so a single `Text` shows it.
+    public let text: String
+    /// Ordered as `Warning.allCases`, without duplicates.
+    public let warnings: [Warning]
+    /// Characters of the source text that were not included because the text
+    /// was longer than `limit`. Zero almost always.
+    public let omittedCharacterCount: Int
+
+    /// The longest request drawn in full. A card is not an editor, and a
+    /// multi-megabyte heredoc would stall layout; past this the card says how
+    /// much more there is and offers the full text to copy instead.
+    public static let defaultLimit = 20_000
+
+    public static func make(_ raw: String, limit: Int = defaultLimit) -> ApprovalDisplayText {
+        var output = ""
+        var found = Set<Warning>()
+        let characters = Array(raw)
+        let shown = characters.prefix(max(0, limit))
+        let suspiciousWords = lookAlikeWordRanges(in: Array(shown))
+
+        for (index, character) in shown.enumerated() {
+            // `\r\n` is one Character in Swift; treat it as a line break.
+            if character == "\r\n" || character == "\n" {
+                found.insert(.lineBreaks)
+                output += "\u{21B5}\n"   // ↵ then a real break, so lines stay readable
+                continue
+            }
+            if character == "\t" {
+                output += "\u{21E5}"     // ⇥
+                continue
+            }
+            let inLookAlikeWord = suspiciousWords.contains { $0.contains(index) }
+            for scalar in character.unicodeScalars {
+                if let marker = marker(for: scalar, found: &found) {
+                    output += marker
+                } else if inLookAlikeWord, isLookAlikeScalar(scalar) {
+                    found.insert(.lookAlikeLetters)
+                    output += "\(Character(scalar))\(codePointTag(scalar))"
+                } else {
+                    output.unicodeScalars.append(scalar)
+                }
+            }
+        }
+
+        return ApprovalDisplayText(
+            text: output,
+            warnings: Warning.allCases.filter(found.contains),
+            omittedCharacterCount: max(0, characters.count - shown.count))
+    }
+
+    /// A printable stand-in for a scalar that would otherwise be drawn wrongly
+    /// or not at all; nil for an ordinary character.
+    private static func marker(for scalar: Unicode.Scalar, found: inout Set<Warning>) -> String? {
+        let value = scalar.value
+        switch value {
+        case 0x0D:
+            // A lone carriage return moves a terminal's cursor back over what it
+            // just printed. Shown, never obeyed.
+            found.insert(.controlCharacters)
+            return "\u{240D}"            // ␍
+        case 0x00...0x1F:
+            found.insert(.controlCharacters)
+            // Unicode's Control Pictures block mirrors C0 one for one.
+            return String(Character(Unicode.Scalar(0x2400 + value)!))
+        case 0x7F:
+            found.insert(.controlCharacters)
+            return "\u{2421}"            // ␡
+        case 0x80...0x9F:
+            found.insert(.controlCharacters)
+            return codePointTag(scalar)
+        case 0x061C, 0x200E, 0x200F, 0x202A...0x202E, 0x2066...0x2069:
+            found.insert(.directionControls)
+            return codePointTag(scalar)
+        case 0x00AD, 0x034F, 0x115F, 0x1160, 0x17B4, 0x17B5, 0x180E,
+             0x200B...0x200D, 0x2060...0x2064, 0x3164, 0xFEFF, 0xFFA0,
+             0xFE00...0xFE0F, 0xE0000...0xE007F:
+            found.insert(.invisibleCharacters)
+            return codePointTag(scalar)
+        default:
+            break
+        }
+        // Any other format or unassigned scalar is drawn as nothing at all.
+        switch scalar.properties.generalCategory {
+        case .format, .unassigned, .privateUse, .surrogate:
+            found.insert(.invisibleCharacters)
+            return codePointTag(scalar)
+        default:
+            return nil
+        }
+    }
+
+    /// `⟨U+202E⟩`: unambiguous, copyable, and impossible to mistake for text
+    /// the agent wrote, since the brackets are not ASCII.
+    private static func codePointTag(_ scalar: Unicode.Scalar) -> String {
+        "\u{27E8}U+\(String(format: "%04X", scalar.value))\u{27E9}"
+    }
+
+    /// Scripts whose letters are routinely mistaken for Latin ones.
+    private static func isLookAlikeScalar(_ scalar: Unicode.Scalar) -> Bool {
+        switch scalar.value {
+        case 0x0370...0x03FF,            // Greek
+             0x0400...0x052F,            // Cyrillic (and supplement)
+             0x0530...0x058F,            // Armenian
+             0x13A0...0x13FF,            // Cherokee
+             0x1D00...0x1D7F,            // phonetic small capitals
+             0xA640...0xA69F,            // Cyrillic Extended-B
+             0xFF21...0xFF3A, 0xFF41...0xFF5A:   // full-width Latin
+            return scalar.properties.isAlphabetic
+        default:
+            return false
+        }
+    }
+
+    private static func isASCIILetter(_ scalar: Unicode.Scalar) -> Bool {
+        (0x41...0x5A).contains(scalar.value) || (0x61...0x7A).contains(scalar.value)
+    }
+
+    /// Words (runs of letters, digits, `-`, `_` and `.`) that mix ASCII Latin
+    /// letters with letters from a look-alike script. A word written wholly in
+    /// Cyrillic or Greek is ordinary text in that language and is left alone;
+    /// it is the mixture that spoofs a command or host name.
+    private static func lookAlikeWordRanges(in characters: [Character]) -> [Range<Int>] {
+        var ranges: [Range<Int>] = []
+        var start: Int?
+        var hasLatin = false
+        var hasLookAlike = false
+
+        func close(at end: Int) {
+            if let begin = start, hasLatin, hasLookAlike { ranges.append(begin..<end) }
+            start = nil; hasLatin = false; hasLookAlike = false
+        }
+
+        for (index, character) in characters.enumerated() {
+            let isWordCharacter = character.isLetter || character.isNumber
+                || character == "-" || character == "_" || character == "."
+            guard isWordCharacter else { close(at: index); continue }
+            if start == nil { start = index }
+            for scalar in character.unicodeScalars {
+                if isASCIILetter(scalar) { hasLatin = true }
+                if isLookAlikeScalar(scalar) { hasLookAlike = true }
+            }
+        }
+        close(at: characters.count)
+        return ranges
+    }
+}
+
+/// Holds Approve and Deny inert for a moment after anything on the approval
+/// surface moves.
+///
+/// Two ways a click lands on a card the user never read:
+///  - a double-click on Approve: the first click resolves the card, the next
+///    request slides into the same place, and the second click approves it;
+///  - a card arriving (or the roster shifting because another session's card
+///    arrived or left) under a pointer that was already on its way down.
+///
+/// So every change to the set or order of visible requests, and every time the
+/// surface appears, restarts a short arming delay. Within it the buttons do
+/// nothing. Half a second is longer than a double-click's second press and
+/// shorter than anyone needs to read a card.
+public struct ApprovalInputGate: Equatable, Sendable {
+    public static let defaultArmingDelay: TimeInterval = 0.5
+
+    public let armingDelay: TimeInterval
+    private var visibleByOwner: [String: [String]] = [:]
+    public private(set) var changedAt: Date?
+
+    public init(armingDelay: TimeInterval = defaultArmingDelay) {
+        self.armingDelay = armingDelay
+    }
+
+    /// Record what one transport currently shows: its visible request ids, in
+    /// screen order. A change from what it showed before re-arms the gate.
+    public mutating func observe(owner: String, visibleIDs: [String], now: Date = Date()) {
+        guard visibleByOwner[owner, default: []] != visibleIDs else { return }
+        visibleByOwner[owner] = visibleIDs
+        changedAt = now
+    }
+
+    /// The surface holding the cards was just shown.
+    public mutating func surfaceAppeared(now: Date = Date()) {
+        changedAt = now
+    }
+
+    /// Whether a press right now may decide a request.
+    public func acceptsInput(now: Date = Date()) -> Bool {
+        guard let changedAt else { return true }
+        let elapsed = now.timeIntervalSince(changedAt)
+        // A clock that went backwards is not evidence the user waited.
+        return elapsed >= armingDelay
+    }
+}
+
+/// The approval sound: whether it plays at all, and how often.
+///
+/// A fan-out of sub-agents can raise a dozen requests in a second, and a Ping
+/// for each is noise, not information: the first one already said "look". The
+/// limiter plays at most one sound per `minimumInterval`; the setting turns it
+/// off entirely, for calls, recordings and anyone who simply prefers quiet.
+public struct ApprovalSoundLimiter: Equatable, Sendable {
+    public static let defaultMinimumInterval: TimeInterval = 3
+
+    public let minimumInterval: TimeInterval
+    public private(set) var lastPlayedAt: Date?
+
+    public init(minimumInterval: TimeInterval = defaultMinimumInterval) {
+        self.minimumInterval = minimumInterval
+    }
+
+    /// Whether to play now; records the play when it says yes.
+    public mutating func shouldPlay(enabled: Bool, now: Date = Date()) -> Bool {
+        guard enabled else { return false }
+        if let lastPlayedAt {
+            let elapsed = now.timeIntervalSince(lastPlayedAt)
+            if elapsed >= 0 && elapsed < minimumInterval { return false }
+        }
+        lastPlayedAt = now
+        return true
+    }
+}
+
+public enum ApprovalSoundPolicy {
+    private static let enabledKey = "agentApprovalSoundEnabled"
+
+    /// On by default: the sound is how a request is noticed while the user is
+    /// looking at another screen.
+    public static var isEnabled: Bool {
+        get { UserDefaults.standard.object(forKey: enabledKey) as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: enabledKey) }
     }
 }

@@ -27,6 +27,17 @@ extension InlineSettingsView {
             }
         }
         .task(id: statsFingerprint) { await refreshStats() }
+        // Days are bucketed by the calendar at fold time. Midnight moves
+        // "today" (and the current streak with it) and a time-zone change moves
+        // every day boundary, so either one folds again; otherwise a pane left
+        // open would keep yesterday's today until the archive changed (SET-12).
+        .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in
+            Task { await refreshStats() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .NSSystemTimeZoneDidChange)) { _ in
+            NSTimeZone.resetSystemTimeZone()
+            Task { await refreshStats() }
+        }
     }
 
     /// What has to change for the digest to be stale. Not `history.count` alone:
@@ -105,18 +116,21 @@ extension InlineSettingsView {
             LicenseManagementView(service: license)
 
             // 2 — Where else to go: the pages that open here, then the rail of
-            // places that leave.
+            // places that leave, with the acknowledgements as its last row.
             aboutLinks(content: content)
 
-            // 3 — Attribution. Not one of the things you *do* from About, so it
-            // sits below the rail as a footnote — the last line of the pane, in
-            // the place a colophon belongs.
-            AboutFootnoteLink(title: L("about.licenses")) {
-                withAnimation(.easeOut(duration: 0.16)) {
-                    section = .licenses
-                }
+            // 3 — A person to write to, with the address itself on show so it
+            // can be copied into any mail client, not only the default one.
+            if let email = content.supportEmail {
+                AboutSupportRow(email: email)
             }
-            .padding(.top, 2)
+
+            // 4 — The colophon: the last line of the pane.
+            Text(L("about.copyright"))
+                .font(.sf(11, weight: .medium))
+                .foregroundStyle(Tokens.text4)
+                .padding(.top, 2)
+                .padding(.horizontal, 2)
         }
     }
 
@@ -148,18 +162,23 @@ extension InlineSettingsView {
     /// one enum gives `updateArea` a single value to key the cross-fade on, so
     /// SwiftUI treats each face as a distinct view that fades in and out.
     private enum UpdateSlot: Hashable {
-        case rest, checking, upToDate, available(String), updating, failed
+        case rest, checking, upToDate, checkFailed, available(String), updating, manualInstall, failed
     }
 
     private var updateSlot: UpdateSlot {
+        // A retry started from the failed slot shows its own spinner; `.failed`
+        // would otherwise hold the slot until the check came back.
+        if updater.manualCheck == .checking, updater.phase != .updating { return .checking }
         switch updater.phase {
         case .available(let v): return .available(v)
         case .updating:         return .updating
+        case .manualInstall:    return .manualInstall
         case .failed:           return .failed
         case .unknown, .upToDate:
             switch updater.manualCheck {
             case .checking: return .checking
             case .upToDate: return .upToDate
+            case .failed:   return .checkFailed
             case .idle:     return .rest
             }
         }
@@ -170,7 +189,7 @@ extension InlineSettingsView {
         switch updateSlot {
         case .available(let v):
             aboutLink(L("about.update.to", v), weight: .semibold) {
-                updater.update()
+                model.installUpdate()
             }
         case .updating:
             HStack(spacing: 7) {
@@ -180,10 +199,8 @@ extension InlineSettingsView {
                     .foregroundStyle(Tokens.text2)
             }
         case .failed:
+            HStack(spacing: 10) {
             Button {
-                // The update API has no verified repository source in this
-                // build. Keep the recovery action on the maintained release
-                // notes site rather than constructing a GitHub URL that can 404.
                 NSWorkspace.shared.open(UpdaterService.releaseNotesPage)
             } label: {
                 HStack(spacing: 7) {
@@ -202,6 +219,34 @@ extension InlineSettingsView {
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Open release notes")
+            // A background check that failed once (offline, a GitHub hiccup)
+            // must not take the way to check again with it.
+            aboutLink(L("about.updateRetry")) {
+                updater.checkManually()
+            }
+            }
+        case .manualInstall:
+            // This account cannot replace the app where it is installed, so the
+            // disk image opened instead. That is the next step, not an error.
+            HStack(spacing: 10) {
+                Text(L("about.updateManual"))
+                    .font(.sf(11.5, weight: .medium))
+                    .foregroundStyle(Tokens.text2)
+                aboutLink(L("about.updateManual.releases")) {
+                    NSWorkspace.shared.open(UpdaterService.releaseNotesPage)
+                }
+            }
+        case .checkFailed:
+            // An explicit check that could not reach GitHub. Nothing was
+            // installed or broken, so this reads as a note with a retry.
+            HStack(spacing: 10) {
+                Text(L("about.checkFailed"))
+                    .font(.sf(11.5, weight: .medium))
+                    .foregroundStyle(Tokens.text3)
+                aboutLink(L("about.updateRetry")) {
+                    updater.checkManually()
+                }
+            }
         case .checking:
             HStack(spacing: 7) {
                 ProgressView()
@@ -235,7 +280,7 @@ extension InlineSettingsView {
                 HStack(spacing: 9) {
                 if let aboutMePage = aboutURL(content.aboutMeURL) {
                     AboutSocialButton(kind: .aboutMe,
-                                      title: "About Me") {
+                                      title: L("about.aboutMe")) {
                         NSWorkspace.shared.open(aboutMePage)
                     }
                 }
@@ -257,7 +302,7 @@ extension InlineSettingsView {
 
             VStack(spacing: 0) {
                 if let website = aboutURL(content.website) {
-                    AboutUtilityButton(title: "Website", leaves: true) {
+                    AboutUtilityButton(title: L("about.website"), leaves: true) {
                         NSWorkspace.shared.open(website)
                     }
                     aboutUtilitySeparator
@@ -275,11 +320,23 @@ extension InlineSettingsView {
                     replayIntro()
                 }
 
-                if let privacyPage = aboutURL(content.privacyURL) {
+                // The legal pages, in the order a buyer reads them: what is
+                // collected, the terms, what the app may be used for, the price.
+                ForEach(legalPages(content: content), id: \.title) { page in
                     aboutUtilitySeparator
 
-                    AboutUtilityButton(title: L("about.privacy"), leaves: true) {
-                        NSWorkspace.shared.open(privacyPage)
+                    AboutUtilityButton(title: page.title, leaves: true) {
+                        NSWorkspace.shared.open(page.url)
+                    }
+                }
+
+                aboutUtilitySeparator
+
+                // Third-party credits and licence texts open as a page here,
+                // so the row carries a chevron like What's New.
+                AboutUtilityButton(title: L("about.licenses"), leaves: false) {
+                    withAnimation(.easeOut(duration: 0.16)) {
+                        section = .licenses
                     }
                 }
             }
@@ -294,6 +351,23 @@ extension InlineSettingsView {
             )
             .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
             .padding(.top, 12)
+        }
+    }
+
+    private struct AboutLegalPage {
+        let title: String
+        let url: URL
+    }
+
+    /// Each configured legal page, skipping any `input.json` leaves empty.
+    private func legalPages(content: AboutContentConfiguration) -> [AboutLegalPage] {
+        [
+            (L("about.privacy"), content.privacyURL),
+            (L("about.terms"), content.termsURL),
+            (L("about.acceptableUse"), content.acceptableUseURL),
+            (L("about.pricing"), content.pricingURL),
+        ].compactMap { title, value in
+            aboutURL(value).map { AboutLegalPage(title: title, url: $0) }
         }
     }
 
@@ -315,9 +389,35 @@ extension InlineSettingsView {
 
     /// Attribution stays on its own level instead of hiding behind the replay
     /// button's hover help. This makes the bundled recording's author, source,
-    /// licence, and the fact that it was edited continuously visible.
+    /// licence, and the fact that it was edited continuously visible. The MIT
+    /// and BSD notices ask that their full text travel with the software, so
+    /// Notchi's and MediaRemoteAdapter's are printed here in full (the same
+    /// text as THIRD_PARTY_NOTICES.md and Vendor/MediaRemoteAdapter/LICENSE).
     var licensesSection: some View {
         VStack(alignment: .leading, spacing: 14) {
+            Text(L("about.notchi"))
+                .font(.sf(13, weight: .medium))
+                .foregroundStyle(Tokens.text1)
+                .fixedSize(horizontal: false, vertical: true)
+
+            licenseText(ThirdPartyLicenseText.notchiMIT)
+
+            Text(L("about.mediaRemote"))
+                .font(.sf(13, weight: .medium))
+                .foregroundStyle(Tokens.text1)
+                .fixedSize(horizontal: false, vertical: true)
+
+            HStack(spacing: 12) {
+                aboutLink("mediaremote-adapter") {
+                    NSWorkspace.shared.open(URL(string: "https://github.com/ungive/mediaremote-adapter")!)
+                }
+                aboutLink("BSD 3-Clause License") {
+                    NSWorkspace.shared.open(URL(string: "https://opensource.org/license/bsd-3-clause")!)
+                }
+            }
+
+            licenseText(ThirdPartyLicenseText.mediaRemoteAdapterBSD3)
+
             Text(L("about.music"))
                 .font(.sf(13, weight: .medium))
                 .foregroundStyle(Tokens.text1)
@@ -380,6 +480,35 @@ extension InlineSettingsView {
                 }
             }
         }
+    }
+
+    /// A licence printed in full: small, quiet and selectable, in a hairline
+    /// box so it reads as a quoted document rather than interface copy. The
+    /// stored text keeps its 80-column line breaks; each paragraph is reflowed
+    /// to the pane's width so it never wraps mid-line.
+    private func licenseText(_ text: String) -> some View {
+        let paragraphs = text.components(separatedBy: "\n\n").map { paragraph in
+            paragraph.split(separator: "\n")
+                .map { $0.trimmingCharacters(in: .whitespaces) }
+                .joined(separator: " ")
+        }
+        return Text(paragraphs.joined(separator: "\n\n"))
+            .font(.sf(10.5))
+            .foregroundStyle(Tokens.text3)
+            .lineSpacing(2)
+            .textSelection(.enabled)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(10)
+            .background(
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .fill(.white.opacity(0.03))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .strokeBorder(.white.opacity(0.07), lineWidth: 0.5)
+                    .allowsHitTesting(false)
+            )
     }
 
     private enum AboutSocialKind {
@@ -541,26 +670,66 @@ extension InlineSettingsView {
         }
     }
 
-    /// The colophon link under the rail: the rows' hover grammar (quiet text
-    /// brightening to text1) with none of their chrome — no row height, no
-    /// chevron — so it reads as a footnote rather than a fifth action.
-    private struct AboutFootnoteLink: View {
-        let title: String
-        let action: () -> Void
+    /// The support address, shown in full with a Copy action. Feedback opens
+    /// the default mail app; this serves anyone who writes from somewhere else
+    /// (a web mail tab, another Mac) and needs the address itself.
+    private struct AboutSupportRow: View {
+        let email: String
 
+        @State private var copied = false
         @State private var hovering = false
 
         var body: some View {
-            Button(action: action) {
-                Text(title)
-                    .font(.sf(11, weight: .medium))
-                    .foregroundStyle(hovering ? Tokens.text1 : Tokens.text4)
+            HStack(spacing: 8) {
+                Text(L("about.support"))
+                    .font(.sf(11.5, weight: .medium))
+                    .foregroundStyle(Tokens.text3)
+                Text(email)
+                    .font(.sf(11.5, weight: .medium))
+                    .foregroundStyle(Tokens.text2)
                     .lineLimit(1)
+                    .truncationMode(.middle)
+                    .textSelection(.enabled)
+                Spacer(minLength: 4)
+                Button {
+                    let pasteboard = NSPasteboard.general
+                    pasteboard.clearContents()
+                    pasteboard.setString(email, forType: .string)
+                    copied = true
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                            .font(.system(size: 9.5, weight: .semibold))
+                        Text(copied ? L("about.support.copied") : L("about.support.copy"))
+                            .font(.sf(11, weight: .medium))
+                    }
+                    .foregroundStyle(hovering || copied ? Tokens.text1 : Tokens.text3)
                     .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .onHover { hovering = $0 }
+                .help(L("about.support.copyHelp"))
+                .accessibilityLabel(L("about.support.copyHelp"))
             }
-            .buttonStyle(.plain)
-            .onHover { hovering = $0 }
+            .padding(.horizontal, 11)
+            .frame(maxWidth: .infinity, minHeight: 33, maxHeight: 33)
+            .background(
+                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                    .fill(.white.opacity(0.035))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                    .strokeBorder(.white.opacity(0.07), lineWidth: 0.5)
+                    .allowsHitTesting(false)
+            )
             .animation(.easeOut(duration: Tokens.rowFade), value: hovering)
+            .animation(.easeOut(duration: Tokens.rowFade), value: copied)
+            .task(id: copied) {
+                // The confirmation lingers, then the action reads Copy again.
+                guard copied else { return }
+                try? await Task.sleep(nanoseconds: 1_800_000_000)
+                copied = false
+            }
         }
     }
 
@@ -573,7 +742,15 @@ extension InlineSettingsView {
         model.fullClose()
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.28) {
             NSApp.activate(ignoringOtherApps: true)
-            IntroAnimation.shared.play(on: screen) {
+            IntroAnimation.shared.play(on: screen, veiled: {
+                // As on first run (AppDelegate): an island left up behind the
+                // full-screen veil wedges AppKit's key window, and the prompt
+                // the replay lands on would open unfocused.
+                for case let panel as NotchPanel in NSApp.windows
+                where panel.screen?.displayID == screen.displayID {
+                    panel.orderOut(nil)
+                }
+            }) {
                 withAnimation(.spring(response: 0.46, dampingFraction: 0.78)) {
                     model.mode = .idle
                     model.openPanel(on: screen.displayID)
@@ -649,4 +826,64 @@ extension InlineSettingsView {
         text.append(AttributedString(L("model.footer.byok.post")))
         return text
     }
+}
+
+/// Third-party licence texts the Acknowledgements page prints in full. Kept
+/// verbatim from THIRD_PARTY_NOTICES.md and Vendor/MediaRemoteAdapter/LICENSE,
+/// so the notice ships inside the app without another bundle resource.
+enum ThirdPartyLicenseText {
+    static let notchiMIT = """
+        MIT License
+
+        Copyright (c) 2026 Cyrus Cai
+
+        Permission is hereby granted, free of charge, to any person obtaining a copy
+        of this software and associated documentation files (the "Software"), to deal
+        in the Software without restriction, including without limitation the rights
+        to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+        copies of the Software, and to permit persons to whom the Software is
+        furnished to do so, subject to the following conditions:
+
+        The above copyright notice and this permission notice shall be included in all
+        copies or substantial portions of the Software.
+
+        THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+        IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+        FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+        AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+        LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+        OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+        SOFTWARE.
+        """
+
+    static let mediaRemoteAdapterBSD3 = """
+        BSD 3-Clause License
+
+        Copyright (c) 2025, Jonas van den Berg and contributors
+
+        Redistribution and use in source and binary forms, with or without
+        modification, are permitted provided that the following conditions are met:
+
+        1. Redistributions of source code must retain the above copyright notice, this
+           list of conditions and the following disclaimer.
+
+        2. Redistributions in binary form must reproduce the above copyright notice,
+           this list of conditions and the following disclaimer in the documentation
+           and/or other materials provided with the distribution.
+
+        3. Neither the name of the copyright holder nor the names of its
+           contributors may be used to endorse or promote products derived from
+           this software without specific prior written permission.
+
+        THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+        AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+        IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+        DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+        FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+        DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+        SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+        CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+        OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+        OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+        """
 }

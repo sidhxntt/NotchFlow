@@ -14,13 +14,51 @@ REPO="sidhxntt/NotchFlow"
 APP_NAME="NotchFlow.app"
 INSTALL_DIR="/Applications"
 EXPECTED_BUNDLE_ID="com.notchflow.app"
-EXPECTED_TEAM_ID="NQ55M2U74M"
+# Every Apple Team ID a release may be signed by, separated by spaces: normally
+# one. Only while the signing team changes does it list both (RELEASING.md,
+# "Changing the Apple Team ID").
+EXPECTED_TEAM_IDS="NQ55M2U74M"
+MINIMUM_MACOS_MAJOR=14
 NOTCHFLOW_INSTALL_LIBRARY_ONLY="${NOTCHFLOW_INSTALL_LIBRARY_ONLY:-0}"
 
 bold=$'\033[1m'; dim=$'\033[2m'; red=$'\033[31m'; green=$'\033[32m'; reset=$'\033[0m'
 info() { printf '%s==>%s %s\n' "$bold" "$reset" "$*"; }
 ok()   { printf '%s✓%s %s\n' "$green" "$reset" "$*"; }
 die()  { printf '%s✗%s %s\n' "$red" "$reset" "$*" >&2; exit 1; }
+
+team_id_accepted() {
+  local team="$1" accepted
+  [ -n "$team" ] || return 1
+  for accepted in $EXPECTED_TEAM_IDS; do
+    [ "$team" = "$accepted" ] && return 0
+  done
+  return 1
+}
+
+# `uname -m` reports x86_64 in a shell running under Rosetta on an Apple-silicon
+# Mac, so the hardware itself is asked as well.
+is_apple_silicon() {
+  [ "$(/usr/bin/uname -m)" = "arm64" ] \
+    || [ "$(/usr/sbin/sysctl -n hw.optional.arm64 2>/dev/null)" = "1" ]
+}
+
+macos_supported() {
+  local version="${1:-}" major
+  major="${version%%.*}"
+  [[ "$major" =~ ^[0-9]+$ ]] || return 1
+  [ "$major" -ge "$MINIMUM_MACOS_MAJOR" ]
+}
+
+# Other copies LaunchServices may open instead of the one just installed, such
+# as a development build in ~/Applications. Printed one per line.
+other_installed_copies() {
+  local installed="$1" candidate
+  for candidate in "$HOME/Applications/$APP_NAME"; do
+    [ -d "$candidate" ] || continue
+    [ "$candidate" -ef "$installed" ] && continue
+    printf '%s\n' "$candidate"
+  done
+}
 
 release_version() {
   local release_file="$1"
@@ -65,7 +103,9 @@ verify_app() {
   details="$(/usr/bin/codesign -dvvv "$app" 2>&1)" || return 1
   printf '%s\n' "$details" | /usr/bin/grep -q '^Authority=Developer ID Application:' \
     || return 1
-  printf '%s\n' "$details" | /usr/bin/grep -qx "TeamIdentifier=$EXPECTED_TEAM_ID" \
+  [ "$(printf '%s\n' "$details" | /usr/bin/grep -c '^TeamIdentifier=')" = "1" ] \
+    || return 1
+  team_id_accepted "$(printf '%s\n' "$details" | /usr/bin/sed -n 's/^TeamIdentifier=//p')" \
     || return 1
 
   /usr/sbin/spctl --assess --type execute --verbose=2 "$app" >/dev/null 2>&1 \
@@ -139,8 +179,10 @@ install_verified_candidate() (
 main() {
   [ "$(/usr/bin/uname -s)" = "Darwin" ] \
     || die "NotchFlow is a macOS app — this installer only runs on macOS."
-  [ "$(/usr/bin/uname -m)" = "arm64" ] \
-    || die "This NotchFlow release requires an Apple-silicon Mac."
+  is_apple_silicon \
+    || die "NotchFlow needs a Mac with Apple silicon (M1 or later). This Mac has an Intel processor, so nothing was installed."
+  macos_supported "$(/usr/bin/sw_vers -productVersion 2>/dev/null)" \
+    || die "NotchFlow needs macOS $MINIMUM_MACOS_MAJOR or later. Nothing was installed."
   [ -x /usr/bin/curl ] || die "curl is required but not found."
 
   local tmp release_file version tag asset_name asset_url dmg mount_dir source_app destination
@@ -188,8 +230,17 @@ main() {
   install_verified_candidate "$source_app" "$destination" "$version"
 
   ok "NotchFlow installed to $destination"
+  local other
+  while IFS= read -r other; do
+    [ -n "$other" ] || continue
+    printf '%s!%s Another copy is at %s. macOS may open it instead of this one; delete it to keep a single copy.\n' \
+      "$bold" "$reset" "$other"
+  done < <(other_installed_copies "$destination")
   info "Launching…"
-  /usr/bin/open "$destination" || true
+  # `-n` starts the new build even when an older copy is still running (a plain
+  # `open` would only bring that one forward). The app's single-instance guard
+  # then asks the older copy to quit, so one copy is left running.
+  /usr/bin/open -n "$destination" || true
   printf '\n%sDone.%s Hover your notch to wake it. Quit with: %spkill -f NotchFlow.app%s\n' \
     "$bold" "$reset" "$dim" "$reset"
 }

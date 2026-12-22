@@ -39,15 +39,6 @@ extension AgentTaskManager {
         var exchanges: [AgentExchange] = []
         /// The latest activity line while running ("$ npm test", "Editing Foo.swift").
         var activity: String? = nil
-        /// A state-changing tool that is still waiting for its result. This is
-        /// the small bit of state NotchFlow uses to decide whether the user
-        /// needs to check the interactive terminal.
-        var activePermissionTool: String? = nil
-        var activePermissionEntryID: UUID? = nil
-        var activePermissionStartedAt: Date? = nil
-        /// Set only after `AgentPermissionPolicy.delay`; it is a handoff cue,
-        /// never an in-notch approval prompt.
-        var pendingPermissionTool: String? = nil
         /// Distinct files codex reported changing, by name — the finished card's
         /// "N files changed" summary.
         var changedFiles: [String] = []
@@ -75,18 +66,6 @@ extension AgentTaskManager {
 
         var isRunning: Bool { outcome == nil }
         var elapsed: TimeInterval { max(0, (finishedAt ?? Date()).timeIntervalSince(startedAt)) }
-    }
-
-    /// A permission prompt observed in an interactive Codex or Claude session.
-    /// The agent owns the decision; Notch only makes the blocked state visible
-    /// and opens that session's project in Terminal.
-    struct ExternalApproval: Equatable, Identifiable {
-        let id: String
-        let engine: AgentEngine
-        let toolName: String
-        let folder: URL
-        let sessionID: String?
-        let startedAt: Date
     }
 
     var isRunning: Bool { tasks.contains(where: \.isRunning) }
@@ -144,6 +123,36 @@ extension AgentTaskManager {
         /// round's own entries out with it (for the exchange's `log`). Walked
         /// back when the log cap trims the front of a marathon trail.
         var logStartIndex = 0
+        /// When the round last produced anything (see `checkForStalls`).
+        var lastOutputAt = Date()
+    }
+
+    /// The bookkeeping behind ONE Codex app-server round — the twin of
+    /// `RunState` for turns that have no process of their own: the prompt its
+    /// exchange pairs with, where its slice of the work trail begins, the
+    /// follow-up marker to retire when it settles, its 30-minute watchdog, and
+    /// the item-to-entry map the trail is built with. Created when the round is
+    /// sent, discarded when it settles.
+    final class AppServerRound {
+        let prompt: String
+        /// Walked back when the log cap trims the front of the trail.
+        var logStartIndex: Int
+        let promptMarkerID: UUID?
+        /// Ends a round that runs past `AgentTaskManager.timeout`, like the
+        /// process path's watchdog. Cancelled when the round settles.
+        var watchdog: Task<Void, Never>?
+        /// The turn's reply as it streams, one paragraph per agent message.
+        var text = CodexAppServerTurnText()
+        /// App-server item id → the work-trail entry it opened.
+        var openEntries: [String: UUID] = [:]
+        /// When the turn last produced anything (see `checkForStalls`).
+        var lastOutputAt = Date()
+
+        init(prompt: String, logStartIndex: Int, promptMarkerID: UUID?) {
+            self.prompt = prompt
+            self.logStartIndex = logStartIndex
+            self.promptMarkerID = promptMarkerID
+        }
     }
 
     /// Follow-ups typed while the task's round was still in flight — the CLI
@@ -156,28 +165,5 @@ extension AgentTaskManager {
         let prompt: String
         let imagesJPEG: [Data]
         let markerID: UUID
-    }
-
-    struct ExternalTrackedTool {
-        let engine: AgentEngine
-        let toolName: String
-        let folder: URL
-        let sessionID: String?
-        let startedAt: Date
-    }
-
-    func resumeAfterEntitlementRestored() {
-        guard externalMonitorTimer == nil else { return }
-        scanExternalApprovalSessions()
-        startExternalApprovalMonitoring()
-    }
-
-    func startExternalApprovalMonitoring() {
-        externalMonitorTimer = Timer.scheduledTimer(
-            withTimeInterval: 0.5,
-            repeats: true
-        ) { [weak self] _ in
-            Task { @MainActor in self?.scanExternalApprovalSessions() }
-        }
     }
 }

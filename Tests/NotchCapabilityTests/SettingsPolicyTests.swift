@@ -26,11 +26,6 @@ final class SettingsPolicyTests: XCTestCase {
     // MARK: - Agent timings
 
     func testAgentTimingsFallBackToTheirDocumentedDefaults() {
-        withStoredValue("agentPermissionDelay") {
-            UserDefaults.standard.removeObject(forKey: "agentPermissionDelay")
-            XCTAssertEqual(AgentPermissionPolicy.delay, AgentPermissionPolicy.defaultDelay)
-            XCTAssertEqual(AgentPermissionPolicy.delay, 5)
-        }
         withStoredValue("agentStalledAfter") {
             UserDefaults.standard.removeObject(forKey: "agentStalledAfter")
             XCTAssertEqual(AgentSessionTerminal.stalledAfter, 180)
@@ -38,17 +33,6 @@ final class SettingsPolicyTests: XCTestCase {
         withStoredValue("agentActiveFileWindow") {
             UserDefaults.standard.removeObject(forKey: "agentActiveFileWindow")
             XCTAssertEqual(AgentSessionObservation.activeFileWindow, 24 * 60 * 60)
-        }
-    }
-
-    func testAStoredPermissionDelayChangesWhenAToolCallCountsAsAPrompt() {
-        withStoredValue("agentPermissionDelay") {
-            AgentPermissionPolicy.delay = 30
-            XCTAssertFalse(AgentPermissionPolicy.needsTerminalHandoff(forToolName: "Bash", elapsed: 29))
-            XCTAssertTrue(AgentPermissionPolicy.needsTerminalHandoff(forToolName: "Bash", elapsed: 30))
-            // The eligible-tool list is what excuses read-only work, not the timer:
-            // a longer fuse must not start surfacing Read.
-            XCTAssertFalse(AgentPermissionPolicy.needsTerminalHandoff(forToolName: "Read", elapsed: 300))
         }
     }
 
@@ -77,12 +61,7 @@ final class SettingsPolicyTests: XCTestCase {
     }
 
     func testAZeroOrNegativeStoredTimingIsIgnoredRatherThanObeyed() {
-        // A zero permission delay would make every eligible tool call an instant
-        // prompt, and a zero stall window would mark every live turn interrupted.
-        withStoredValue("agentPermissionDelay") {
-            UserDefaults.standard.set(0.0, forKey: "agentPermissionDelay")
-            XCTAssertEqual(AgentPermissionPolicy.delay, AgentPermissionPolicy.defaultDelay)
-        }
+        // A zero stall window would mark every live turn interrupted.
         withStoredValue("agentStalledAfter") {
             UserDefaults.standard.set(-1.0, forKey: "agentStalledAfter")
             XCTAssertEqual(AgentSessionTerminal.stalledAfter,

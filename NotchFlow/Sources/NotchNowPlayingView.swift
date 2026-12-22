@@ -29,6 +29,9 @@ struct NotchNowPlayingView: View {
         )
         .onDisappear { model.setPanelControlInteraction(false) }
         .task {
+            // The Media tab on screen is the user reaching for media: only now
+            // may a Music or Spotify poll raise macOS's Automation dialog.
+            capabilities.allowMediaAutomationPrompt()
             await capabilities.refresh()
         }
     }
@@ -39,8 +42,9 @@ struct NotchNowPlayingView: View {
                 Image(systemName: "music.note")
                 Text("Nothing playing").font(.sf(12.5, weight: .semibold))
             }.foregroundStyle(Tokens.text2)
-            Text("Start listening in a player to see controls here.")
+            Text(emptyPlayerHint)
                 .font(.sf(10.5, weight: .regular)).foregroundStyle(Tokens.text3)
+                .fixedSize(horizontal: false, vertical: true)
             if let error = capabilities.mediaError {
                 Text(error)
                     .font(.sf(9.5, weight: .medium))
@@ -49,6 +53,19 @@ struct NotchNowPlayingView: View {
             }
             HStack(spacing: 8) { playerShortcut(.spotify); playerShortcut(.appleMusic) }
         }
+    }
+
+    /// A pinned player is followed even while another app plays, so a blank
+    /// card under a pin must name the pin, or it reads as "nothing is playing
+    /// anywhere". The service reports the pinned player's own (empty) state
+    /// only while the pin is honoured; an uninstalled pin falls back to
+    /// Automatic and its state then carries another source.
+    private var emptyPlayerHint: String {
+        if let pinned = capabilities.preferredMediaSource, capabilities.media.source == pinned {
+            let name = pinned == .nowPlaying ? "browser & other apps" : pinned.followPlayerLabel
+            return "Following \(name). Change in Settings → Media."
+        }
+        return "Start listening in a player to see controls here."
     }
 
     private func playerShortcut(_ source: MediaSource) -> some View {
@@ -161,7 +178,11 @@ struct NotchNowPlayingView: View {
         }
     }
 
+    /// `Int(_:)` traps on a non-finite or huge value. `MediaState` already
+    /// sanitizes its times, but a pending seek comes straight from the slider,
+    /// so the label clamps too.
     private func time(_ value: TimeInterval) -> String {
-        String(format: "%d:%02d", Int(value) / 60, Int(value) % 60)
+        let seconds = value.isFinite ? Int(min(max(value, 0), MediaState.maximumUnboundedPosition)) : 0
+        return String(format: "%d:%02d", seconds / 60, seconds % 60)
     }
 }

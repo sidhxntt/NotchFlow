@@ -64,7 +64,6 @@ final class AgentTaskManager: ObservableObject {
 
     /// Every live or finished-but-undismissed task, in spawn order.
     @Published var tasks: [AgentTask] = []
-    @Published var externalApprovals: [ExternalApproval] = []
 
     /// Fired on the main actor when a run settles as success or failure (never
     /// cancel — the user just did that by hand). `AppDelegate` wires this to
@@ -72,18 +71,20 @@ final class AgentTaskManager: ObservableObject {
     /// dismissed card isn't the end of the record.
     var onSettled: ((AgentTask) -> Void)? = nil
     var runs: [UUID: RunState] = [:]
-    var appServerPrompts: [UUID: String] = [:]
+    /// Codex app-server rounds in flight, by task id — the app-server twin of
+    /// `runs`, for turns that have no process of their own.
+    var appServerRounds: [UUID: AppServerRound] = [:]
+    /// Codex tasks whose rounds run as `codex exec` processes instead of app-server
+    /// turns: a round that carried images, a resumed run, or a run re-adopted
+    /// after a relaunch. Their follow-ups stay on the process path.
+    var processBackedCodexTasks: Set<UUID> = []
     var pendingFollowUps: [UUID: [QueuedFollowUp]] = [:]
 
-    var externalReadOffsets: [String: UInt64] = [:]
-    var externalSessionInfo: [String: (folder: URL, sessionID: String?)] = [:]
-    var externalTrackedTools: [String: ExternalTrackedTool] = [:]
-    var externalMonitorTimer: Timer?
+    /// Ticks while any task runs, to flag a round that has gone quiet (see
+    /// `checkForStalls`). Nil when nothing is running.
+    var stallTimer: Timer?
 
-    init() {
-        scanExternalApprovalSessions()
-        startExternalApprovalMonitoring()
+    deinit {
+        stallTimer?.invalidate()
     }
-
-    deinit { externalMonitorTimer?.invalidate() }
 }

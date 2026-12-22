@@ -726,25 +726,29 @@ struct CommandCodeCLIService: AIService {
 
             let state = CommandCodeStreamState()
 
-            outPipe.fileHandleForReading.readabilityHandler = { handle in
-                let data = handle.availableData
-                guard !data.isEmpty else { return }
+            // Read through `CLIPipeReader` so the bytes the CLI writes just
+            // before it exits (its final answer event) are drained at exit
+            // instead of racing the termination handler.
+            let outReader = CLIPipeReader(outPipe.fileHandleForReading)
+            let errReader = CLIPipeReader(errPipe.fileHandleForReading)
+            outReader.start { data in
                 for text in state.ingest(data) {
                     continuation.yield(text)
                 }
             }
-            errPipe.fileHandleForReading.readabilityHandler = { handle in
-                let data = handle.availableData
-                if !data.isEmpty { state.appendStderr(data) }
-            }
+            errReader.start { state.appendStderr($0) }
 
             let watchdog = DispatchWorkItem { if process.isRunning { process.terminate() } }
             DispatchQueue.global().asyncAfter(deadline: .now() + Self.timeout, execute: watchdog)
 
             process.terminationHandler = { proc in
                 watchdog.cancel()
-                outPipe.fileHandleForReading.readabilityHandler = nil
-                errPipe.fileHandleForReading.readabilityHandler = nil
+                outReader.finish { data in
+                    for text in state.ingest(data) {
+                        continuation.yield(text)
+                    }
+                }
+                errReader.finish { state.appendStderr($0) }
                 try? FileManager.default.removeItem(at: workDir)
 
                 let snapshot = state.finish()

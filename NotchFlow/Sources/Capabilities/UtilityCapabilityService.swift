@@ -50,8 +50,52 @@ final class UtilityCapabilityService: ObservableObject {
             }
     }
 
-    func refreshCalendar() async {
+    /// What the Utilities pane runs each time it appears. Calendar and Location
+    /// both ask on first use, and on a first open the two system dialogs used to
+    /// stack over the notch at once. So the pane asks for one per appearance:
+    /// Calendar first, and Location on a later visit once Calendar is answered.
+    func refreshForPane() async {
+        let defersWeather = Self.defersWeatherPrompt(
+            calendarStatus: EKEventStore.authorizationStatus(for: .event),
+            fullAccessUpgradeAsked: didRequestFullCalendarAccess,
+            locationStatus: WeatherLocationProvider.shared.authorization)
+        guard !defersWeather else {
+            await refreshCalendar(askIfNeeded: true)
+            return
+        }
+        // Side by side, as before: neither waits on the other's network or
+        // dialog when at most one of them can ask.
+        async let weatherRefreshed: Void = refreshWeather()
+        await refreshCalendar(askIfNeeded: true)
+        await weatherRefreshed
+    }
+
+    /// Whether this appearance leaves the Location prompt for later, because
+    /// `refreshCalendar(askIfNeeded: true)` is about to show the Calendar one.
+    /// Mirrors when that call asks: a status not yet decided, or the one-time
+    /// write-only → full upgrade.
+    nonisolated static func defersWeatherPrompt(calendarStatus: EKAuthorizationStatus,
+                                                fullAccessUpgradeAsked: Bool,
+                                                locationStatus: CLAuthorizationStatus) -> Bool {
+        guard locationStatus == .notDetermined else { return false }
+        switch calendarStatus {
+        case .notDetermined: return true
+        case .writeOnly: return !fullAccessUpgradeAsked
+        default: return false
+        }
+    }
+
+    /// Re-read upcoming events. Only the pane that shows the calendar passes
+    /// `askIfNeeded` (UTL-04): launch and the change observers read what access
+    /// already allows and never raise the Calendar prompt, so a first launch
+    /// asks for nothing until the user opens the place that uses it.
+    func refreshCalendar(askIfNeeded: Bool = false) async {
         let status = EKEventStore.authorizationStatus(for: .event)
+        if !askIfNeeded, status == .notDetermined || status == .writeOnly {
+            upcomingEvents = []
+            calendarPermission = .unknown
+            return
+        }
         switch status {
         case .fullAccess:
             calendarPermission = .authorized
@@ -140,17 +184,79 @@ final class UtilityCapabilityService: ObservableObject {
         return nil
     }
 
+    /// Why the preview is not showing when the user asked for it — the camera is
+    /// held by another app, missing, or stopped with an error (UTL-06). Nil while
+    /// the preview runs or was never asked for.
+    @Published private(set) var webcamNotice: String?
+
+    /// Bumped by every stop. A start that was still waiting on the permission
+    /// prompt when the panel closed must not open the camera afterwards: nothing
+    /// would be left on screen to close it, and the camera light would stay on.
+    private var webcamGeneration = 0
+    private var webcamErrorObserver: NSObjectProtocol?
+
     func startWebcam() async {
+        webcamGeneration += 1
+        let generation = webcamGeneration
+        webcamNotice = nil
         let granted = await AVCaptureDevice.requestAccess(for: .video)
-        guard granted else { webcamPermission = .denied; return }
+        // Closed (or restarted) while the prompt was up: stay off.
+        guard generation == webcamGeneration else { return }
+        guard granted else {
+            webcamPermission = .denied
+            // Without a line the Open button simply did nothing: macOS does not
+            // ask again once access was refused.
+            webcamNotice = "Allow camera access in System Settings → Privacy & Security → Camera."
+            return
+        }
         webcamPermission = .authorized
-        guard let device = AVCaptureDevice.default(for: .video) else { webcamPermission = .unavailable; return }
+        guard let device = AVCaptureDevice.default(for: .video) else {
+            webcamPermission = .unavailable
+            webcamNotice = "No camera is connected."
+            return
+        }
         let session = AVCaptureSession()
-        guard let input = try? AVCaptureDeviceInput(device: device), session.canAddInput(input) else { webcamPermission = .unavailable; return }
+        guard let input = try? AVCaptureDeviceInput(device: device), session.canAddInput(input) else {
+            webcamPermission = .unavailable
+            webcamNotice = "The camera is in use by another app, or is unavailable."
+            return
+        }
         session.addInput(input)
         session.startRunning()
+        guard generation == webcamGeneration else {
+            session.stopRunning()
+            return
+        }
+        guard session.isRunning else {
+            session.stopRunning()
+            webcamNotice = "The camera is in use by another app, or is unavailable."
+            return
+        }
         webcamSession = session
+        // A camera taken by another app (or unplugged) mid-preview stops the
+        // session with a runtime error; drop the dead preview and say why.
+        let sessionID = ObjectIdentifier(session)
+        webcamErrorObserver = NotificationCenter.default.addObserver(
+            forName: AVCaptureSession.runtimeErrorNotification, object: session, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, self.webcamSession.map(ObjectIdentifier.init) == sessionID else { return }
+                self.stopWebcam()
+                self.webcamNotice = "The camera stopped. Another app may be using it."
+            }
+        }
     }
 
-    func stopWebcam() { webcamSession?.stopRunning(); webcamSession = nil }
+    /// Always safe to call: it turns a running preview off and cancels one that is
+    /// still starting, so the camera light goes off whichever came first.
+    func stopWebcam() {
+        webcamGeneration += 1
+        if let webcamErrorObserver {
+            NotificationCenter.default.removeObserver(webcamErrorObserver)
+            self.webcamErrorObserver = nil
+        }
+        webcamSession?.stopRunning()
+        webcamSession = nil
+        webcamNotice = nil
+    }
 }

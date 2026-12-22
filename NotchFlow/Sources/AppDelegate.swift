@@ -35,6 +35,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var licenseObserver: AnyCancellable?
     private var agenticModeObserver: AnyCancellable?
     private var productServicesStarted = false
+    /// Set once the shell environment warm-up has been queued, which the CLI
+    /// warm-ups depend on; see `warmUpAgenticServicesIfNeeded`.
+    private var agenticWarmUpsArmed = false
+    private var agenticWarmUpsDone = false
+    /// True once the product has run in this process and then been torn down by
+    /// a blocked entitlement. Starting it a second time in the same process would
+    /// register every observer in `startProductServices` again, so the next
+    /// unblock relaunches the app instead (see `applyEntitlement`).
+    private var productServicesWereSuspended = false
+    private var relaunchInFlight = false
+    /// Ticks while running work finishes after a license block (LIC-02).
+    private var licenseGraceTimer: Timer?
     /// Retains the explicit Dot Dock artwork. AppKit's default tile can re-read
     /// the bundle icon after an accessory app becomes regular, so Dot owns the
     /// tile content directly; Original removes the view and restores default
@@ -183,6 +195,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// rather than start a second round.
     private var isCapturingSelection = false
 
+    /// The selected-text shortcut found Accessibility missing and already took
+    /// the user to its privacy pane once this launch.
+    private var accessibilityPaneShownThisLaunch = false
+
+    /// Whether `app` has an ordinary window on the Space the user is looking at.
+    /// The window list carries owner and layer without Screen Recording access.
+    private static func hasWindowOnCurrentSpace(_ app: NSRunningApplication) -> Bool {
+        guard let windows = CGWindowListCopyWindowInfo(
+            [.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]]
+        else { return true }
+        return windows.contains { window in
+            (window[kCGWindowOwnerPID as String] as? pid_t) == app.processIdentifier
+                && (window[kCGWindowLayer as String] as? Int) == 0
+        }
+    }
+
+    /// Mouse monitors behind `updatePanelPointerGate`.
+    private var panelPointerMonitors: [Any] = []
+
     /// The app that was frontmost right before the panel opened. The open path
     /// activates Notch (see the `$open` observer) so accessibility-based input
     /// tools can reach the prompt field; this is who gets activation back when
@@ -239,12 +270,50 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
 
+        // Clear what an interrupted in-app update left beside this app: hidden
+        // staging folders and backups. File work only, so off the main thread.
+        let runningBundle = Bundle.main.bundleURL
+        Task.detached(priority: .utility) {
+            UpdateInstallPlanner.sweepLeftovers(besideRunningBundle: runningBundle)
+        }
+
         APIKeyStore.migrateLegacyKeys()
         // This is deliberately outside the entitlement boundary. The menu is
         // the one always-visible route back to Buy / Activate when product
         // services are unavailable, so it must exist while the state is still
         // checking and after a trial expires.
         installMenuBar()
+
+        // Settings are a real macOS Settings scene. Keep the notch out of the
+        // transition: opening preferences must never replace a conversation or
+        // expand the island just to configure the app. Registered here, outside
+        // the entitlement boundary, because restricted Settings → About is the
+        // only route to Buy and Activate: a launch that is blocked from the start
+        // never runs `startProductServices`, and the menu's Buy and Activate
+        // items post this notification. `SettingsWindowController` itself narrows
+        // the window to About while the license is blocked.
+        NotificationCenter.default.addObserver(
+            forName: .openSettingsRequested,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                guard let self else { return }
+                SettingsWindowController.shared.present(model: self.model)
+            }
+        }
+
+        // The trial's expiry timer is a sleeping task; re-read the trial clock
+        // on wake so a trial that ran out while the lid was shut is blocked
+        // before the first request after wake.
+        NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification,
+            object: nil,
+            queue: .main
+        ) { _ in
+            MainActor.assumeIsolated { LicenseService.shared.reevaluateTrial() }
+        }
+
         let license = LicenseService.shared
         licenseObserver = license.$committedState
             .removeDuplicates()
@@ -254,6 +323,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Task {
             await license.resolveInitialState()
         }
+    }
+
+    /// Opening NotchFlow again while it runs (double-clicking it in Finder,
+    /// Spotlight, Launchpad, or the Dock icon with no window open) brings up
+    /// Settings. An accessory app otherwise ignores the reopen, and that left no
+    /// way back in for someone who had cleared the summon shortcut and hidden
+    /// both icons, or whose notch sits on a closed lid (SET-02). Settings is
+    /// already narrowed to About while the licence is blocked. `flag` is not
+    /// consulted: the notch panels are always "visible windows", so it would
+    /// never be false.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        // Before product services start, `model` must not be built here; the
+        // menu bar's own Settings route is used instead.
+        if productServicesStarted {
+            SettingsWindowController.shared.present(model: model)
+        } else {
+            NotificationCenter.default.post(name: .openSettingsRequested, object: nil)
+        }
+        return false
     }
 
     /// Product construction is intentionally below the entitlement boundary.
@@ -281,6 +369,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         startFileDragMonitor()
+        // Staged drops whose delayed removal a quit cut short (TRY-10).
+        capabilities.sweepStagedFiles()
 
         // Agent app by default: no Dock icon, no app menu — it's a pure overlay.
         // The user can opt into a Dock icon (Settings → General), which flips this
@@ -343,11 +433,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // the first time Settings asks `isAvailable` (a SwiftUI render) it reads a
         // warm cache instead of paying the smoke-test spawn on the main thread.
         // Command Code is not among them any more — it is retired, so `cmd` is never
-        // spawned at all (see `CommandCodeCLIService.isRetired`).
-        CodexCLIService.warmUp()
-        ClaudeCLIService.warmUp()
-        GrokCLIService.warmUp()
-        PiCLIService.warmUp()
+        // spawned at all (see `CommandCodeCLIService.isRetired`). Only in Agentic
+        // mode: Generic mode spawns no AI tool and fetches no model list (SET-03);
+        // turning Agentic mode on later runs the same warm-ups then.
+        agenticWarmUpsArmed = true
+        warmUpAgenticServicesIfNeeded()
         // Same reason: resolving the proxy may spawn a login shell, and the first
         // agent run must not wait on it.
         ProxyConfig.warmUp()
@@ -356,6 +446,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Accessibility and never prompts for it — same standing rule as the
         // clipboard reads in `HotKey`.
         startAlertBannerWatch()
+        // Clipboard history captures from its init when the saved switch is on;
+        // build it now so a relaunch records copies before the card is opened.
+        _ = ClipboardHistoryService.shared
         capabilityRefreshTask = Task { [capabilities] in
             while !Task.isCancelled {
                 await capabilities.refresh()
@@ -368,10 +461,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 try? await Task.sleep(for: .seconds(1))
             }
         }
-        // Request Calendar access at launch so the workspace can populate its event
-        // capability. Camera stays user-initiated: macOS displays that prompt only
-        // when the user turns on the webcam surface, avoiding an unexpected camera
-        // activation every time the notch starts.
+        // Read Calendar at launch if access was already granted, so the workspace
+        // can populate its event capability — but never ask here (UTL-04): the
+        // prompt waits for the Utilities pane, where the calendar is used. Camera
+        // stays user-initiated the same way: macOS displays that prompt only when
+        // the user turns on the webcam surface.
         Task { [utilityCapabilities] in
             await utilityCapabilities.refreshCalendar()
         }
@@ -394,15 +488,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // cue (and records the first-launch baseline) off the launch path.
             // Notes are bundled into the app — there's nothing to fetch.
             _ = WhatsNewService.shared
-            // Refresh the curated model manifest (shortlists + default models,
-            // hot-updated from the website) on the same quiet cadence.
-            await RemoteModelManifest.refreshIfDue()
         }
 
         model.onIslandFrameChange = { [weak self] id, island in
             self?.fitPanel(id, island: island)
+            // The island can grow under a parked pointer (a keyboard summon,
+            // an approval card), so the mouse gate follows the shape too.
+            self?.updatePanelPointerGate()
         }
         rebuildPanels()
+        startPanelPointerGate()
 
         // The one and only first run: the screen goes black, the mark becomes a
         // real 3D object, spins once and flies into the notch — and the panel
@@ -412,6 +507,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if OnboardingService.shared.showIntro, let screen = preferredScreen() {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
                 guard let self else { return }
+                // Not over a presentation or a full-screen app: the intro stays
+                // pending and plays on a later launch instead.
+                guard !IntroAnimation.shouldDefer(on: screen) else { return }
                 NSApp.activate(ignoringOtherApps: true)
                 IntroAnimation.shared.play(on: screen, veiled: { [weak self] in
                     // Once the veil is opaque the resting island is invisible
@@ -453,10 +551,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // (open, activeDisplay) together so a display *switch* while open hands
         // the keyboard over with the island.
         openObserver = model.$open
-            .combineLatest(model.$activeDisplay)
+            .combineLatest(model.$activeDisplay, model.$keyboardDeferredForApproval)
             .removeDuplicates(by: ==)
-            .sink { [weak self] isOpen, active in
+            .sink { [weak self] isOpen, active, keyboardDeferred in
                 guard let self else { return }
+                if isOpen && keyboardDeferred {
+                    // An approval opened the panel while the user may be typing
+                    // elsewhere: uncover the canvas so the card draws, but take
+                    // neither the keyboard nor the outside selection. This runs
+                    // again with `keyboardDeferred` false once the pointer moves
+                    // onto the panel, and the branch below hands the keyboard over.
+                    for (id, panel) in self.panels where self.model.isOpen(on: id) {
+                        self.panelShrinks[id]?.cancel()
+                        panel.setVisibleHeight(self.canvasHeight)
+                    }
+                    return
+                }
                 if isOpen {
                     // Uncover the whole canvas before the open spring's first
                     // frame, so nothing it draws lands outside the window.
@@ -519,11 +629,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     // window down with it (it would look like it closed itself). The
                     // History window is independent of the notch panel — folding the
                     // notch must not disturb it.
+                    //
+                    // The recorded app is skipped when it was hidden meanwhile
+                    // (activating would unhide it) or has no window on the Space
+                    // the user is on now (activating would switch Spaces). Then
+                    // NotchFlow just steps back and macOS picks the frontmost
+                    // window here (INP-06).
                     if NSApp.isActive,
-                       !HistoryArchiveWindowController.shared.isVisible,
-                       let prev = self.appToRestoreOnClose, !prev.isTerminated {
-                        NSApp.yieldActivation(to: prev)
-                        prev.activate()
+                       !HistoryArchiveWindowController.shared.isVisible {
+                        if let prev = self.appToRestoreOnClose, !prev.isTerminated,
+                           !prev.isHidden, Self.hasWindowOnCurrentSpace(prev) {
+                            NSApp.yieldActivation(to: prev)
+                            prev.activate()
+                        } else if self.appToRestoreOnClose != nil {
+                            NSApp.deactivate()
+                        }
                     }
                     self.appToRestoreOnClose = nil
                 }
@@ -799,20 +919,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
 
-        // Settings are a real macOS Settings scene. Keep the notch out of the
-        // transition: opening preferences must never replace a conversation or
-        // expand the island just to configure the app.
-        NotificationCenter.default.addObserver(
-            forName: .openSettingsRequested,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor in
-                guard let self else { return }
-                SettingsWindowController.shared.present(model: self.model)
-            }
-        }
-
         // The app menu's "Check for Updates…" command (see `NotchFlowApp`'s
         // `.commands`) routes here: open Settings → About and start a manual check.
         NotificationCenter.default.addObserver(
@@ -1015,9 +1121,117 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func applyEntitlement(_ state: LicenseState, service: LicenseService) {
         if state.allowsProductServices {
+            // Activated while running work was still finishing: nothing was torn
+            // down, so the product simply carries on.
+            endLicenseGrace(stopped: 0)
+            LicenseBlockGraceStatus.shared.clear()
+            if productServicesWereSuspended {
+                relaunchForCleanStart()
+                return
+            }
             startProductServices()
         } else if state.shouldPresentRestrictedSettings {
+            suspendProductServicesAfterRunningWork()
+        }
+    }
+
+    // MARK: - License block grace (LIC-02)
+
+    /// The block takes effect for new work at once: every entry point (Ask,
+    /// agent start, follow-up, resume, prompt shortcut) reads the license state
+    /// itself. Work already running is not killed on the spot, because a SIGTERM
+    /// in the middle of an agent's edit leaves the repository half changed.
+    /// Instead it gets up to `LicenseBlockGrace.limit` to finish, the notch stays
+    /// up so its cards and approvals can still be answered, and Settings → About
+    /// says what is happening. The full suspension runs when the last round ends
+    /// or at the deadline, whichever comes first.
+    private func suspendProductServicesAfterRunningWork() {
+        guard productServicesStarted else {
             suspendProductServices()
+            return
+        }
+        let status = LicenseBlockGraceStatus.shared
+        guard !status.isActive else { return }
+        let running = runningProductWork()
+        guard running > 0 else {
+            suspendProductServices()
+            return
+        }
+        // Queued follow-ups are new work, so they go now rather than at the end.
+        AgentTaskManager.shared.dropQueuedFollowUpsForLicenseBlock()
+        let now = Date()
+        status.begin(LicenseBlockGrace(startedAt: now), runningWork: running, now: now)
+        presentRestrictedSettings()
+        licenseGraceTimer?.invalidate()
+        licenseGraceTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.advanceLicenseGrace() }
+        }
+    }
+
+    private func advanceLicenseGrace() {
+        let status = LicenseBlockGraceStatus.shared
+        guard let grace = status.grace else {
+            endLicenseGrace(stopped: 0)
+            return
+        }
+        let now = Date()
+        let running = runningProductWork()
+        switch grace.step(runningWork: running, now: now) {
+        case .keepWaiting:
+            status.update(runningWork: running, now: now)
+        case .finished:
+            endLicenseGrace(stopped: 0)
+            suspendProductServices()
+        case .deadlineReached:
+            endLicenseGrace(stopped: running)
+            suspendProductServices()
+        }
+    }
+
+    /// Stops the grace timer. `stopped` is recorded for the license card only
+    /// when a grace was actually running.
+    private func endLicenseGrace(stopped: Int) {
+        licenseGraceTimer?.invalidate()
+        licenseGraceTimer = nil
+        if LicenseBlockGraceStatus.shared.isActive {
+            LicenseBlockGraceStatus.shared.end(stopped: stopped)
+        }
+    }
+
+    /// Agent runs (CLI processes and Codex app-server turns), Ask rounds still
+    /// streaming (on screen or detached) and file tray conversions. A
+    /// conversion times out after 5 minutes, well inside the grace.
+    private func runningProductWork() -> Int {
+        AgentTaskManager.shared.runningTasks.count + model.roundsInFlight
+            + FileConversionService.shared.running.count
+    }
+
+    /// The trial expired (or the license was refused) while the app was running,
+    /// and the user has now activated. `startProductServices` adds its
+    /// NotificationCenter observers without keeping their tokens, so running it
+    /// twice in one process would make every handler fire twice. A fresh process
+    /// starts once, cleanly; the single-instance guard retires this one.
+    private func relaunchForCleanStart() {
+        guard !relaunchInFlight else { return }
+        relaunchInFlight = true
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.createsNewApplicationInstance = true
+        NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL,
+                                           configuration: configuration) { _, error in
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    if error == nil {
+                        NSApp.terminate(nil)
+                    } else {
+                        // The relaunch could not start. Running with doubled
+                        // observers is better than leaving a paying user with
+                        // no notch at all, so start in place.
+                        self.relaunchInFlight = false
+                        self.productServicesWereSuspended = false
+                        self.startProductServices()
+                    }
+                }
+            }
         }
     }
 
@@ -1025,10 +1239,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// closing the sockets makes existing terminal hooks fail open to their
     /// native prompts; with it on, the same bridges resume their normal Notch
     /// approval route.
+    /// The AI-only launch work: resolving the agent CLIs (each one spawned once
+    /// for a smoke test) and refreshing the remote model manifest. Runs once,
+    /// at launch in Agentic mode or when Agentic mode is first turned on, and
+    /// never while it is off (SET-03).
+    private func warmUpAgenticServicesIfNeeded() {
+        guard agenticWarmUpsArmed, !agenticWarmUpsDone, capabilities.agenticModeEnabled else { return }
+        agenticWarmUpsDone = true
+        CodexCLIService.warmUp()
+        ClaudeCLIService.warmUp()
+        GrokCLIService.warmUp()
+        PiCLIService.warmUp()
+        // Refresh the curated model manifest (shortlists + default models,
+        // hot-updated from the website), deferred past launch so it never
+        // competes with first paint.
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            await RemoteModelManifest.refreshIfDue()
+        }
+    }
+
     private func applyAgenticMode(_ enabled: Bool) {
         guard productServicesStarted else { return }
         if enabled {
-            AgentTaskManager.shared.resumeAfterEntitlementRestored()
+            warmUpAgenticServicesIfNeeded()
             ClaudeHookBridge.shared.startIfNeeded()
             CodexTerminalHookBridge.shared.startIfNeeded()
             CodexTerminalHookBridge.shared.inspectGlobalHookConfiguration()
@@ -1048,6 +1282,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
         productServicesStarted = false
+        productServicesWereSuspended = true
 
         ProductRuntimeSuspension(
             cancelModelWork: { [weak self] in
@@ -1066,8 +1301,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.panelMetrics.removeAll()
                 // Close any AppKit/SwiftUI product window not owned by one of the
                 // explicit controllers above. Restricted Settings is presented
-                // only after this sweep.
-                NSApp.windows.forEach { $0.close() }
+                // only after this sweep. Two kinds of window are not product
+                // surfaces and are left to their owners: the status item's own
+                // window (closing it can take the menu bar icon, the only route
+                // back to Buy and Activate, off screen) and open/save panels,
+                // which are cancelled so a modal session ends the normal way
+                // instead of losing its window underneath it.
+                for window in NSApp.windows {
+                    if let panel = window as? NSSavePanel {
+                        if panel.isVisible { panel.cancel(nil) }
+                    } else if !Self.isStatusBarWindow(window) {
+                        window.close()
+                    }
+                }
             },
             removeProductEntryPoints: { [weak self] in
                 self?.removeProductEntryPointsForLicenseBlock()
@@ -1076,6 +1322,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self?.presentRestrictedSettings()
             }
         ).execute()
+    }
+
+    /// AppKit hosts each status item's button in a private `NSStatusBarWindow`
+    /// that is listed in `NSApp.windows` like any other window.
+    private static func isStatusBarWindow(_ window: NSWindow) -> Bool {
+        NSStringFromClass(type(of: window)).contains("StatusBar")
     }
 
     /// The only recovery surface for an expired trial or invalid license. This
@@ -1116,10 +1368,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { [weak self] in
             guard let self else { return }
             let alert = NSAlert()
-            alert.messageText = "Enable Mac features when you need them"
-            alert.informativeText = "Accessibility is required for app notification banners. Automation controls Music and Spotify. Notifications deliver timers and reminders. You can grant each one later in Settings."
-            alert.addButton(withTitle: "Review Permissions")
-            alert.addButton(withTitle: "Not Now")
+            alert.messageText = L("onboarding.permissions.title")
+            alert.informativeText = L("onboarding.permissions.body")
+            alert.addButton(withTitle: L("onboarding.permissions.review"))
+            alert.addButton(withTitle: L("onboarding.permissions.notNow"))
             let response = alert.runModal()
             guard response == .alertFirstButtonReturn else { return }
             self.model.settingsSection = InlineSettingsView.Section.global.rawValue
@@ -1391,8 +1643,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 action(selectedText, triggerPoint, sourceApplication)
             case .permissionRequired:
                 unavailable()
-                // A previous denial suppresses macOS's one-time alert. Always take the
-                // user to the exact privacy pane as the deterministic recovery path.
+                // A previous denial suppresses macOS's one-time alert, so the
+                // exact privacy pane is the deterministic recovery path. It opens
+                // once per launch: after that one explanation a press stays
+                // quiet instead of throwing System Settings up every time (CLP-07).
+                guard !self.accessibilityPaneShownThisLaunch else { return }
+                self.accessibilityPaneShownThisLaunch = true
                 guard let url = URL(string:
                     "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
                 else { return }
@@ -1549,6 +1805,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             },
             checkForUpdates: { [weak self] in
                 self?.checkForUpdatesFromMenu()
+            },
+            isAgenticModeEnabled: { [weak self] in
+                self?.capabilities.agenticModeEnabled ?? true
             }
         ))
         menuBar?.apply()
@@ -1631,6 +1890,44 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             })
         monitor.start()
         fileDragMonitor = monitor
+    }
+
+    /// Watch the pointer so each panel takes the mouse only over its island
+    /// (DSP-01, `PanelPointerPolicy`). Mouse monitors need no permission. The
+    /// global monitor sees the pointer over other apps (where an ignoring panel
+    /// sends it); the local one sees it over NotchFlow's own windows.
+    private func startPanelPointerGate() {
+        guard panelPointerMonitors.isEmpty else { return }
+        let mask: NSEvent.EventTypeMask = [
+            .mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged,
+            .leftMouseDown, .leftMouseUp, .rightMouseUp, .otherMouseUp,
+        ]
+        if let global = NSEvent.addGlobalMonitorForEvents(matching: mask, handler: { [weak self] _ in
+            MainActor.assumeIsolated { self?.updatePanelPointerGate() }
+        }) {
+            panelPointerMonitors.append(global)
+        }
+        if let local = NSEvent.addLocalMonitorForEvents(matching: mask, handler: { [weak self] event in
+            MainActor.assumeIsolated { self?.updatePanelPointerGate() }
+            return event
+        }) {
+            panelPointerMonitors.append(local)
+        }
+        updatePanelPointerGate()
+    }
+
+    private func updatePanelPointerGate() {
+        let pointer = NSEvent.mouseLocation
+        let buttonHeld = NSEvent.pressedMouseButtons != 0
+        for (id, panel) in panels {
+            let accepts = PanelPointerPolicy.acceptsMouse(
+                pointer: pointer,
+                interactiveRects: model.interactiveScreenRects(on: id),
+                slop: model.isOpen(on: id) ? PanelPointerPolicy.openSlop : PanelPointerPolicy.restingSlop,
+                buttonHeld: buttonHeld,
+                currentlyAccepting: !panel.ignoresMouseEvents)
+            if panel.ignoresMouseEvents == accepts { panel.ignoresMouseEvents = !accepts }
+        }
     }
 
     private func setPanelsHiddenForSecurePrompt(_ hidden: Bool) {
@@ -1850,13 +2147,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return h > 4 ? min(h, 40) : 24
     }
 
-    /// Prefer the screen that actually has a notch (its `safeAreaInsets.top`
-    /// exceeds the menu-bar height). Fall back to the main screen.
+    /// The one screen the "Built-in display" placement uses; see
+    /// `DisplayPlacement.singleScreen(among:)`.
     private func preferredScreen() -> NSScreen? {
-        if let notched = NSScreen.screens.first(where: { $0.safeAreaInsets.top > 0 }) {
-            return notched
-        }
-        return NSScreen.main ?? NSScreen.screens.first
+        DisplayPlacement.singleScreen(among: NSScreen.screens)
     }
 
     /// Where a summoned-from-anywhere open (⌘,) should land: the screen the
@@ -1871,13 +2165,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 }
 
 /// Which screens carry a notch island — persisted in `UserDefaults`, edited in
-/// Settings → Display, consumed by `AppDelegate.rebuildPanels()`.
+/// Settings → Appearance, consumed by `AppDelegate.rebuildPanels()`.
 enum DisplayPlacement: String, CaseIterable, Identifiable {
     /// Every connected screen gets an island: the real notch on the built-in
     /// display, a menu-bar-height virtual notch on externals. The default —
     /// the point of the app is being one hover away wherever you're working.
     case all
-    /// The classic single-panel behavior: only the notched (or main) screen.
+    /// The classic single-panel behavior: one screen, chosen by
+    /// `singleScreen(among:)`. The raw value stays "builtIn" so stored choices
+    /// keep working; the card says "Main display" when no built-in screen is on.
     case builtIn
 
     var id: String { rawValue }
@@ -1885,8 +2181,30 @@ enum DisplayPlacement: String, CaseIterable, Identifiable {
     var label: String {
         switch self {
         case .all:     return L("placement.all")
-        case .builtIn: return L("placement.builtIn")
+        case .builtIn:
+            return NSScreen.screens.contains(where: Self.isBuiltIn)
+                ? L("placement.builtIn") : L("placement.main")
         }
+    }
+
+    /// The screen `.builtIn` puts its island on: the notched screen, else the
+    /// built-in panel (a Mac laptop without a notch), else the primary display,
+    /// the one holding the menu bar (lid closed, a desktop Mac). Never
+    /// `NSScreen.main`: it follows the key window, which is the island itself
+    /// while it is open, so the island could hop between external screens on
+    /// every screen change (DSP-09).
+    static func singleScreen(among screens: [NSScreen]) -> NSScreen? {
+        screens.first(where: { $0.safeAreaInsets.top > 0 })
+            ?? screens.first(where: isBuiltIn)
+            ?? screens.first
+    }
+
+    /// Whether a screen is the Mac's own panel. A notch implies one; otherwise
+    /// CoreGraphics knows.
+    static func isBuiltIn(_ screen: NSScreen) -> Bool {
+        if screen.safeAreaInsets.top > 0 { return true }
+        guard let id = screen.displayID else { return false }
+        return CGDisplayIsBuiltin(id) != 0
     }
 
     private static let key = "displayPlacement"
@@ -1902,7 +2220,7 @@ enum DisplayPlacement: String, CaseIterable, Identifiable {
 }
 
 /// How eagerly the resting notch unfurls under the pointer — persisted in
-/// `UserDefaults`, edited in Settings → General, consumed by
+/// `UserDefaults`, edited in Settings → Appearance, consumed by
 /// `NotchModel.hoverEntered`.
 ///
 /// It exists because the resting hover strip spans the menu bar's full height,
@@ -2077,6 +2395,25 @@ enum LaunchAtLogin {
         SMAppService.mainApp.status == .enabled
     }
 
+    /// Registered but held by macOS until the user allows it in System
+    /// Settings → General → Login Items. `register()` can succeed into this
+    /// state, so the switch must not read it as a refusal and flip back.
+    static var needsApproval: Bool {
+        SMAppService.mainApp.status == .requiresApproval
+    }
+
+    /// What the Settings switch shows: on once the user asked for it, whether
+    /// macOS has already allowed it or is still waiting for approval.
+    static var isRequested: Bool {
+        let status = SMAppService.mainApp.status
+        return status == .enabled || status == .requiresApproval
+    }
+
+    /// Open System Settings → General → Login Items.
+    static func openLoginItemsSettings() {
+        SMAppService.openSystemSettingsLoginItems()
+    }
+
     /// Register or unregister the app as a login item. Throwing surfaces to the
     /// caller so the toggle can revert its optimistic state if the OS refuses
     /// (e.g. the item is disabled at the system level and needs the user to
@@ -2088,7 +2425,11 @@ enum LaunchAtLogin {
             // `.enabled` re-register is a no-op, so only act when the state differs.
             if service.status != .enabled { try service.register() }
         } else {
-            if service.status == .enabled { try service.unregister() }
+            // A registration still waiting for approval is unregistered too, or
+            // switching it off would leave it to start once the user allows it.
+            if service.status == .enabled || service.status == .requiresApproval {
+                try service.unregister()
+            }
         }
     }
 }

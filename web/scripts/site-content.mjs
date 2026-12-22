@@ -25,7 +25,7 @@ export const faqs = [
   ['Which agents show up in the Agent tab?', 'Codex and Claude Code sessions appear on their own, even ones started in Terminal. Tasks can also run on Grok or PI.'],
   ['Will an agent ever act without me?', 'Codex and Claude Code send their permission requests to the notch, where you approve or deny them. If you put Claude Code in auto mode or Codex on auto-review, NotchFlow lets their own reviewer decide (Settings → Agent → Respect auto mode). Grok and PI run without asking, so point them at a folder you trust.'],
   ['What is the difference between Generic and Agentic mode?', 'Generic is media, files, notes and utilities, with no AI. Agentic adds chat and agents. Switching keeps everything.'],
-  ['Why does NotchFlow ask for permissions?', 'Only when a feature needs one, like Calendar for events or Automation for Notes and Reminders.'],
+  ['Why does NotchFlow ask for permissions?', 'Only when a feature needs one, the first time you use it: Automation for Notes, Music and Spotify, Reminders for reminders, and Calendar and Location in Utilities.'],
   ['Is it on the Mac App Store?', 'No. It’s a signed, notarized direct download that updates itself.'],
-  ['How do I uninstall it?', 'Drag it from Applications to the Trash. Its Keychain items, its Application Support folder and the hook entries it added for Codex and Claude Code stay until you remove them; the privacy policy lists each one.'],
+  ['How do I uninstall it?', 'First, while it is still installed, choose Remove terminal hooks in Settings → Agent (Settings → Global in Generic mode), so Codex and Claude Code stop calling it. Then quit it and drag it from Applications to the Trash. Its Keychain items, Application Support folder and preferences stay until you remove them: the uninstall script in the README removes them, and the privacy policy lists each one.'],
 ]

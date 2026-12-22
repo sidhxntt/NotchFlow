@@ -134,11 +134,12 @@ func nothingActiveResolvesToNone() {
 
 // MARK: - Live activity
 
-@Test("Live activity off mutes every collapsed-notch preview")
+@Test("Live activity off mutes every collapsed-notch preview but an agent question")
 func liveActivityMutesEveryPreview() {
-    for slot in RestingNotchSlot.allCases where slot != .none {
+    for slot in RestingNotchSlot.allCases where slot != .none && slot != .agentQuestion {
         #expect(RestingNotchPriority.isMuted(slot, liveActivityEnabled: false))
     }
+    #expect(!RestingNotchPriority.isMuted(.agentQuestion, liveActivityEnabled: false))
     #expect(!RestingNotchPriority.isMuted(.none, liveActivityEnabled: false))
 }
 
@@ -153,6 +154,20 @@ func liveActivityOnMutesNothing() {
 func mutedSlotsDoNotFallThroughToAnotherPreview() {
     var inputs = allActive()
     inputs.liveActivityEnabled = false
+    inputs.agentQuestion = false
 
     #expect(RestingNotchPriority.slot(for: inputs) == .none)
+}
+
+@Test("Live activity off still shows an agent waiting on the user")
+func agentQuestionSurvivesLiveActivityOff() {
+    var inputs = allActive()
+    inputs.liveActivityEnabled = false
+
+    #expect(RestingNotchPriority.slot(for: inputs) == .agentQuestion)
+
+    // Without the higher-ranked notification it is still the only occupant.
+    inputs = RestingNotchInputs(liveActivityEnabled: false, agentQuestion: true,
+                                nowPlaying: true)
+    #expect(RestingNotchPriority.slot(for: inputs) == .agentQuestion)
 }

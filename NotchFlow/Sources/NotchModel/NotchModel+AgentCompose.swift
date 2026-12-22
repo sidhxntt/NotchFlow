@@ -92,6 +92,13 @@ extension NotchModel {
     func handleComposePasteImage() -> Bool {
         guard let image = Self.pasteboardImage() else { return false }
         if agentComposeActive {
+            // Grok and PI have no headless image transport. Say so rather than
+            // show an attachment the run would silently drop.
+            guard agentArmedEngine.supportsImageInput else {
+                agentComposeNotice = Self.imagesUnsupportedNotice(agentArmedEngine, count: 1,
+                                                                  removed: false)
+                return true
+            }
             guard agentComposeImages.count < Self.composeImageLimit else { return true }
         } else {
             if let engine = agentThreadContinuation {
@@ -118,6 +125,28 @@ extension NotchModel {
             }
         }
         return true
+    }
+
+    /// Called whenever the armed engine changes: images attached for Codex or
+    /// Claude cannot ride a Grok or PI run, which has no image transport. They
+    /// are removed with a notice that says so, instead of being sent nowhere.
+    func dropAgentImagesTheEngineCannotTake() {
+        guard !agentArmedEngine.supportsImageInput, !agentComposeImages.isEmpty else { return }
+        let count = agentComposeImages.count
+        withAnimation(.spring(response: 0.34, dampingFraction: 0.82)) {
+            agentComposeImages = []
+        }
+        agentComposeNotice = Self.imagesUnsupportedNotice(agentArmedEngine, count: count,
+                                                          removed: true)
+    }
+
+    static func imagesUnsupportedNotice(_ engine: AgentEngine, count: Int,
+                                        removed: Bool) -> String {
+        guard removed else {
+            return "\(engine.displayName) can't take images. Switch to Codex or Claude to attach one."
+        }
+        let what = count == 1 ? "the attached image was" : "the \(count) attached images were"
+        return "\(engine.displayName) can't take images, so \(what) removed. Codex and Claude can."
     }
 
     /// The stand-in instruction an image-only send carries: the CLIs read the
@@ -266,7 +295,10 @@ extension NotchModel {
 
     @discardableResult
     func submitAgent(openDetail: Bool = false) -> Bool {
-        guard LicenseService.shared.state.allowsProductServices else { return false }
+        guard LicenseService.shared.state.allowsProductServices else {
+            explainLicenseBlockForNewWork()
+            return false
+        }
         guard NotchCapabilityStore.shared.agenticModeEnabled else { return false }
         var prompt = text.trimmingCharacters(in: .whitespacesAndNewlines)
         // Attached images alone are a valid task — a screenshot of the bug IS
@@ -289,12 +321,133 @@ extension NotchModel {
         return true
     }
 
+    /// One modal question before an agent is pointed at a very broad or
+    /// cloud-synced folder. Deliberately not remembered: the answer is about
+    /// this send only. Returns true when the run may go ahead.
+    private func confirmRiskyAgentFolder(_ folder: URL, risk: AgentFolderRisk) -> Bool {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        switch risk {
+        case .none:
+            return true
+        case .broad(let scope):
+            alert.messageText = "Run an agent in \(scope)?"
+            alert.informativeText = "\(folder.path)\n\nThe agent can read and change files anywhere inside this folder, and some engines run commands without asking. A single project folder is safer."
+        case .cloudSynced(let service):
+            alert.messageText = "Run an agent in a folder synced with \(service)?"
+            alert.informativeText = "\(folder.path)\n\nEvery file the agent creates, changes or deletes here syncs as it happens, including build output and dependency folders, and a mistaken edit reaches your other devices too. A project folder outside cloud storage is safer."
+        }
+        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: "Run Anyway")
+        // Same hold the folder picker uses, so the island does not fold away
+        // under the alert while the pointer is over it.
+        isFolderPickerOpen = true
+        defer { isFolderPickerOpen = false }
+        NSApp.activate(ignoringOtherApps: true)
+        return alert.runModal() == .alertSecondButtonReturn
+    }
+
+    /// The action behind every "Update to X" button. Installing relaunches the
+    /// app, so with agent runs, Ask rounds or approval cards in flight it asks
+    /// first, holding the island open under the alert the same way as above.
+    func installUpdate() {
+        if UpdaterService.workAnUpdateWouldInterrupt(askRoundsInFlight: roundsInFlight) {
+            isFolderPickerOpen = true
+            defer { isFolderPickerOpen = false }
+            guard UpdaterService.confirmUpdateInterruptingWork() else { return }
+        }
+        UpdaterService.shared.update()
+    }
+
+    /// The folder is gone (renamed, moved, deleted, its disk unmounted) since
+    /// it was picked. Say so and open the picker; its OK starts this task.
+    private func reportMissingAgentFolder(_ folder: URL, prompt: String, openDetail: Bool) {
+        agentComposeNotice = "\(folder.lastPathComponent) is no longer at \(folder.deletingLastPathComponent().path). Choose the folder again."
+        pickAgentFolder { [weak self] picked in
+            self?.startAgentRun(folder: picked, prompt: prompt, openDetail: openDetail)
+        }
+    }
+
+    /// Whether NotchFlow itself may list `folder`. macOS attributes the agent
+    /// CLI's file access to NotchFlow, so reading it here first raises the
+    /// privacy prompt while the user is looking, and a refusal is explained
+    /// before a run fails on it with a bare "Operation not permitted".
+    private func agentFolderIsReadable(_ folder: URL) -> Bool {
+        do {
+            _ = try FileManager.default.contentsOfDirectory(atPath: folder.path)
+            return true
+        } catch {
+            let ns = error as NSError
+            let posix = (ns.userInfo[NSUnderlyingErrorKey] as? NSError)?.code
+            let denied = ns.code == NSFileReadNoPermissionError
+                || posix == Int(EPERM) || posix == Int(EACCES)
+            // Anything else (a race with a deletion, an I/O error) is left to
+            // the run itself, which reports its own reason.
+            guard denied else { return true }
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = "NotchFlow can't open \(folder.lastPathComponent)"
+            alert.informativeText = "\(folder.path)\n\nmacOS is blocking access to this folder, and an agent started here would fail. Allow NotchFlow in System Settings > Privacy & Security > Files and Folders (or Full Disk Access), then press Return again."
+            alert.addButton(withTitle: "Open System Settings")
+            alert.addButton(withTitle: "Cancel")
+            isFolderPickerOpen = true
+            defer { isFolderPickerOpen = false }
+            NSApp.activate(ignoringOtherApps: true)
+            if alert.runModal() == .alertFirstButtonReturn {
+                NSWorkspace.shared.open(AgentFailureHint.filesAndFoldersSettingsURL)
+            }
+            return false
+        }
+    }
+
+    /// One question before a second agent starts where another is already
+    /// working: two runs in one tree can overwrite each other's edits and
+    /// collide on the repository's git lock. Allowed by design, so it asks
+    /// rather than refuses. Returns true when the run may go ahead.
+    private func confirmSharedAgentFolder(_ folder: URL) -> Bool {
+        guard let busy = AgentTaskManager.shared.runningTasks.first(where: {
+            AgentFolderRisk.overlaps($0.folder, folder)
+        }) else { return true }
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "\(busy.engine.displayName) is already working in \(busy.folder.lastPathComponent)"
+        alert.informativeText = "\(folder.path)\n\nTwo agents in the same files can overwrite each other's changes, and their git commands can collide on the repository lock."
+        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: "Run Anyway")
+        isFolderPickerOpen = true
+        defer { isFolderPickerOpen = false }
+        NSApp.activate(ignoringOtherApps: true)
+        return alert.runModal() == .alertSecondButtonReturn
+    }
+
     private func startAgentRun(folder: URL, prompt: String,
                                openDetail: Bool = false) {
         guard LicenseService.shared.state.allowsProductServices else { return }
+        // Every check below runs before the composer is cleared, so stopping
+        // at any of them loses nothing the user wrote.
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: folder.path, isDirectory: &isDirectory),
+              isDirectory.boolValue else {
+            reportMissingAgentFolder(folder, prompt: prompt, openDetail: openDetail)
+            return
+        }
+        guard agentFolderIsReadable(folder) else { return }
+        // A very broad folder (home, a system folder, a whole volume) or one a
+        // sync client owns gets one explicit question first: some engines run
+        // commands there without asking.
+        let risk = AgentFolderRisk.assess(folder)
+        if risk != .none, !confirmRiskyAgentFolder(folder, risk: risk) { return }
+        guard confirmSharedAgentFolder(folder) else { return }
         // Pass the model pick only if it still belongs to the armed engine —
         // a stale cross-engine leftover would 404 the run.
         let engine = agentArmedEngine
+        // The engine switch already removes images it cannot take; this keeps
+        // any other path from sending them nowhere without a word.
+        if !engine.supportsImageInput, !agentComposeImages.isEmpty {
+            dropAgentImagesTheEngineCannotTake()
+            return
+        }
+        agentComposeNotice = nil
         let model = engine.modelChoices.contains { $0.id == agentModelID }
             ? agentModelID : nil
         // Same staleness rule for the effort: a level the picked engine+model
@@ -319,12 +472,23 @@ extension NotchModel {
                     images.compactMap { Self.encodeJPEGForVision($0) }
                 }.value
             }
-            if let taskID = AgentTaskManager.shared.start(
+            let startedID = AgentTaskManager.shared.start(
                 folder: folder, prompt: prompt, engine: engine, model: model,
                 effort: effort, imagesJPEG: jpegs
-            ), openDetail {
+            )
+            if let taskID = startedID, openDetail {
                 withAnimation(.spring(response: 0.42, dampingFraction: 0.82)) {
                     self.agentDetailTaskID = taskID
+                }
+            }
+            if startedID == nil {
+                // Nothing launched (the CLI signed out or was removed since launch,
+                // or Agentic mode went off). Give the typed task back instead of
+                // letting it vanish with the cleared composer.
+                if self.text.isEmpty { self.text = prompt }
+                if self.agentComposeImages.isEmpty { self.agentComposeImages = images }
+                if NotchCapabilityStore.shared.agenticModeEnabled {
+                    self.agentComposeNotice = "\(engine.displayName) could not start. Check that it is still installed and signed in."
                 }
             }
         }
@@ -350,6 +514,11 @@ extension NotchModel {
         // previous record in place.
         guard let last = task.exchanges.last else { return }
         let footer = "\(task.engine.displayName) · \(task.folder.lastPathComponent)"
+        // The thread is rebuilt from every round on each settle. Rounds already
+        // filed keep the time they were filed at, so Stats doesn't move a
+        // whole run to the day of its latest follow-up.
+        let filed = history.first(where: { $0.id == task.id })
+        let filedDates = (filed?.turns ?? []).map { $0.createdAt ?? filed?.t }
         var thread: [Turn] = []
         for exchange in task.exchanges {
             var promptTurn = Turn(role: "user", text: exchange.prompt)
@@ -378,6 +547,15 @@ extension NotchModel {
                 }
             }
             thread.append(answerTurn)
+        }
+        // Matched by content, in order, since a rebuilt turn has a new id.
+        var unmatched = Array(zip(filed?.turns ?? [], filedDates))
+        for i in thread.indices {
+            guard let j = unmatched.firstIndex(where: {
+                $0.0.role == thread[i].role && $0.0.text == thread[i].text
+            }) else { continue }
+            if let date = unmatched[j].1 { thread[i].createdAt = date }
+            unmatched.removeSubrange(...j)
         }
         var item = HistoryItem(id: task.id, q: task.prompt, a: last.answer,
                                t: Date(), turns: thread, source: .agent)
@@ -409,7 +587,15 @@ extension NotchModel {
         // debounced path left a window (marker already cleared at settle, row
         // not yet on disk) where a crash erased the run without a trace.
         let settledTaskID = task.id
-        saveHistoryNow { AgentTaskManager.clearInFlight(taskID: settledTaskID) }
+        let filedRounds = task.exchanges.count
+        saveHistoryNow { written in
+            // A failed write (full disk, folder not writable) keeps the marker and
+            // the run logs, so the next launch can file the run again. The round
+            // count keeps a follow-up that already started from losing its own.
+            if written {
+                AgentTaskManager.clearInFlight(taskID: settledTaskID, filedRounds: filedRounds)
+            }
+        }
     }
 
     /// Whether the on-screen thread is (or grew out of) an agent run's record.

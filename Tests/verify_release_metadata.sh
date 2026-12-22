@@ -36,33 +36,48 @@ require_file scripts/verify-conventional-commits.sh
 require_file .github/workflows/auto-release-tag.yml
 require_file .github/workflows/validate-pull-request.yml
 require_file Tests/verify_conventional_commit_messages.sh
+require_file scripts/release-paths.sh
+require_file scripts/verify-whatsnew-entry.sh
+require_file Tests/verify_whatsnew_entry.sh
 require_text '[Release Notes](CHANGELOG.md)' README.md
 
-# App-source pushes to main receive a version tag. Website-only commits remain
-# the responsibility of pages.yml and must never publish a macOS build.
+# Pushes to main that change the app receive a version tag. Website, docs,
+# tests and the model manifest never publish a macOS build
+# (verify_release_tag_paths.sh exercises the path list).
 auto_workflow=.github/workflows/auto-release-tag.yml
 require_text 'branches: [main]' "$auto_workflow"
-require_text 'paths-ignore:' "$auto_workflow"
-require_text "- 'web/**'" "$auto_workflow"
+require_text "- 'NotchFlow/**'" "$auto_workflow"
+bash Tests/verify_release_tag_paths.sh >/dev/null || fail 'auto-release-tag.yml release paths are wrong'
+require_file Tests/verify_release_tag_paths.sh
 require_text 'contents: write' "$auto_workflow"
 require_text 'actions: write' "$auto_workflow"
 require_text 'bash scripts/next-release-version.sh "$GITHUB_SHA"' "$auto_workflow"
 require_text 'git tag -a "$TAG" "$GITHUB_SHA"' "$auto_workflow"
 require_text 'gh workflow run release.yml --ref "$TAG"' "$auto_workflow"
 
-# This unique check is deliberately run for every pull request, including a
-# website-only PR, so it can be required by the protected main branch without
-# leaving a path-skipped check permanently pending.
+# The workflow runs for every pull request, so its required checks never sit
+# pending. A website-only PR skips app-verification with a job condition
+# (skipped by `if:` counts as passing), and a failed scope step still verifies.
 pr_workflow=.github/workflows/validate-pull-request.yml
 require_text 'name: Validate Pull Request' "$pr_workflow"
 require_text 'pull_request:' "$pr_workflow"
 require_text 'branches: [main]' "$pr_workflow"
 require_text 'name: app-verification' "$pr_workflow"
+require_text 'needs: scope' "$pr_workflow"
+require_text "if: \${{ !cancelled() && needs.scope.outputs.app != 'false' }}" "$pr_workflow"
 require_text 'bash Tests/verify_release_metadata.sh' "$pr_workflow"
 require_text 'bash Tests/verify_next_release_version.sh' "$pr_workflow"
+require_text 'bash Tests/verify_release_tag_paths.sh' "$pr_workflow"
+require_text 'bash Tests/verify_model_manifest.sh' "$pr_workflow"
+require_text 'bash Tests/verify_site_urls.sh' "$pr_workflow"
 require_text 'name: commit-message' "$pr_workflow"
 require_text 'fetch-depth: 0' "$pr_workflow"
 require_text 'bash scripts/verify-conventional-commits.sh "$BASE_SHA" "$HEAD_SHA" "$PR_TITLE"' "$pr_workflow"
+# Every pull request that cuts a release brings its What's New entry. The check
+# re-runs when the title (the future squash commit) is edited.
+require_text 'bash scripts/verify-whatsnew-entry.sh "$BASE_SHA" "$HEAD_SHA" "$PR_TITLE"' "$pr_workflow"
+require_text 'types: [opened, synchronize, reopened, edited]' "$pr_workflow"
+require_text 'bash Tests/verify_whatsnew_entry.sh' "$pr_workflow"
 
 # The remotely applied protection requires a pull request, the unique PR
 # validation check, linear history, conversation resolution, and blocks force
@@ -108,9 +123,10 @@ zip_package_line="$(line_number 'bash scripts/create-zip.sh "$APP" "$ZIP_NAME"')
 [ "$app_staple_line" -lt "$zip_package_line" ] \
   || fail 'the app must be stapled before it is copied into the ZIP fallback'
 
-# A release build must contain the real public Lemon configuration. Placeholders
-# leave the app blocked by design, so publishing them would create a product no
-# customer can activate. These values are public identifiers, never credentials.
+# A release build must contain the real, live Dodo Payments configuration. A
+# test-mode product would let anyone "buy" with a test card and receive a working
+# license, and a placeholder leaves the app impossible to activate. These values
+# are public identifiers, never credentials.
 node --input-type=module <<'NODE'
 import { readFileSync } from 'node:fs';
 
@@ -119,16 +135,18 @@ const licensing = input.licensing;
 if (!licensing || typeof licensing !== 'object') {
   throw new Error('missing licensing configuration in NotchFlow/Resources/input.json');
 }
-for (const key of ['storeID', 'productID', 'variantID']) {
-  if (!Number.isInteger(licensing[key]) || licensing[key] <= 0) {
-    throw new Error(`licensing.${key} must be a non-zero integer for a release`);
-  }
+if (licensing.environment !== 'live') {
+  throw new Error('licensing.environment must be "live" for a release (test-mode licenses are free to obtain)');
+}
+if (typeof licensing.productID !== 'string' || !/^pdt_[A-Za-z0-9]+$/.test(licensing.productID)) {
+  throw new Error('licensing.productID must be a Dodo Payments product ID (pdt_…) for a release');
 }
 let checkout;
 try { checkout = new URL(licensing.checkoutURL); }
 catch { throw new Error('licensing.checkoutURL must be a valid HTTPS URL for a release'); }
-if (checkout.protocol !== 'https:' || !checkout.hostname) {
-  throw new Error('licensing.checkoutURL must be a valid HTTPS URL for a release');
+if (checkout.protocol !== 'https:' || checkout.hostname !== 'checkout.dodopayments.com'
+    || !checkout.pathname.includes(licensing.productID)) {
+  throw new Error('licensing.checkoutURL must be the live Dodo checkout link for licensing.productID');
 }
 NODE
 
@@ -142,14 +160,24 @@ fi
 require_text '/main/install.sh' README.md
 require_text '/main/install.sh' .github/workflows/release.yml
 
-# Each note entry must have a generated changelog counterpart. The current
-# release is explicit so a version regression cannot leave the trial/licensing
-# disclosure without a user-facing release note.
-require_text 'version: "1.0.2"' NotchFlow/Sources/WhatsNewService.swift
+# Each note entry must have a generated changelog counterpart, and the notes
+# must not fall behind what has shipped: the newest entry is at least the latest
+# vX.Y.Z tag. A checkout without tags (a shallow CI clone) skips that half;
+# scripts/verify-whatsnew-entry.sh holds each pull request to its own version.
+note_versions=()
 while IFS= read -r version; do
   [ -n "$version" ] || continue
+  note_versions+=("$version")
   require_text "## [$version]" CHANGELOG.md
 done < <(sed -nE 's/^[[:space:]]*version: "([^"]+)".*/\1/p' NotchFlow/Sources/WhatsNewService.swift)
+[ "${#note_versions[@]}" -gt 0 ] || fail 'WhatsNewService.swift has no release entries'
+newest_note="$(printf '%s\n' "${note_versions[@]}" | sort -V | tail -n 1)"
+latest_tag="$({ git tag --list 'v*' 2>/dev/null || true; } \
+  | awk '/^v[0-9]+\.[0-9]+\.[0-9]+$/ { print }' | sort -V | tail -n 1)"
+if [ -n "$latest_tag" ]; then
+  [ "$(printf '%s\n%s\n' "${latest_tag#v}" "$newest_note" | sort -V | tail -n 1)" = "$newest_note" ] \
+    || fail "the newest What's New entry is $newest_note but $latest_tag has shipped; add its notes to WhatsNewService.swift"
+fi
 node scripts/gen-releases.mjs --check
 awk '/^## \[/ { if (previous != "") exit 1 } { previous = $0 }' CHANGELOG.md \
   || fail 'each CHANGELOG.md release heading must be separated by a blank line'
@@ -185,7 +213,7 @@ require_text 'ZIP fallback' README.md
 # deliberately a release prerequisite, not something this repository claims to
 # have deployed.
 require_text 'Deployment requirement' PRIVACY.md
-require_text 'Lemon Squeezy' PRIVACY.md
+require_text 'Dodo Payments' PRIVACY.md
 require_text 'Keychain' PRIVACY.md
 require_text 'Retention and deletion' PRIVACY.md
 

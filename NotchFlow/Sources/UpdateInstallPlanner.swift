@@ -75,17 +75,34 @@ struct UpdateInstallPlanner {
         fileManager: FileManager = .default
     ) throws -> URL {
         let directory = stagingParent.appendingPathComponent(
-            ".NotchFlow-update-\(UUID().uuidString)",
+            "\(stagingPrefix)\(UUID().uuidString)",
             isDirectory: true
         )
         try fileManager.createDirectory(at: directory, withIntermediateDirectories: false)
         return directory
     }
 
+    static let stagingPrefix = ".NotchFlow-update-"
+    static let backupPrefix = ".NotchFlow-previous-"
+    static let installedName = "NotchFlow.app"
+
+    /// Puts the verified `candidate` at `destination`.
+    ///
+    /// Where the volume supports it (APFS), the two are exchanged in one atomic
+    /// `renamex_np(RENAME_SWAP)`: there is no moment without an app at
+    /// `destination`, so a crash or power loss mid-update leaves the old app or
+    /// the new one, never neither. The previous app ends up at `candidate`'s
+    /// path in the staging folder and is removed with it (or by the next
+    /// launch's `sweepLeftovers`).
+    ///
+    /// A volume without an atomic exchange falls back to backup-then-move with
+    /// rollback. A crash between those two moves leaves only the hidden backup;
+    /// `sweepLeftovers` puts it back if that backup is ever launched.
     static func replaceInstalledBundle(
         with candidate: URL,
         at destination: URL,
         fileManager: FileManager = .default,
+        exchange: (URL, URL) -> Bool = atomicallyExchange,
         verifier: (URL) throws -> Void
     ) throws {
         // This call must remain the first operation that can fail based on the
@@ -99,8 +116,14 @@ struct UpdateInstallPlanner {
             throw UpdateInstallError.crossVolumeCandidate
         }
 
+        if exchange(candidate, destination) {
+            // `candidate` now holds the previous app.
+            try? fileManager.removeItem(at: candidate)
+            return
+        }
+
         let backup = destination.deletingLastPathComponent().appendingPathComponent(
-            ".NotchFlow-previous-\(UUID().uuidString).app",
+            "\(backupPrefix)\(UUID().uuidString).app",
             isDirectory: true
         )
         try fileManager.moveItem(at: destination, to: backup)
@@ -118,6 +141,81 @@ struct UpdateInstallPlanner {
             throw UpdateInstallError.replacementFailed(replacement)
         }
         try? fileManager.removeItem(at: backup)
+    }
+
+    /// Swaps two paths on the same volume in one step. False when the file
+    /// system cannot (HFS+ and some network volumes return `ENOTSUP`) or the
+    /// call fails for any other reason; nothing has moved in that case.
+    static func atomicallyExchange(_ first: URL, _ second: URL) -> Bool {
+        first.withUnsafeFileSystemRepresentation { firstPath in
+            second.withUnsafeFileSystemRepresentation { secondPath in
+                guard let firstPath, let secondPath else { return false }
+                return renamex_np(firstPath, secondPath, UInt32(RENAME_SWAP)) == 0
+            }
+        }
+    }
+
+    /// What one launch-time sweep did.
+    struct SweepResult: Equatable {
+        var removed: [URL] = []
+        var restored: URL?
+    }
+
+    /// Cleans up after interrupted updates, once per launch, in the folder that
+    /// holds the running app: staging folders (`.NotchFlow-update-...`) and
+    /// backups (`.NotchFlow-previous-....app`) left by a crash, a power loss or a
+    /// failed removal.
+    ///
+    /// - Only entries older than `minimumAge` are removed, so an update that
+    ///   another account is running in the same Applications folder right now
+    ///   keeps its files. A backup is removed only while `NotchFlow.app` exists
+    ///   beside it.
+    /// - When the running app *is* a backup (launched by bundle identifier after
+    ///   a crash between the fallback path's two moves) and nothing occupies
+    ///   `NotchFlow.app`, it moves itself back there instead.
+    @discardableResult
+    static func sweepLeftovers(
+        besideRunningBundle runningBundleURL: URL,
+        fileManager: FileManager = .default,
+        now: Date = Date(),
+        minimumAge: TimeInterval = 60 * 60
+    ) -> SweepResult {
+        var result = SweepResult()
+        let running = runningBundleURL.standardizedFileURL
+        let parent = running.deletingLastPathComponent()
+        let installed = parent.appendingPathComponent(installedName, isDirectory: true)
+
+        if running.lastPathComponent.hasPrefix(backupPrefix),
+           !fileManager.fileExists(atPath: installed.path),
+           (try? fileManager.moveItem(at: running, to: installed)) != nil {
+            result.restored = installed
+        }
+
+        guard let entries = try? fileManager.contentsOfDirectory(
+            at: parent,
+            includingPropertiesForKeys: [.contentModificationDateKey],
+            options: []
+        ) else { return result }
+
+        // A backup keeps its old modification date when it is renamed, so age
+        // alone cannot tell a stale one from one that is mid-update. Only a
+        // backup with an installed app beside it is redundant; without one it
+        // may be the only copy left, and it stays.
+        let hasInstalledApp = fileManager.fileExists(atPath: installed.path)
+        for entry in entries {
+            let name = entry.lastPathComponent
+            let isStaging = name.hasPrefix(stagingPrefix)
+            let isBackup = name.hasPrefix(backupPrefix) && name.hasSuffix(".app") && hasInstalledApp
+            guard isStaging || isBackup,
+                  entry.standardizedFileURL != running,
+                  let modified = try? entry.resourceValues(forKeys: [.contentModificationDateKey])
+                    .contentModificationDate,
+                  now.timeIntervalSince(modified) >= minimumAge,
+                  (try? fileManager.removeItem(at: entry)) != nil
+            else { continue }
+            result.removed.append(entry)
+        }
+        return result
     }
 
     private static func volumeIdentifier(for url: URL) throws -> AnyHashable {

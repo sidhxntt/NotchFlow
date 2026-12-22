@@ -76,21 +76,52 @@ extension AgentTaskManager {
             // also arrives as token deltas (`stream_event`), which the parser
             // grows the trail entry from — and the whole-message event that still
             // follows corrects it, so the two can't disagree.
+            //
+            // Respect auto mode (`AgentAutoModePolicy`, on by default): the run
+            // uses Claude's own auto mode instead. Its classifier reviews every
+            // call, so nothing is pre-authorized (an allow rule would skip that
+            // review) and the `PreToolUse` gate is left out; only the calls auto
+            // mode would still ask a person about reach the notch.
+            let autoMode = AgentAutoModePolicy.respectsAutoMode
             args = ["-p", "--verbose", "--output-format", "stream-json",
-                    "--include-partial-messages",
-                    "--permission-mode", "acceptEdits",
-                    "--allowedTools", "Bash,WebSearch,WebFetch"]
+                    "--include-partial-messages"]
+            if autoMode {
+                args += ["--permission-mode", "auto"]
+            } else {
+                args += ["--permission-mode", "acceptEdits",
+                         "--allowedTools", "Bash,WebSearch,WebFetch"]
+            }
             // …and route what those permissions would have auto-approved through
             // the notch first. `--settings` points at an app-generated file (see
             // `ClaudeHookBridge`) holding a single `PreToolUse` hook for
             // Bash/Edit/Write/NotebookEdit — the Claude equivalent of the Codex
             // path's app-server approval callbacks, and the reason a
             // NotchFlow-launched Claude run asks before it executes or mutates.
-            // The user's own ~/.claude/settings.json is never touched; Claude
-            // Code merges this file on top of it for this process only, and the
-            // flag rides EVERY spawn because flags don't carry across --resume.
-            // Empty (so: unchanged behaviour) if the socket could not be opened.
-            args += ClaudeHookBridge.shared.launchArguments()
+            // Claude Code merges this file on top of the user's own settings
+            // for this process only, and the flag rides EVERY spawn because
+            // flags don't carry across --resume.
+            //
+            // Empty when the approval socket could not be opened (a home path
+            // too long for a socket address, a support folder on a volume that
+            // refuses sockets). The run must not start then: Bash and the web
+            // tools are pre-authorized above, so without the gate they would
+            // run with no one asked at all. Refused with the reason instead.
+            //
+            // In auto mode nothing is pre-authorized, so a run without the
+            // hooks is simply Claude's own auto mode and may still start.
+            let approvalGate = ClaudeHookBridge.shared.launchArguments(autoMode: autoMode)
+            guard autoMode || !approvalGate.isEmpty else {
+                let cause = ClaudeHookBridge.shared.lastError ?? "unknown error"
+                settle(taskID: taskID,
+                       snapshot: AgentSnapshot(
+                           finalMessage: "",
+                           failure: Self.spawnFailureReason(
+                               engine, "NotchFlow's approval gate could not start: \(cause). The run was not started, because its commands would have run without asking"),
+                           stderrTail: "", sawTerminal: false),
+                       exitStatus: 1)
+                return
+            }
+            args += approvalGate
             // A follow-up resumes the persisted session (that's why the agent
             // path never passes --no-session-persistence). Flags don't carry
             // over from the resumed session, so everything above rides again.
@@ -159,6 +190,14 @@ extension AgentTaskManager {
             if let effort { args += ["--thinking", effort.rawValue] }
         }
 
+        if let missing = Self.missingFolderReason(folder) {
+            settle(taskID: taskID,
+                   snapshot: AgentSnapshot(finalMessage: "", failure: missing,
+                                           stderrTail: "", sawTerminal: false),
+                   exitStatus: 1)
+            return
+        }
+
         let p = ShellEnvironment.makeProcess(binary, args, cwd: folder)
 
         // stdout/stderr go to FILES, not pipes — deliberately. A pipe ties the
@@ -205,7 +244,10 @@ extension AgentTaskManager {
         }
 
         // Watchdog: terminate a runaway run; cancelled on clean exit.
-        let watchdog = DispatchWorkItem { if p.isRunning { p.terminate() } }
+        let hitCeiling = OnceFlag()
+        let watchdog = DispatchWorkItem {
+            if p.isRunning { _ = hitCeiling.tryFire(); p.terminate() }
+        }
         DispatchQueue.global().asyncAfter(deadline: .now() + Self.timeout, execute: watchdog)
 
         p.terminationHandler = { [weak self] proc in
@@ -217,9 +259,12 @@ extension AgentTaskManager {
             tailer.finishAndDrain()
             Self.appendStderrFile(errURL, to: state)
             let status = proc.terminationStatus
+            // Already fired means the watchdog ended this run, not the CLI.
+            let timedOut = !hitCeiling.tryFire()
             let snapshot = state.finish()
             Task { @MainActor in
-                self?.settle(taskID: taskID, snapshot: snapshot, exitStatus: status)
+                self?.settle(taskID: taskID, snapshot: snapshot, exitStatus: status,
+                             timedOut: timedOut)
             }
         }
 
@@ -248,12 +293,15 @@ extension AgentTaskManager {
         run.pid = p.processIdentifier
         run.spawnedAt = Date()
         run.stdoutTailer = tailer
+        run.lastOutputAt = Date()
+        ensureStallWatch()
         // Remember the run is in flight — WITH its pid — so a quit/crash
         // mid-run re-attaches to the still-running process on the next launch
         // instead of writing the run off.
         Self.saveInFlight(task: tasks.first { $0.id == taskID }, currentPrompt: prompt,
                           pid: run.pid, spawnedAt: run.spawnedAt,
-                          imageFiles: run.currentImageFiles)
+                          imageFiles: run.currentImageFiles,
+                          tempFiles: run.tempImageURLs)
 
         // The task description goes in on stdin (no arg ⇒ stdin is the prompt),
         // then the pipe closes so the agent starts working. Claude-with-images is

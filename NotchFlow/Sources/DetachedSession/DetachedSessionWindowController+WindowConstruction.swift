@@ -219,11 +219,12 @@ extension DetachedSessionWindowController {
     }
 
     private static func postPasteShortcut() {
+        let pasteKey = LayoutKeyCode.forCommandShortcut("v", fallback: kVK_ANSI_V)
         guard let source = CGEventSource(stateID: .combinedSessionState),
               let down = CGEvent(keyboardEventSource: source,
-                                 virtualKey: CGKeyCode(kVK_ANSI_V), keyDown: true),
+                                 virtualKey: pasteKey, keyDown: true),
               let up = CGEvent(keyboardEventSource: source,
-                               virtualKey: CGKeyCode(kVK_ANSI_V), keyDown: false)
+                               virtualKey: pasteKey, keyDown: false)
         else { return }
         down.flags = .maskCommand
         up.flags = .maskCommand

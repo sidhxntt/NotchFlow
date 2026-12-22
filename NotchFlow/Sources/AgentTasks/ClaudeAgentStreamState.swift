@@ -25,6 +25,21 @@ final class ClaudeAgentStreamState: AgentEventParser {
     private var blockKinds: [Int: AgentLogEntry.Kind] = [:]
     /// The single plan row, rewritten in place on every `TodoWrite`.
     private var planEntry: UUID?
+    /// One usage reading per API message (see `ClaudeStreamUsageTally`), the
+    /// session the identifiers are scoped to, and the message `message_start`
+    /// opened, which its `message_delta` belongs to.
+    private var usageTally = ClaudeStreamUsageTally()
+    private var usageSession: String?
+    private var streamingMessageID: String?
+
+    /// Records a settled message's usage under `claude:<session>:<message id>`
+    /// — the transcript importer's identifier for the same message, so the
+    /// two can never both count it. Caller holds the lock.
+    private func meter(_ reading: ClaudeStreamUsageTally.Reading?) {
+        guard let reading else { return }
+        TokenMeter.shared.record(input: reading.input, output: reading.output, provider: "Claude",
+                                 identifier: "claude:\(usageSession ?? "stream"):\(reading.messageID)")
+    }
 
     func ingest(_ data: Data) -> AgentProgress? {
         lock.lock(); defer { lock.unlock() }
@@ -44,6 +59,7 @@ final class ClaudeAgentStreamState: AgentEventParser {
                   let obj = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
                   let type = obj["type"] as? String
             else { continue }
+            if let session = obj["session_id"] as? String, !session.isEmpty { usageSession = session }
             switch type {
             case "stream_event":
                 // The token-level half of the stream (`--include-partial-messages`).
@@ -59,6 +75,17 @@ final class ClaudeAgentStreamState: AgentEventParser {
                     // stop writing into it.
                     stream.closeAll()
                     blockKinds.removeAll()
+                    if let message = event["message"] as? [String: Any],
+                       let id = message["id"] as? String {
+                        streamingMessageID = id
+                        meter(usageTally.observe(messageID: id,
+                                                 usage: message["usage"] as? [String: Any] ?? [:]))
+                    }
+                case "message_delta":
+                    // The message's closing output count.
+                    if let usage = event["usage"] as? [String: Any] {
+                        usageTally.observeDelta(messageID: streamingMessageID, usage: usage)
+                    }
                 case "content_block_start":
                     let index = event["index"] as? Int ?? 0
                     switch (event["content_block"] as? [String: Any])?["type"] as? String {
@@ -81,7 +108,7 @@ final class ClaudeAgentStreamState: AgentEventParser {
                     progress.activity = stream.ticker(index)
                     any = true
                 default:
-                    break   // content_block_stop / message_delta / message_stop
+                    break   // content_block_stop / message_stop
                 }
             case "assistant":
                 guard let message = obj["message"] as? [String: Any],
@@ -90,9 +117,15 @@ final class ClaudeAgentStreamState: AgentEventParser {
                 // read while the run streams (the result event refines it), and
                 // the run's real token cost for Stats. Only the per-call events
                 // are metered; the closing `result` total covers the same calls
-                // and would double them.
+                // and would double them. Claude Code sends one `assistant`
+                // event per content block, every one repeating its message's
+                // usage, so the tally keeps one reading per `message.id`.
                 if let usage = message["usage"] as? [String: Any] {
-                    AnthropicUsage.record(usage, provider: "Claude")
+                    if let id = message["id"] as? String {
+                        meter(usageTally.observe(messageID: id, usage: usage))
+                    } else {
+                        AnthropicUsage.record(usage, provider: "Claude")
+                    }
                     if let used = Self.contextTokens(usage) {
                         progress.contextUsed = used
                         any = true
@@ -243,6 +276,7 @@ final class ClaudeAgentStreamState: AgentEventParser {
                 }
             case "result":
                 sawTerminal = true
+                meter(usageTally.flush())
                 if (obj["is_error"] as? Bool) == true {
                     failure = (obj["result"] as? String)
                         ?? (obj["subtype"] as? String)
@@ -348,11 +382,11 @@ final class ClaudeAgentStreamState: AgentEventParser {
             var residue = AgentProgress()
             _ = drainLines(into: &residue)
         }
-        let tail = stderrTail
-            .split(separator: "\n")
-            .map(String.init)
-            .last(where: { !$0.trimmingCharacters(in: .whitespaces).isEmpty })
-            ?? ""
+        // A run cut off before its `result` still spent its last message.
+        meter(usageTally.flush())
+        // The line that names the error, not a usage error's closing
+        // boilerplate, so a renamed flag after a CLI update reaches the card.
+        let tail = AgentFailureHint.stderrReason(stderrTail)
         return AgentSnapshot(finalMessage: finalMessage, failure: failure,
                              stderrTail: tail, sawTerminal: sawTerminal)
     }

@@ -316,4 +316,45 @@ final class FileConversionServiceTests: XCTestCase {
         XCTAssertNil(FileConversionService.summarize("   \n│\n└  \n"))
         XCTAssertNil(FileConversionService.summarize(""))
     }
+
+    func testSpinnerRedrawsAreLineBreaksAndTheLoggedReasonWins() {
+        // Clack redraws its spinner with ESC[999D ESC[J and no newline.
+        let esc = "\u{1B}"
+        let transcript = "[1/1] silent.mp4 -> .mp3 — starting [0s]\(esc)[999D\(esc)[J◒  starting [0s]"
+            + "\(esc)[999D\(esc)[J◇  ❌ Failed: silent.mp4 -> .mp3\n│\n■  Output file does not contain any stream\n"
+            + "│\n◇  Results ──╮\n│  ✗ Failed: 1  │\n└  Nothing was converted.\n"
+        XCTAssertEqual(FileConversionService.summarize(transcript), "Output file does not contain any stream")
+    }
+
+    func testAFailureWithNoLoggedReasonStillShowsTheFailureLineAlone() {
+        let esc = "\u{1B}"
+        let transcript = "◐  starting [0s]\(esc)[999D\(esc)[J◇  ❌ Failed: silent.mp4 -> .mp3 [0s]\n"
+        XCTAssertEqual(FileConversionService.summarize(transcript), "Failed: silent.mp4 -> .mp3")
+    }
+
+    func testACrashDumpShowsTheErrorRatherThanItsClosingBrace() {
+        let transcript = """
+        Error: Error: EACCES: permission denied, mkdir '/Volumes/Disk/converted'
+            at Object.mkdirSync (node:fs:1372:26)
+            at run (/lib/node_modules/my_media_automations/dist/convert/index.js:291:30) {
+          errno: -13,
+          code: 'EACCES'
+        }
+        """
+        XCTAssertEqual(FileConversionService.summarize(transcript),
+                       "EACCES: permission denied, mkdir '/Volumes/Disk/converted'")
+    }
+
+    // MARK: - Finding the CLI after launch
+
+    func testAMissingCLIIsProbedAgainAfterTheInterval() {
+        let probed = Date(timeIntervalSince1970: 1_000)
+        XCTAssertTrue(FileConversionService.shouldProbe(.unknown, lastProbe: nil, now: probed))
+        XCTAssertFalse(FileConversionService.shouldProbe(.available("/bin/auto"), lastProbe: probed,
+                                                         now: probed.addingTimeInterval(3_600)))
+        XCTAssertFalse(FileConversionService.shouldProbe(.missing, lastProbe: probed,
+                                                         now: probed.addingTimeInterval(5)))
+        XCTAssertTrue(FileConversionService.shouldProbe(.missing, lastProbe: probed,
+                                                        now: probed.addingTimeInterval(FileConversionService.reprobeInterval)))
+    }
 }

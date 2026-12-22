@@ -260,7 +260,7 @@ extension NotchBody {
             // "Added to Reminders · Daily" / "Added to Notes" cue, which the model
             // auto-clears after ~1.7s. The error slot above owns the failure case.
             if model.noteSaving {
-                feedbackLine(L("input.saving"))
+                feedbackLine(model.noteSavingCue)
                     .padding(.top, 6)
                     .transition(.opacity)
             } else if let cue = model.lastSavedNote {
@@ -289,6 +289,9 @@ extension NotchBody {
     private var setupModelRow: some View {
         Button {
             withAnimation(.spring(response: 0.42, dampingFraction: 0.78)) {
+                // The provider and key live on the Chat page; without this the
+                // pane opens on whichever page was used last.
+                model.settingsSection = "Model"
                 model.openSettings()
             }
         } label: {
@@ -367,6 +370,7 @@ extension NotchBody {
         Button {
             withAnimation(.spring(response: 0.42, dampingFraction: 0.78)) {
                 if askError.needsSetup {
+                    model.settingsSection = "Model"
                     model.openSettings()
                 } else {
                     model.retryLastAsk()
