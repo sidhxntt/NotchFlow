@@ -167,7 +167,13 @@ final class UtilityCapabilityService: ObservableObject {
         let granted = await AVCaptureDevice.requestAccess(for: .video)
         // Closed (or restarted) while the prompt was up: stay off.
         guard generation == webcamGeneration else { return }
-        guard granted else { webcamPermission = .denied; return }
+        guard granted else {
+            webcamPermission = .denied
+            // Without a line the Open button simply did nothing: macOS does not
+            // ask again once access was refused.
+            webcamNotice = "Allow camera access in System Settings → Privacy & Security → Camera."
+            return
+        }
         webcamPermission = .authorized
         guard let device = AVCaptureDevice.default(for: .video) else {
             webcamPermission = .unavailable

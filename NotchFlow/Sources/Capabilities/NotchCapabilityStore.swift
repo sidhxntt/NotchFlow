@@ -298,6 +298,27 @@ public enum NotchUtilitiesLayout {
     public static let maximumVisibleRows = 3
 }
 
+/// Which day the Calendar card lists, and which events belong to it.
+///
+/// Events are fetched from the start of today and sorted by start, so an
+/// ongoing trip or overnight event that began on an earlier day sorts first.
+/// Keying the list on that event's start day showed only the events that began
+/// then, under that day's label, and hid everything happening today.
+public enum CalendarAgendaDay {
+    /// The start of the day to list: the earliest unfinished event's day, but
+    /// never a day before today.
+    public static func day(firstEventStart: Date, now: Date, calendar: Calendar = .current) -> Date {
+        max(calendar.startOfDay(for: firstEventStart), calendar.startOfDay(for: now))
+    }
+
+    /// Whether an event runs at any point during the day starting at `day`.
+    public static func event(start: Date, end: Date, overlapsDayStartingAt day: Date,
+                             calendar: Calendar = .current) -> Bool {
+        let dayEnd = calendar.date(byAdding: .day, value: 1, to: day) ?? day.addingTimeInterval(86_400)
+        return start < dayEnd && end > day
+    }
+}
+
 /// The immediate actions shown above the Utilities workspace, in a horizontally
 /// scrolling strip. Started as three fixed, equal-width chips; grew a second
 /// group (Power, Devices, Shortcuts) that would not fit at equal width, which is
@@ -599,6 +620,10 @@ public final class NotchCapabilityStore: ObservableObject {
     public init(mediaService: MediaCapabilityService? = nil, persistence: ShelfPersistenceService = .shared) {
         self.mediaService = mediaService ?? MediaCapabilityService()
         self.audioDeviceService = AudioDeviceCapabilityService()
+        // Seeded with what is already the output, so AirPods routed before
+        // launch (after a login, say) are not announced as a fresh connection:
+        // that ear reports something the user just did.
+        self.accessorySettler = AccessoryConnectionSettler(settled: audioDeviceService.connectedAirPods())
         self.persistence = persistence
         let storedAgenticMode = UserDefaults.standard.object(forKey: Self.agenticModeKey) as? Bool ?? true
         self.agenticModeEnabled = storedAgenticMode
