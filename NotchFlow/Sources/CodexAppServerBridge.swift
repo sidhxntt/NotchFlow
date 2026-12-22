@@ -88,7 +88,13 @@ final class CodexAppServerBridge: ObservableObject {
         child.standardError = FileHandle.nullDevice
         stdout.fileHandleForReading.readabilityHandler = { [weak self] handle in
             let data = handle.availableData
-            guard !data.isEmpty else { return }
+            // Empty data is end of file: the app-server exited. Left installed,
+            // the handler fires again at once with no data, forever, and spins a
+            // CPU core until NotchFlow quits.
+            guard !data.isEmpty else {
+                handle.readabilityHandler = nil
+                return
+            }
             Task { @MainActor in self?.ingest(data) }
         }
         child.terminationHandler = { [weak self] _ in
