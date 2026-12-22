@@ -81,6 +81,14 @@ extension InlineSettingsView {
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             refreshPermissions()
         }
+        // Opening the list is what may check Notes (see `refreshNotesPermission`),
+        // and so is choosing Apple Notes as the destination while it is open.
+        .onChange(of: permissionsSectionOpen) {
+            if permissionsSectionOpen { refreshNotesPermission() }
+        }
+        .onChange(of: noteDestination) {
+            if permissionsSectionOpen { refreshNotesPermission() }
+        }
         // An LSUIElement app is not guaranteed to receive an activation event
         // when the user returns from System Settings. Accessibility is an
         // inexpensive, process-local check, so refresh it while these rows are
@@ -88,6 +96,11 @@ extension InlineSettingsView {
         .onReceive(Timer.publish(every: 0.5, on: .main, in: .common).autoconnect()) { _ in
             guard permissionsSectionOpen else { return }
             refreshAccessibilityPermission()
+        }
+        // Location answers through its manager's delegate, so a grant made in
+        // the prompt or in System Settings lands here as it happens.
+        .onReceive(WeatherLocationProvider.shared.$authorization) { status in
+            locationPermission = Self.locationStatus(status)
         }
     }
 
@@ -116,7 +129,8 @@ extension InlineSettingsView {
     ///   landing on General;
     /// - `UNUserNotificationCenter.current()` opens its XPC connection on first
     ///   touch;
-    /// - the Notes probe walks LaunchServices and may launch Notes.app.
+    /// - the Notes probe walks LaunchServices, and may launch Notes.app only
+    ///   when the list is open and Apple Notes is the note destination.
     ///
     /// Same rule `refreshProxyStatus` already follows: resolve off the main
     /// thread, let the pills fill in a beat later. They start on `.checking`, so
@@ -137,7 +151,7 @@ extension InlineSettingsView {
         // in-process bool, not a daemon round-trip, so there is nothing to move
         // off the main thread.
         refreshAccessibilityPermission()
-        locationPermission = Self.locationStatus(CLLocationManager().authorizationStatus)
+        locationPermission = Self.locationStatus(WeatherLocationProvider.shared.authorization)
     }
 
     private func refreshAccessibilityPermission() {
@@ -157,7 +171,7 @@ extension InlineSettingsView {
     /// System Settings, so a second press opens it there — same shape as the
     /// Accessibility row above.
     private func requestLocationPermission() {
-        let status = CLLocationManager().authorizationStatus
+        let status = WeatherLocationProvider.shared.authorization
         if status == .notDetermined {
             WeatherLocationProvider.shared.requestAuthorization()
         } else {
@@ -232,14 +246,19 @@ extension InlineSettingsView {
     }
 
     /// Apple Events is the one protected API without a public status query for a
-    /// dormant target. `AEDeterminePermission…` requires Notes to be running, so
-    /// launch it quietly (never activate it or open a window), then ask TCC for
-    /// the live state without prompting.
+    /// dormant target. `AEDeterminePermission…` requires Notes to be running.
+    ///
+    /// Launching Notes just to read a status is only worth it when someone is
+    /// looking at the row and notes actually go to Apple Notes: this runs on
+    /// every Settings appearance and app activation, and it used to start
+    /// Notes.app each time. Otherwise a Notes that is already running is still
+    /// asked, and a quit one leaves the row on "Not checked".
     private func refreshNotesPermission() {
-        notesPermission = .checking
-        withRunningNotes { pid in
+        let mayLaunch = permissionsSectionOpen && noteDestination == .appleNotes
+        if notesPermission != .notChecked || mayLaunch { notesPermission = .checking }
+        withRunningNotes(launchIfNeeded: mayLaunch) { pid in
             guard let pid else {
-                notesPermission = .unavailable
+                notesPermission = mayLaunch ? .unavailable : .notChecked
                 return
             }
             determineNotesPermission(pid: pid, ask: false)
@@ -252,7 +271,7 @@ extension InlineSettingsView {
             return
         }
         notesPermission = .checking
-        withRunningNotes { pid in
+        withRunningNotes(launchIfNeeded: true) { pid in
             guard let pid else {
                 notesPermission = .unavailable
                 return
@@ -262,20 +281,26 @@ extension InlineSettingsView {
     }
 
     /// Supply a running Notes process without bringing it to the foreground.
-    /// Existing instances are reused; otherwise the app is launched without
-    /// activation because the AE permission API only accepts a live target.
+    /// Existing instances are reused; otherwise, with `launchIfNeeded`, the app
+    /// is launched without activation because the AE permission API only
+    /// accepts a live target. Without it a quit Notes yields nil.
     ///
     /// Both lookups are LaunchServices round-trips (`urlForApplication` measured
     /// ~7 ms cold), and this is reached from `permissionsSection`'s `onAppear` —
     /// mid-section-swap. They run off the main thread; only the launch and the
     /// completion come back to it. A `pid` crosses the boundary rather than the
     /// `NSRunningApplication`, since the pid is all the AE probe wants.
-    private func withRunningNotes(_ completion: @escaping @MainActor (pid_t?) -> Void) {
+    private func withRunningNotes(launchIfNeeded: Bool,
+                                  _ completion: @escaping @MainActor (pid_t?) -> Void) {
         Task.detached(priority: .userInitiated) {
             if let running = NSRunningApplication.runningApplications(
                 withBundleIdentifier: "com.apple.Notes").first {
                 let pid = running.processIdentifier
                 await MainActor.run { completion(pid) }
+                return
+            }
+            guard launchIfNeeded else {
+                await MainActor.run { completion(nil) }
                 return
             }
             guard let url = NSWorkspace.shared.urlForApplication(

@@ -219,11 +219,11 @@ struct InlineSettingsView: View {
     /// setting gets a home without redesigning the panel.
     enum Section: String, CaseIterable, Identifiable {
         case chat = "Chat"       // inherited Notchi assistant, capture, and search settings
-        case agent = "Agent"     // task and prompt shortcuts
+        case agent = "Agent"     // runner, sessions and approvals
         case media = "Media"     // system now-playing behaviour
         case utilities = "Utilities" // clipboard and utility services
         case appearance = "Appearance" // global notch style and display placement
-        case global = "Global"   // app presence, permissions, language, and network
+        case global = "Global"   // app presence, permissions, network, and shortcuts
         case stats = "Stats"     // what the archive adds up to — read-only
         case about = "About"     // version + self-update
         case licenses = "Licenses" // third-party attribution and licences
@@ -292,7 +292,8 @@ struct InlineSettingsView: View {
         placement = .current
         dockIconVisibility = .current
         menuBarIconVisibility = .current
-        launchAtLogin = LaunchAtLogin.isEnabled
+        launchAtLogin = LaunchAtLogin.isRequested
+        launchAtLoginNeedsApproval = LaunchAtLogin.needsApproval
         noteDestination = .current
         notesFolderDisplay = FileNotesService.folderDisplayPath
     }
@@ -323,7 +324,9 @@ struct InlineSettingsView: View {
     /// login-item status (`SMAppService`), not `UserDefaults`. Writes go through
     /// `selectLaunchAtLogin`, which registers/unregisters the item and reverts
     /// this optimistic flag if the OS refuses.
-    @State var launchAtLogin: Bool = LaunchAtLogin.isEnabled
+    @State var launchAtLogin: Bool = LaunchAtLogin.isRequested
+    /// Registered, but macOS is holding it for the user to allow in Login Items.
+    @State var launchAtLoginNeedsApproval: Bool = LaunchAtLogin.needsApproval
 
     /// How eagerly the resting notch opens under the pointer — mirrors the
     /// persisted value; writes go through `selectHoverSensitivity`. Read live by
@@ -415,11 +418,10 @@ struct InlineSettingsView: View {
     /// `@Published`), so the menu title reads this mirror rather than the service.
     @State var clipboardLimit: Int = ClipboardHistoryService.shared.limit
 
-    /// The Agent pane's four stored knobs, mirrored into view state. They live on
+    /// The Agent pane's stored knobs, mirrored into view state. They live on
     /// value types in `Capabilities` (nothing there may depend on SwiftUI), so
     /// there is no publisher to observe — the mirror is what redraws the row, and
     /// each setter writes both.
-    @State var permissionDelay: TimeInterval = AgentPermissionPolicy.delay
     @State var stalledAfter: TimeInterval = AgentSessionTerminal.stalledAfter
     @State var sessionWindow: TimeInterval = AgentSessionObservation.activeFileWindow
     @State var showsSubagents: Bool = AgentDisplayPolicy.showsSubagents
@@ -727,24 +729,33 @@ struct InlineSettingsView: View {
                 noteDestinationRow
             case .agent:
                 agentSettingsSection
-                Text("Keyboard")
-                    .captionLabel()
-                    .padding(.top, 2)
-                shortcutsSection
             case .media:
                 mediaSettingsSection
             case .utilities:
                 utilitiesSettingsSection
             case .global:
                 agenticModeRow
+                    // Re-read the CLIs' hook files for `terminalHooksRemovalRow`.
+                    .onAppear { terminalHooks.refreshTerminalHooksPresence() }
                 Text(L("general.appPresence"))
                     .captionLabel()
                     .padding(.top, 2)
                 launchAtLoginRow
                 dockIconRow
                 menuBarIconRow
+                // Agent → Terminal approvals is gone with agentic mode off, but
+                // hooks added earlier stay in the CLIs' files until removed.
+                if !capabilities.agenticModeEnabled {
+                    terminalHooksRemovalRow
+                }
                 permissionsSection
                 advancedSection
+                // Here rather than on Agent: the summon shortcut stays registered
+                // with agentic mode off, when the Agent page is not offered.
+                Text("Keyboard")
+                    .captionLabel()
+                    .padding(.top, 2)
+                shortcutsSection
             case .appearance:
                 // Three small, literal groups: visual style, how the notch reacts,
                 // and which displays carry it. App-level presence in macOS (launch,

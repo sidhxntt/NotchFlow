@@ -141,11 +141,11 @@ NotchFlow does not operate a user-data backend. AI prompts and deliberately adde
 
 **Why does NotchFlow ask for system permissions?**
 
-NotchFlow needs permission for Notes automation, Reminders, and notifications. Settings → General shows the status of each authorization.
+Each permission backs one feature, and macOS asks the first time you use it: Notes automation (filing notes into Apple Notes), System Events automation (starting the screen saver), Reminders, Calendar (upcoming events), notifications, Accessibility (selected-text context and the resting notch's call and notification cues), Location (the temperature under the clock), and the camera (the webcam preview). Settings → Global → System permissions shows the status of Reminders, Notes, notifications, Accessibility, and Location; the others are listed in System Settings → Privacy & Security.
 
 **How do I uninstall NotchFlow?**
 
-1. While NotchFlow is still installed, open Settings and choose **Remove terminal hooks**, so Claude Code and Codex stop calling NotchFlow's approval hook. If you hold a licence you want to use on another Mac, deactivate it in Settings → About.
+1. While NotchFlow is still installed, open Settings → Agent and choose **Remove terminal hooks** (with agentic mode off, the same button is on Settings → Global), so Claude Code and Codex stop calling NotchFlow's approval hook. If you hold a licence you want to use on another Mac, deactivate it in Settings → About.
 2. Quit NotchFlow and drag `NotchFlow.app` from `/Applications` to the Trash.
 3. To remove the data it keeps, run `./scripts/uninstall.sh` from this repository. On its own it only lists what it would remove; add `--delete` to remove it. That covers `~/Library/Application Support/NotchFlow` (history, attached images, agent run logs, File tray copies, diagnostics), `~/Library/Caches/com.notchflow.app`, the app's preferences, and its Keychain items (API keys, licence, trial). Older builds kept history in `~/Library/Application Support/Notch`; add `--include-legacy` to remove NotchFlow's files there too.
 4. If NotchFlow opened at login, remove it in System Settings → General → Login Items.

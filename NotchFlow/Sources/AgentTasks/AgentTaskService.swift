@@ -64,7 +64,6 @@ final class AgentTaskManager: ObservableObject {
 
     /// Every live or finished-but-undismissed task, in spawn order.
     @Published var tasks: [AgentTask] = []
-    @Published var externalApprovals: [ExternalApproval] = []
 
     /// Fired on the main actor when a run settles as success or failure (never
     /// cancel — the user just did that by hand). `AppDelegate` wires this to
@@ -81,21 +80,11 @@ final class AgentTaskManager: ObservableObject {
     var processBackedCodexTasks: Set<UUID> = []
     var pendingFollowUps: [UUID: [QueuedFollowUp]] = [:]
 
-    var externalReadOffsets: [String: UInt64] = [:]
-    var externalSessionInfo: [String: (folder: URL, sessionID: String?)] = [:]
-    var externalTrackedTools: [String: ExternalTrackedTool] = [:]
-    var externalMonitorTimer: Timer?
     /// Ticks while any task runs, to flag a round that has gone quiet (see
     /// `checkForStalls`). Nil when nothing is running.
     var stallTimer: Timer?
 
-    init() {
-        scanExternalApprovalSessions()
-        startExternalApprovalMonitoring()
-    }
-
     deinit {
-        externalMonitorTimer?.invalidate()
         stallTimer?.invalidate()
     }
 }

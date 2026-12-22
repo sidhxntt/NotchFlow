@@ -29,9 +29,8 @@ struct AgentProgress {
     /// owns its own detail (a diff we drew from arguments the tool then
     /// rejected must not keep reading as an applied edit).
     var details: [(id: UUID, detail: String, isError: Bool)] = []
-    /// Tool completion is meaningful even when it produced no stdout. Keeping
-    /// it separately prevents a quiet successful command from being mistaken
-    /// for an unresolved permission prompt five seconds later.
+    /// Tool completion is meaningful even when it produced no stdout: the
+    /// entries whose tool call finished this update, output or not.
     var completedEntries: [UUID] = []
 }
 

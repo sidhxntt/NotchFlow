@@ -13,32 +13,6 @@ extension AgentTaskManager {
     /// the process path and the Codex app-server path.
     static let timeoutReason = "Stopped after reaching NotchFlow's 30-minute limit for one round. Send a follow-up to continue."
 
-    private static func permissionToolName(for entry: AgentLogEntry) -> String? {
-        let title = entry.title.trimmingCharacters(in: .whitespacesAndNewlines)
-        if title.hasPrefix("$") { return "Bash" }
-        if title.hasPrefix("Editing ") { return "Edit" }
-        if title.hasPrefix("Creating ") { return "Write" }
-        if title.hasPrefix("Searching ") { return "WebSearch" }
-        if title.hasPrefix("Reading http") { return "WebFetch" }
-        let firstWord = title.split(separator: " ", maxSplits: 1).first.map(String.init) ?? title
-        if ["Bash", "Write", "Edit", "MultiEdit", "NotebookEdit"].contains(firstWord)
-            || firstWord.lowercased().hasPrefix("mcp__") {
-            return firstWord
-        }
-        return nil
-    }
-
-    private func schedulePermissionCheck(taskID: UUID, entryID: UUID, toolName: String, startedAt: Date) {
-        Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: UInt64(AgentPermissionPolicy.delay * 1_000_000_000))
-            guard let self, let i = self.taskIndex(taskID), self.tasks[i].isRunning,
-                  self.tasks[i].activePermissionTool == toolName,
-                  self.tasks[i].activePermissionEntryID == entryID,
-                  self.tasks[i].activePermissionStartedAt == startedAt else { return }
-            self.tasks[i].pendingPermissionTool = toolName
-        }
-    }
-
     /// How long a round may produce nothing before its card says so. A CLI
     /// stuck on a connection that died (network loss, a Mac that slept) used
     /// to read as "working" for the full 30-minute ceiling. A quiet long build
@@ -111,16 +85,6 @@ extension AgentTaskManager {
                     round.logStartIndex = max(0, round.logStartIndex - dropped)
                 }
             }
-            if let entry = update.entries.last,
-               let toolName = Self.permissionToolName(for: entry) {
-                let startedAt = Date()
-                t.activePermissionTool = toolName
-                t.activePermissionEntryID = entry.id
-                t.activePermissionStartedAt = startedAt
-                t.pendingPermissionTool = nil
-                schedulePermissionCheck(taskID: taskID, entryID: entry.id,
-                                        toolName: toolName, startedAt: startedAt)
-            }
         }
         // A block still being written grows in place; an id that fell off the
         // cap is simply gone (no-op), same as the two loops below.
@@ -147,14 +111,6 @@ extension AgentTaskManager {
             } else if t.log[j].kind == .plain {
                 t.log[j].detail = detail
             }
-        }
-        if let activeEntryID = t.activePermissionEntryID,
-           (update.details.contains(where: { $0.id == activeEntryID })
-            || update.completedEntries.contains(activeEntryID)) {
-            t.activePermissionTool = nil
-            t.activePermissionEntryID = nil
-            t.activePermissionStartedAt = nil
-            t.pendingPermissionTool = nil
         }
         tasks[i] = t
         // The session id lands a beat after the spawn, so the in-flight marker

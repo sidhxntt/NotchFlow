@@ -39,15 +39,6 @@ extension AgentTaskManager {
         var exchanges: [AgentExchange] = []
         /// The latest activity line while running ("$ npm test", "Editing Foo.swift").
         var activity: String? = nil
-        /// A state-changing tool that is still waiting for its result. This is
-        /// the small bit of state NotchFlow uses to decide whether the user
-        /// needs to check the interactive terminal.
-        var activePermissionTool: String? = nil
-        var activePermissionEntryID: UUID? = nil
-        var activePermissionStartedAt: Date? = nil
-        /// Set only after `AgentPermissionPolicy.delay`; it is a handoff cue,
-        /// never an in-notch approval prompt.
-        var pendingPermissionTool: String? = nil
         /// Distinct files codex reported changing, by name — the finished card's
         /// "N files changed" summary.
         var changedFiles: [String] = []
@@ -75,18 +66,6 @@ extension AgentTaskManager {
 
         var isRunning: Bool { outcome == nil }
         var elapsed: TimeInterval { max(0, (finishedAt ?? Date()).timeIntervalSince(startedAt)) }
-    }
-
-    /// A permission prompt observed in an interactive Codex or Claude session.
-    /// The agent owns the decision; Notch only makes the blocked state visible
-    /// and opens that session's project in Terminal.
-    struct ExternalApproval: Equatable, Identifiable {
-        let id: String
-        let engine: AgentEngine
-        let toolName: String
-        let folder: URL
-        let sessionID: String?
-        let startedAt: Date
     }
 
     var isRunning: Bool { tasks.contains(where: \.isRunning) }
@@ -186,28 +165,5 @@ extension AgentTaskManager {
         let prompt: String
         let imagesJPEG: [Data]
         let markerID: UUID
-    }
-
-    struct ExternalTrackedTool {
-        let engine: AgentEngine
-        let toolName: String
-        let folder: URL
-        let sessionID: String?
-        let startedAt: Date
-    }
-
-    func resumeAfterEntitlementRestored() {
-        guard externalMonitorTimer == nil else { return }
-        scanExternalApprovalSessions()
-        startExternalApprovalMonitoring()
-    }
-
-    func startExternalApprovalMonitoring() {
-        externalMonitorTimer = Timer.scheduledTimer(
-            withTimeInterval: 0.5,
-            repeats: true
-        ) { [weak self] _ in
-            Task { @MainActor in self?.scanExternalApprovalSessions() }
-        }
     }
 }

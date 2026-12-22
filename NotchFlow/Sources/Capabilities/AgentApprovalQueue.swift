@@ -371,9 +371,9 @@ public enum AgentSessionTerminal: Equatable, Sendable {
     /// killed mid-tool, a permission prompt left unanswered, a session abandoned.
     ///
     /// 180s sits above the 99th percentile, so genuinely slow work is not
-    /// libelled, and below the scanner's own five-minute activity window, so the
-    /// rule still has room to act before the session ages out of the roster
-    /// entirely. It is the default, not a law: a user whose work runs long single
+    /// libelled, and far inside the scanner's activity window
+    /// (`AgentSessionObservation.activeFileWindow`, 24 hours by default), so the
+    /// rule acts long before the session ages out of the roster entirely. It is the default, not a law: a user whose work runs long single
     /// tools (a full test suite under one Bash call) can raise it from
     /// Settings → Agent, and one who wants stalls surfaced faster can lower it.
     public static let defaultStalledAfter: TimeInterval = 180
@@ -897,7 +897,12 @@ public enum AgentSessionPreviewAnnouncement: Equatable, Sendable {
 /// modes, and a hook that answers wins over the CLI's own reviewer, so without
 /// this every decision ended up in the notch even in auto mode.
 ///
-/// Off restores the earlier behaviour: every gated call asks in the notch.
+/// Off: runs started from the notch go back to NotchFlow's own gate (Claude
+/// with `acceptEdits` and the `PreToolUse` hook, Codex threads with a person as
+/// reviewer), and a Terminal Codex session on auto-review sends its requests to
+/// the notch instead of its reviewer. A Terminal Claude session is the same
+/// either way: with no global `PreToolUse` gate any more, only what Claude
+/// itself would ask reaches the notch, through its `PermissionRequest` hook.
 public enum AgentAutoModePolicy {
     private static let key = "agentRespectsAutoMode"
 

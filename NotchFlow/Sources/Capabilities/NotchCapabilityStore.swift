@@ -288,43 +288,6 @@ public enum NotchCapabilityPresentation {
     }
 }
 
-/// Mirrors NotchFlow's deliberately conservative permission cue: only tools
-/// that ordinarily change state (or an MCP action) are surfaced, and only after
-/// they have remained unresolved for five seconds. Read-only work must never
-/// look like a permission request.
-public enum AgentPermissionPolicy {
-    /// How long a state-changing tool call may sit unresolved before the notch
-    /// treats it as a permission prompt and offers the terminal handoff. Five
-    /// seconds is long enough that ordinary fast tool calls never raise a cue,
-    /// and short enough that a real prompt is surfaced while the user is still
-    /// looking. Tunable from Settings → Agent: a slow machine benefits from a
-    /// longer fuse, and someone who runs everything under approval wants a
-    /// shorter one.
-    public static let defaultDelay: TimeInterval = 5
-    public static let delayChoices: [TimeInterval] = [2, 5, 10, 30]
-    private static let delayKey = "agentPermissionDelay"
-
-    public static var delay: TimeInterval {
-        get {
-            (UserDefaults.standard.object(forKey: delayKey) as? Double)
-                .map { $0 > 0 ? $0 : defaultDelay } ?? defaultDelay
-        }
-        set { UserDefaults.standard.set(newValue, forKey: delayKey) }
-    }
-
-    private static let eligibleToolNames: Set<String> = [
-        "Bash", "Write", "Edit", "MultiEdit", "Task", "NotebookEdit",
-        "AskUserQuestion", "WebSearch", "WebFetch"
-    ]
-
-    public static func needsTerminalHandoff(forToolName toolName: String,
-                                            elapsed: TimeInterval) -> Bool {
-        guard elapsed >= delay else { return false }
-        return eligibleToolNames.contains(toolName)
-            || toolName.lowercased().hasPrefix("mcp__")
-    }
-}
-
 public enum NotchUtilitiesLayout {
     public static let maximumVisibleRows = 3
 }
