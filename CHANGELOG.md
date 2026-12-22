@@ -44,6 +44,7 @@ All notable user-facing changes to NotchFlow are documented here.
 - In agent mode the prompt says Agent and names the engine, and shows the project folder, model and effort before you press Return. Click the folder to change it, or the pill to go back to Ask.
 - The focus timer counts down once a second and no longer jumps, freezes or reads past the block after Start or Resume.
 - Short agent sessions are read properly: a finished run shows Done with its real context instead of Working and then Closed, and their token usage reaches Stats. A run you started from the notch no longer shows up a second time after you open it.
+- ⌘R regenerates an answer straight away, even while the follow-up field has the cursor, and keeps anything you had typed there. ⌘C copies the answer when the field is empty, and your own selection otherwise.
 
 ### Other
 

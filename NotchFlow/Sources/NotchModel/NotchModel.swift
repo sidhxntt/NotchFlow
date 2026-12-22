@@ -1650,6 +1650,10 @@ final class NotchModel: ObservableObject {
     func resubmitLastQuestion(model: String? = nil) {
         guard let lastUser = turns.last(where: { $0.role == "user" }) else { return }
         let question = lastUser.text
+        // ⌘R works while a follow-up is being typed, so the field may hold a
+        // draft. The resubmit goes through the field; put the draft back after.
+        let draft = text
+        let draftImages = askComposeImages
         let previousAnswerID = turns.last?.role == "assistant" ? turns.last?.id : nil
         if turns.last?.role == "assistant" { turns.removeLast() }
         if turns.last?.role == "user" { turns.removeLast() }
@@ -1663,6 +1667,10 @@ final class NotchModel: ObservableObject {
         askComposeImages = lastUser.imageFiles.compactMap { Self.historyImage(named: $0) }
         text = question
         submit(hideUserBubble: lastUser.hidesUserBubble, keepThreadID: turns.isEmpty)
+        if !draft.isEmpty || !draftImages.isEmpty {
+            text = draft
+            askComposeImages = draftImages
+        }
     }
 
     // MARK: - History images

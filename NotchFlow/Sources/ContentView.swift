@@ -246,21 +246,32 @@ struct ContentView: View {
             // Answer-state action keys (XII-131): the hover toolbar's actions, put
             // on the keyboard so the whole flow stays hands-on-keys. Only in a
             // settled result (not idle/settings/what's-new, not mid-stream) — the
-            // toolbar they mirror only exists there. Guarded so a follow-up being
-            // typed keeps normal editing: when the prompt field editor is first
-            // responder, ⌘C/⌘S/⌘R fall through to the system (⌘C copies the
-            // selection/line, etc.). ⌘P/⌘D handle their own state below.
+            // toolbar they mirror only exists there. The follow-up field takes
+            // the cursor after every answer, so `AnswerShortcutPolicy` decides:
+            // ⌘R always regenerates (it means nothing to a text field), and ⌘C
+            // copies the answer only while the field is empty with nothing
+            // selected, so copying typed text still works. ⌘P/⌘D handle their
+            // own state below.
             //   ⌘C (8)  = copy the whole answer     ⌘R (15) = regenerate
-            if model.mode == .result, !model.showWhatsNew,
-               !model.isStreaming, !fieldEditorIsFirstResponder() {
+            if model.mode == .result, !model.showWhatsNew, !model.isStreaming {
+                let field = NSApp.keyWindow?.firstResponder as? NSText
+                let fieldFocused = fieldEditorIsFirstResponder()
+                let fieldEmpty = field?.string.isEmpty ?? true
+                let fieldHasSelection = (field?.selectedRange.length ?? 0) > 0
                 if AppShortcutStore.matches(.copyAnswer, event: event),
+                   AnswerShortcutPolicy.answerHandles(.copyAnswer, fieldFocused: fieldFocused,
+                                                      fieldEmpty: fieldEmpty,
+                                                      fieldHasSelection: fieldHasSelection),
                    let answer = model.lastAnswerText {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(answer, forType: .string)
                     model.rebaselineClipboardAfterInAppWrite()
                     return true
                 }
-                if AppShortcutStore.matches(.regenerate, event: event) {
+                if AppShortcutStore.matches(.regenerate, event: event),
+                   AnswerShortcutPolicy.answerHandles(.regenerate, fieldFocused: fieldFocused,
+                                                      fieldEmpty: fieldEmpty,
+                                                      fieldHasSelection: fieldHasSelection) {
                     model.regenerateLastAnswer()
                     return true
                 }
