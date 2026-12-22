@@ -51,6 +51,7 @@ All notable user-facing changes to NotchFlow are documented here.
 - Calculator, Converter, Quick reminder and Quick note open with the cursor in their field, including when you switch from another card.
 - Notes and reminders saved from the Quick note and Quick reminder cards appear in Recent and count in Stats.
 - Dropping a folder while you write an agent task keeps you in agent mode and shows the new folder, instead of switching to the File tray.
+- Each row in the Agent tab keeps its session number while other runs start and finish.
 
 ### Other
 

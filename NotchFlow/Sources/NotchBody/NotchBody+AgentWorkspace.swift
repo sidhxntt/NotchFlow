@@ -35,6 +35,14 @@ extension NotchBody {
         }
         let visibleCount = codexQueues.count + claudeQueues.count + terminalCodexQueues.count
             + tasks.count + statusSessions.count
+        // "Session N" stays with its row as rows come and go (see
+        // `AgentSessionNumbers`). A session keeps one key whether it shows as a
+        // permission card or a status card.
+        let queueKey: (AgentApprovalSessionQueue) -> String = { "\($0.current.source.rawValue):\($0.threadID)" }
+        let sessionNumbers = AgentSessionNumberBook.shared.numbers(
+            for: (codexQueues + terminalCodexQueues + claudeQueues).map(queueKey)
+                + tasks.map { "task:\($0.id)" }
+                + statusSessions.map { "\($0.source.rawValue):\($0.id)" })
         let bridgeError = terminalCodexApprovals.lastError ?? claudeApprovals.lastError
         let discoveryMessage = agentSessions.discoveryMessage
         let hookConfigurationMessage = terminalCodexApprovals.hookConfigurationMessage
@@ -70,21 +78,21 @@ extension NotchBody {
                     VStack(alignment: .leading, spacing: 4) {
                         VStack(alignment: .leading, spacing: 4) {
                             ForEach(Array(codexQueues.enumerated()), id: \.element.id) { index, queue in
-                                agentPermissionCard(queue, identifier: index + 1, session: sessionState(for: queue)) { decision, approval in
+                                agentPermissionCard(queue, identifier: sessionNumbers[queueKey(queue)] ?? index + 1, session: sessionState(for: queue)) { decision, approval in
                                     codexApprovals.decide(decision == .approve ? .approve : .deny, for: approval)
                                 }
                             }
                         }
                         VStack(alignment: .leading, spacing: 4) {
                             ForEach(Array(terminalCodexQueues.enumerated()), id: \.element.id) { index, queue in
-                                agentPermissionCard(queue, identifier: codexQueues.count + index + 1, session: sessionState(for: queue)) { decision, approval in
+                                agentPermissionCard(queue, identifier: sessionNumbers[queueKey(queue)] ?? codexQueues.count + index + 1, session: sessionState(for: queue)) { decision, approval in
                                     terminalCodexApprovals.decide(decision == .approve ? .approve : .deny, for: approval)
                                 }
                             }
                         }
                         VStack(alignment: .leading, spacing: 4) {
                             ForEach(Array(claudeQueues.enumerated()), id: \.element.id) { index, queue in
-                                agentPermissionCard(queue, identifier: codexQueues.count + terminalCodexQueues.count + index + 1, session: sessionState(for: queue)) { decision, approval in
+                                agentPermissionCard(queue, identifier: sessionNumbers[queueKey(queue)] ?? codexQueues.count + terminalCodexQueues.count + index + 1, session: sessionState(for: queue)) { decision, approval in
                                     claudeApprovals.decide(decision == .approve ? .approve : .deny, for: approval)
                                 }
                             }
@@ -92,14 +100,14 @@ extension NotchBody {
 
                         VStack(alignment: .leading, spacing: 4) {
                             ForEach(Array(tasks.enumerated()), id: \.element.id) { index, task in
-                                agentWorkspaceTaskRow(task, identifier: codexQueues.count + terminalCodexQueues.count + claudeQueues.count + index + 1)
+                                agentWorkspaceTaskRow(task, identifier: sessionNumbers["task:\(task.id)"] ?? codexQueues.count + terminalCodexQueues.count + claudeQueues.count + index + 1)
                                     .transition(.opacity.combined(with: .scale(scale: 0.96)))
                             }
                         }
 
                         VStack(alignment: .leading, spacing: 4) {
                             ForEach(Array(statusSessions.enumerated()), id: \.element.id) { index, session in
-                                agentSessionStatusCard(session, identifier: codexQueues.count + terminalCodexQueues.count + claudeQueues.count + tasks.count + index + 1)
+                                agentSessionStatusCard(session, identifier: sessionNumbers["\(session.source.rawValue):\(session.id)"] ?? codexQueues.count + terminalCodexQueues.count + claudeQueues.count + tasks.count + index + 1)
                                     .transition(.opacity.combined(with: .scale(scale: 0.96)))
                             }
                         }
@@ -1012,5 +1020,18 @@ extension NotchBody {
             model.openThread(id: task.id)
             agentManager.dismissFinished(taskID: task.id)
         }
+    }
+}
+
+/// Holds the Agent tab's session numbers across redraws. Read and updated
+/// while the roster is drawn; nothing observes it, so updating it never
+/// triggers a redraw of its own.
+@MainActor
+final class AgentSessionNumberBook {
+    static let shared = AgentSessionNumberBook()
+    private var book = AgentSessionNumbers()
+
+    func numbers(for keys: [String]) -> [String: Int] {
+        book.numbers(for: keys)
     }
 }

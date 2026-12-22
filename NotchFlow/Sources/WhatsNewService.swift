@@ -148,6 +148,7 @@ final class WhatsNewService: ObservableObject {
                 "Calculator, Converter, Quick reminder and Quick note open with the cursor in their field, including when you switch from another card.",
                 "Notes and reminders saved from the Quick note and Quick reminder cards appear in Recent and count in Stats.",
                 "Dropping a folder while you write an agent task keeps you in agent mode and shows the new folder, instead of switching to the File tray.",
+                "Each row in the Agent tab keeps its session number while other runs start and finish.",
             ],
             others: [
                 "Settings → About links the Terms of Service, Acceptable Use and Pricing pages beside the Privacy Policy, shows the support address with a Copy button, and lists every third-party licence under Acknowledgements.",
