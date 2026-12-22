@@ -396,6 +396,20 @@ func codexSubagentIsRecognised() {
     #expect(identity?.parentID == "parent-019ff608")
 }
 
+@Test("an auto-review guardian thread is a child but not a delegated sub-agent")
+func codexGuardianIsAnApprovalReviewer() {
+    // As written by Codex 0.179.0 auto-review (seen in local rollouts).
+    let identity = CodexTranscriptStatus.identity(in: [
+        "id": "01a29d27-5fe3", "session_id": "01a29d27-5078",
+        "parent_thread_id": "01a29d27-5078", "thread_source": "guardian_review",
+        "source": ["subagent": ["other": "guardian"]]
+    ])
+    #expect(identity?.isSubagent == true)
+    #expect(identity?.parentID == "01a29d27-5078")
+    #expect(identity?.isApprovalReviewer == true)
+    #expect(CodexTranscriptStatus.identity(in: codexSubagentMeta())?.isApprovalReviewer == false)
+}
+
 @Test("a Codex sub-agent keeps its own id, not its parent's")
 func codexSubagentKeepsItsOwnID() {
     // Preferring `session_id` gave every concurrent sibling the parent's id,

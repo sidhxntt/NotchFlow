@@ -289,11 +289,16 @@ public struct CodexSessionIdentity: Equatable, Sendable {
     public let id: String
     public let parentID: String?
     public let isSubagent: Bool
+    /// An auto-review (guardian) thread Codex spawns to judge one approval:
+    /// a child for grouping approvals, but not work the user delegated, so it
+    /// does not count toward the session's sub-agent badge.
+    public let isApprovalReviewer: Bool
 
-    public init(id: String, parentID: String?, isSubagent: Bool) {
+    public init(id: String, parentID: String?, isSubagent: Bool, isApprovalReviewer: Bool = false) {
         self.id = id
         self.parentID = parentID
         self.isSubagent = isSubagent
+        self.isApprovalReviewer = isApprovalReviewer
     }
 }
 
@@ -361,7 +366,13 @@ public enum CodexTranscriptStatus {
             ?? (spawn?["thread_spawn"] as? [String: Any]).flatMap { nonEmpty($0["parent_thread_id"]) }
             ?? (isSubagent ? nonEmpty(meta["session_id"]).flatMap { $0 == id ? nil : $0 } : nil)
 
-        return CodexSessionIdentity(id: id, parentID: parentID, isSubagent: isSubagent)
+        // Auto-review writes `source: {"subagent": {"other": "guardian"}}` and
+        // `thread_source: "guardian_review"`.
+        let isReviewer = nonEmpty(meta["thread_source"]) == "guardian_review"
+            || nonEmpty(spawn?["other"]) == "guardian"
+
+        return CodexSessionIdentity(id: id, parentID: parentID, isSubagent: isSubagent,
+                                    isApprovalReviewer: isReviewer)
     }
 
     private static func nonEmpty(_ value: Any?) -> String? {

@@ -87,13 +87,35 @@ final class AgentSessionActivityStore: ObservableObject {
     func recordExternal(marker: AgentSessionMarker) {
         guard let normalized = normalized(marker) else { return }
         let markerKey = key(normalized.source, normalized.sessionID)
+        // A NotchFlow-launched run is known too: its transcript is never in the
+        // scan (`claude -p` writes an sdk-cli one, which the scan leaves out),
+        // so without this its goal markers were held and then thrown away.
         let known = markers[markerKey] != nil
             || scannedSessions.contains { key($0.source, $0.id) == markerKey }
+            || AgentTaskManager.shared.tasks.contains {
+                $0.isRunning && $0.sessionID == normalized.sessionID
+            }
         guard known else {
             heldMarkers[markerKey] = Marker(value: marker, receivedAt: Date())
             return
         }
         record(marker: marker)
+    }
+
+    /// Drops every marker for `sessionID`: a NotchFlow task card was dismissed.
+    /// Its approvals and goals left markers that no transcript scan will ever
+    /// settle (launched runs are not in the scan), so they would otherwise
+    /// stand as a "Working" row with no project for the markers' 30 minutes
+    /// once the card that hid them is gone.
+    func forgetMarkers(sessionID: String) {
+        let stale = markers.filter { $0.value.value.sessionID == sessionID }.map(\.key)
+            + heldMarkers.filter { $0.value.value.sessionID == sessionID }.map(\.key)
+        guard !stale.isEmpty else { return }
+        for id in stale {
+            markers.removeValue(forKey: id)
+            heldMarkers.removeValue(forKey: id)
+        }
+        rebuild(from: scannedSessions, at: Date())
     }
 
     /// Applies held markers whose session the latest scan found, and forgets
@@ -482,7 +504,12 @@ final class AgentSessionActivityStore: ObservableObject {
         }
     }
 
-    private struct CodexRecord { let id: String; let parent: String?; let child: Bool; let state: AgentSessionState }
+    private struct CodexRecord {
+        let id: String; let parent: String?; let child: Bool
+        /// An auto-review thread: kept in the hierarchy, left out of the badge.
+        var reviewer = false
+        let state: AgentSessionState
+    }
     private struct CodexSessionSnapshot {
         let sessions: [AgentSessionState]
         let hierarchy: CodexSessionHierarchy
@@ -501,7 +528,7 @@ final class AgentSessionActivityStore: ObservableObject {
                 return (record.id, parent)
             }))
         let activeChildIDs = Set(records.lazy
-            .filter { $0.child && !$0.state.status.isSettled }
+            .filter { $0.child && !$0.reviewer && !$0.state.status.isSettled }
             .map(\.id))
         let sessions = records.filter { !$0.child }.map { record -> AgentSessionState in
             var state = record.state
@@ -652,6 +679,7 @@ final class AgentSessionActivityStore: ObservableObject {
             completed: facts.completed, aborted: facts.aborted,
             inactiveFor: max(0, now.timeIntervalSince(modifiedAt))))
         return .init(id: id, parent: identity.parentID, child: identity.isSubagent,
+                     reviewer: identity.isApprovalReviewer,
                      state: .init(id: id, source: .codex, status: resolvedStatus,
                                   contextUsed: used,
                                   contextWindow: used.map { _ in

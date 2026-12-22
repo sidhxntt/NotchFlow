@@ -43,10 +43,24 @@ extension AgentTaskManager {
             else { continue }
             let quiet = now.timeIntervalSince(last)
             guard quiet >= Self.stallThreshold else { continue }
+            // Quiet because it is waiting on a card the user has not answered,
+            // not because a connection dropped.
+            if let session = tasks[i].sessionID, Self.awaitsApproval(sessionID: session) { continue }
             let minutes = Int(quiet / 60)
             tasks[i].activity = Self.stallPrefix
                 + "\(minutes) min. It may be stuck on a dropped connection."
         }
+    }
+
+    /// Whether an approval card for this session (or one of its sub-agents) is
+    /// on screen in either bridge that serves NotchFlow-launched runs.
+    private static func awaitsApproval(sessionID: String) -> Bool {
+        (CodexAppServerBridge.shared.sessionQueues + ClaudeHookBridge.shared.sessionQueues)
+            .contains { queue in
+                queue.threadID == sessionID || queue.approvals.contains {
+                    $0.threadID == sessionID || $0.sessionGroupID == sessionID
+                }
+            }
     }
 
     /// A round produced something: it is not stalled. Clears a stall notice
