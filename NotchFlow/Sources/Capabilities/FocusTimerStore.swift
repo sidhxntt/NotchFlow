@@ -28,9 +28,11 @@ public final class FocusTimerStore: ObservableObject {
 
     public static let defaultFocusMinutes = 25
     public static let defaultBreakMinutes = 5
-    /// How long a phase boundary stays on the resting notch's shoulders. Short on
-    /// purpose: the running border is the standing signal, this is only the
-    /// hand-off between the two phases.
+    /// How recent a phase boundary must be to be announced at all, so a session
+    /// the Mac slept through does not announce a block that ended hours ago.
+    /// Once announced, the boundary stays on the resting notch's shoulders until
+    /// the user acknowledges it by opening the notch: a user away from the
+    /// screen must still see that the block ended when they come back.
     public static let transitionWindow: TimeInterval = 5
 
     @Published public private(set) var phase: FocusTimerPhase
@@ -101,6 +103,7 @@ public final class FocusTimerStore: ObservableObject {
     private var timeZoneObserver: NSObjectProtocol?
 
     public func start(at now: Date = .now) {
+        clearTransition()
         if phase == .ready {
             phase = .focus
             pausedSeconds = nil
@@ -147,7 +150,6 @@ public final class FocusTimerStore: ObservableObject {
     /// next tick. Each boundary is stamped at its own end date, so the streak
     /// lands on the day the focus really ended, even across midnight.
     public func refresh(at now: Date = .now) {
-        expireTransition(at: now)
         guard isRunning, let endDate, endDate <= now else {
             syncTicker()
             return
@@ -178,8 +180,8 @@ public final class FocusTimerStore: ObservableObject {
         persist()
     }
 
-    /// Drops the resting-notch announcement — the panel is showing the timer
-    /// itself, so the shoulder copy would be saying what is already on screen.
+    /// Drops the resting-notch announcement once the user has seen it: the
+    /// notch opened, or the timer card is on screen.
     public func acknowledgeTransition() {
         guard transition != nil else { return }
         clearTransition()
@@ -199,12 +201,6 @@ public final class FocusTimerStore: ObservableObject {
         syncTicker()
     }
 
-    private func expireTransition(at now: Date) {
-        guard let transitionAt else { return }
-        guard now.timeIntervalSince(transitionAt) > Self.transitionWindow else { return }
-        clearTransition()
-    }
-
     private func clearTransition() {
         transition = nil
         transitionAt = nil
@@ -215,7 +211,8 @@ public final class FocusTimerStore: ObservableObject {
     /// its own second hand rather than borrowing the overlay's, which only exists
     /// while the panel is open.
     private func syncTicker() {
-        let wanted = isRunning || transition != nil
+        // A held announcement needs no heartbeat: it waits for the user.
+        let wanted = isRunning
         guard wanted != (ticker != nil) else { return }
         guard wanted else {
             ticker?.invalidate()

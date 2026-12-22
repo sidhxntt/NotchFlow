@@ -47,13 +47,14 @@ struct ContentView: View {
                             capabilities.endIncomingFileDrag()
                             model.openPanel(on: metrics.displayID)
                             var shelfItems: [NotchShelfItem] = []
-                            // A folder starts an agent task only when one can
-                            // run: with agentic mode off or no agent CLI
-                            // installed, `enterAgentCompose` would drop it on
-                            // the floor, so it joins the File tray like any
-                            // other item instead.
+                            // The drop target says "Drop here to add to File
+                            // tray", so a folder joins the tray like any other
+                            // item. It sets the agent's project only when the
+                            // user is already writing an agent task (and one
+                            // can run); the target says so in that case.
                             let agentTakesFolders = capabilities.agenticModeEnabled
                                 && !AgentEngine.available.isEmpty
+                                && model.agentComposeActive
                             for item in items {
                                 if agentTakesFolders,
                                    let url = item.url,
@@ -701,7 +702,7 @@ private struct FocusEarWidthsKey: PreferenceKey {
 /// A focus-timer phase boundary, in the two-eared idiom the media and accessory
 /// previews already use: what just ENDED on the left shoulder, what that started
 /// on the right. It is the only notice the user gets while the panel is folded,
-/// so it holds for `FocusTimerStore.transitionWindow` and then folds flat.
+/// so it holds until the user opens the notch.
 private struct CollapsedFocusTimerEars: View {
     let transition: FocusTimerTransition
     let notchWidth: CGFloat
@@ -1674,7 +1675,10 @@ struct NotchIsland: View {
         // signpost — the island's own `onDrop` takes the file wherever it lands.
         .overlay(alignment: .top) {
             if capabilities.incomingFileDrag, isOpen {
-                IncomingFileDropTarget(topInset: metrics.restHeight)
+                IncomingFileDropTarget(topInset: metrics.restHeight,
+                                       folderSetsAgentProject: capabilities.agenticModeEnabled
+                                           && !AgentEngine.available.isEmpty
+                                           && model.agentComposeActive)
                     .allowsHitTesting(false)
                     .transition(.opacity)
             }
@@ -2101,6 +2105,9 @@ private extension View {
 /// The drop signpost shown over the open island during a file drag.
 private struct IncomingFileDropTarget: View {
     let topInset: CGFloat
+    /// The user is writing an agent task: a dropped folder becomes its project
+    /// instead of joining the tray.
+    var folderSetsAgentProject = false
 
     var body: some View {
         ZStack {
@@ -2117,6 +2124,11 @@ private struct IncomingFileDropTarget: View {
                 Text("Drop here to add to File tray")
                     .font(.sf(13, weight: .semibold))
                     .foregroundStyle(Tokens.text1)
+                if folderSetsAgentProject {
+                    Text("A folder sets the agent task's project")
+                        .font(.sf(10.5, weight: .medium))
+                        .foregroundStyle(Tokens.text2)
+                }
                 Text("Holding a file on the top edge opens Mission Control")
                     .font(.sf(10.5, weight: .medium))
                     .foregroundStyle(Tokens.text3)

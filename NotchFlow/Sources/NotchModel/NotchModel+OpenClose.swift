@@ -182,6 +182,9 @@ extension NotchModel {
             // programmatic opens (settings / What's New), which can
             // fire without the cursor on the island.
             Haptics.alignment()
+            // Opening the notch is how the user acknowledges a finished focus or
+            // break block, which otherwise stays on the resting shoulders.
+            FocusTimerStore.shared.acknowledgeTransition()
             pasteboardChangeCountAtOpen = pasteboardChangeCountAtRest
             if mode == .idle, turns.isEmpty, let round = inFlightRounds.last {
                 // A round is still streaming in the background — the busy

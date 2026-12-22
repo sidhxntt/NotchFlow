@@ -208,7 +208,7 @@ const JOBS = [
 /* examples for the illustrations: tasks, saved items, sessions, requests */
 const RECENT = ["Fix the flaky upload test", "Round tax to two decimals", "Update the install guide", "Bump the SDK version"];
 const SAVED: [string, string][] = [
-  ["Ship the DMG on Friday", "Apple Notes"],
+  ["Ideas for the onboarding email", "Apple Notes"],
   ["Send the invoice, 17:00", "Reminders"],
   ["Call the dentist, Mon 09:00", "Reminders"],
   ["Launch copy, second draft", "Markdown"],

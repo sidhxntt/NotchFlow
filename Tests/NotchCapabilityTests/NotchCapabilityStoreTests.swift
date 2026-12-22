@@ -662,7 +662,7 @@ final class NotchCapabilityStoreTests: XCTestCase {
     }
 
     @MainActor
-    func testFocusEndingAnnouncesTheBreakThenFoldsTheAnnouncementAway() {
+    func testFocusEndingAnnouncesTheBreakUntilAcknowledged() {
         let store = FocusTimerStore(defaults: makeDefaults(named: #function))
         let start = Date(timeIntervalSinceReferenceDate: 10_000_000)
         store.start(at: start)
@@ -671,8 +671,24 @@ final class NotchCapabilityStoreTests: XCTestCase {
         store.refresh(at: focusEnd)
         XCTAssertEqual(store.transition, .focusEnded)
 
-        store.refresh(at: focusEnd.addingTimeInterval(FocusTimerStore.transitionWindow + 1))
-        XCTAssertNil(store.transition, "the announcement is time-boxed")
+        store.refresh(at: focusEnd.addingTimeInterval(4 * 60))
+        XCTAssertEqual(store.transition, .focusEnded, "a user away from the screen still sees it on return")
+
+        store.acknowledgeTransition()
+        XCTAssertNil(store.transition, "opening the notch acknowledges it")
+    }
+
+    @MainActor
+    func testStartingANewSessionClearsAHeldAnnouncement() {
+        let store = FocusTimerStore(defaults: makeDefaults(named: #function))
+        let start = Date(timeIntervalSinceReferenceDate: 10_000_000)
+        store.start(at: start)
+        store.refresh(at: start.addingTimeInterval(25 * 60))
+        store.refresh(at: start.addingTimeInterval(30 * 60))
+        XCTAssertEqual(store.transition, .breakEnded)
+
+        store.start(at: start.addingTimeInterval(40 * 60))
+        XCTAssertNil(store.transition)
     }
 
     @MainActor
@@ -725,7 +741,7 @@ final class NotchCapabilityStoreTests: XCTestCase {
     }
 
     @MainActor
-    func testThePhaseHandoffIsFiveSeconds() {
+    func testOnlyAFreshBoundaryIsAnnounced() {
         XCTAssertEqual(FocusTimerStore.transitionWindow, 5)
     }
 
