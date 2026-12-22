@@ -235,6 +235,10 @@ public struct MediaRemotePayload: Codable, Sendable {
     public let elapsedTimeMicros: TimeInterval?
     public let elapsedTimeNow: TimeInterval?
     public let elapsedTimeNowMicros: TimeInterval?
+    /// When `elapsedTime` was measured (epoch microseconds, `--micros`). The
+    /// stream only emits on a change, so this is what lets the position run on
+    /// between payloads.
+    public let timestampEpochMicros: TimeInterval?
     public let artworkData: String?
     public let bundleIdentifier: String?
     public let parentApplicationBundleIdentifier: String?
@@ -247,7 +251,23 @@ public struct MediaRemotePayload: Codable, Sendable {
     /// Playing by either measure.
     var isPlaying: Bool { playing == true || (playbackRate ?? 0) > 0 }
 
-    public func mediaState(previous: MediaState) -> MediaState {
+    /// The playback position at `now`. A stream payload carries the elapsed
+    /// time as of its timestamp, and nothing new arrives until the next pause,
+    /// seek or track change, so a playing session is advanced by the time since
+    /// then at its playback rate. Without a timestamp the reported value stands.
+    public func position(at now: Date) -> TimeInterval {
+        let reported = elapsedTimeNow ?? elapsedTime
+            ?? elapsedTimeNowMicros.map { $0 / 1_000_000 }
+            ?? elapsedTimeMicros.map { $0 / 1_000_000 } ?? 0
+        guard isPlaying, elapsedTimeNow == nil, elapsedTimeNowMicros == nil,
+              let timestampEpochMicros, timestampEpochMicros.isFinite else { return reported }
+        let since = now.timeIntervalSince1970 - timestampEpochMicros / 1_000_000
+        guard since.isFinite, since > 0 else { return reported }
+        let rate = (playbackRate ?? 0) > 0 ? playbackRate ?? 1 : 1
+        return reported + since * rate
+    }
+
+    public func mediaState(previous: MediaState, now: Date = .now) -> MediaState {
         guard let title, !title.isEmpty else { return .inactive }
         return MediaState(
             source: .nowPlaying,
@@ -255,9 +275,7 @@ public struct MediaRemotePayload: Codable, Sendable {
             artist: artist ?? "",
             album: album ?? "",
             isPlaying: isPlaying,
-            position: (elapsedTimeNow ?? elapsedTime
-                       ?? elapsedTimeNowMicros.map { $0 / 1_000_000 }
-                       ?? elapsedTimeMicros.map { $0 / 1_000_000 } ?? 0),
+            position: position(at: now),
             duration: duration ?? durationMicros.map { $0 / 1_000_000 } ?? 0,
             volume: previous.volume,
             artworkData: artworkData.flatMap { Data(base64Encoded: $0) },
@@ -347,7 +365,10 @@ public final class MediaRemoteAdapterController: MediaControlling, MediaArtworkP
     private let scriptURL: URL?
     private let frameworkURL: URL?
     private var process: Process?
-    private var lineBuffer = ""
+    private var lineBuffer = Data()
+    /// The payload behind `state`, kept so `refresh()` can advance a playing
+    /// session's position between stream events.
+    private var statePayload: MediaRemotePayload?
     private var artworkCache = MediaArtworkCache()
     /// False only while tearing down, so a helper exit can be told apart from a
     /// deliberate stop.
@@ -388,7 +409,13 @@ public final class MediaRemoteAdapterController: MediaControlling, MediaArtworkP
         process?.terminate()
     }
 
-    public func refresh() async -> MediaState { state }
+    public func refresh() async -> MediaState {
+        guard state.isPlaying, let statePayload else { return state }
+        var live = state
+        live.position = MediaState.sanitizedTimeline(position: statePayload.position(at: .now),
+                                                     duration: state.duration).position
+        return live
+    }
 
     func artwork(for state: MediaState) -> Data? {
         artworkCache.artwork(for: state.source)
@@ -426,11 +453,18 @@ public final class MediaRemoteAdapterController: MediaControlling, MediaArtworkP
         let task = Process()
         let pipe = Pipe()
         task.executableURL = URL(fileURLWithPath: Self.perlPath)
-        task.arguments = [scriptURL.path, frameworkURL.path, "stream", "--no-diff", "--debounce=250"]
+        // `--micros` adds `timestampEpochMicros`, which `refresh()` needs to
+        // move a playing browser session's position between events.
+        task.arguments = [scriptURL.path, frameworkURL.path, "stream", "--no-diff", "--debounce=250", "--micros"]
         task.standardOutput = pipe
         pipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
             let data = handle.availableData
-            guard !data.isEmpty else { return }
+            // Empty data is end of file: the helper exited. A handler left in
+            // place is then called again at once, forever, pinning a core.
+            guard !data.isEmpty else {
+                handle.readabilityHandler = nil
+                return
+            }
             Task { @MainActor [weak self] in
                 self?.consume(data)
             }
@@ -447,6 +481,7 @@ public final class MediaRemoteAdapterController: MediaControlling, MediaArtworkP
         // lasting "unavailable" line instead of respawning every two seconds.
         let startedAt = Date()
         task.terminationHandler = { [weak self] _ in
+            pipe.fileHandleForReading.readabilityHandler = nil
             Task { @MainActor [weak self] in
                 guard let self, wantsStreaming, process === task else { return }
                 process = nil
@@ -510,11 +545,14 @@ public final class MediaRemoteAdapterController: MediaControlling, MediaArtworkP
     }
 
     private func consume(_ data: Data) {
-        lineBuffer += String(decoding: data, as: UTF8.self)
-        while let newline = lineBuffer.firstIndex(of: "\n") {
-            let line = String(lineBuffer[..<newline])
-            lineBuffer.removeSubrange(...newline)
-            guard let payload = try? MediaRemoteStreamEnvelope.decodePayload(from: Data(line.utf8)) else { continue }
+        // Split raw bytes, not decoded text: a pipe chunk can end inside a
+        // multi-byte character of a title, which decoding each chunk alone
+        // turned into U+FFFD.
+        lineBuffer.append(data)
+        while let newline = lineBuffer.firstIndex(of: 0x0A) {
+            let line = Data(lineBuffer[lineBuffer.startIndex..<newline])
+            lineBuffer.removeSubrange(lineBuffer.startIndex...newline)
+            guard let payload = try? MediaRemoteStreamEnvelope.decodePayload(from: line) else { continue }
             // A payload proves the restarted helper is streaming again, so the
             // "reconnecting" line must not outlive the reconnect.
             if mediaError == Self.reconnectingMessage { mediaError = nil }
@@ -529,6 +567,7 @@ public final class MediaRemoteAdapterController: MediaControlling, MediaArtworkP
             // needed to hand Music and Spotify to their own controllers below.
             guard payloadState.hasTrack else {
                 state = .inactive
+                statePayload = nil
                 continue
             }
             let bundleIdentifier = payload.originatingBundleIdentifier
@@ -538,8 +577,17 @@ public final class MediaRemoteAdapterController: MediaControlling, MediaArtworkP
                 artworkCache.store(artwork, for: source)
                 if known != artwork { persistArtwork(artwork, for: source) }
             }
-            guard bundleIdentifier != "com.spotify.client", bundleIdentifier != "com.apple.Music" else { continue }
+            guard bundleIdentifier != "com.spotify.client", bundleIdentifier != "com.apple.Music" else {
+                // Music or Spotify now holds the system session, so whatever the
+                // browser was playing no longer owns it and MediaRemote will say
+                // nothing more about it. Kept, it stayed "playing" for good and
+                // won the card once the player paused.
+                state = .inactive
+                statePayload = nil
+                continue
+            }
             state = payloadState
+            statePayload = payload
         }
     }
 

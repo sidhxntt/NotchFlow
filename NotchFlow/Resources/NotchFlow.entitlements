@@ -14,5 +14,16 @@
 	     Notes, text from NSRemindersFullAccessUsageDescription in Info.plist. -->
 	<key>com.apple.security.personal-information.calendars</key>
 	<true/>
+	<!-- Hardened-runtime resource access for the Devices card's camera preview
+	     (AVCaptureDevice in UtilityCapabilityService). Without it TCC refuses
+	     the camera to a hardened Release build and never shows the prompt
+	     (text from NSCameraUsageDescription in Info.plist). -->
+	<key>com.apple.security.device.camera</key>
+	<true/>
+	<!-- Hardened-runtime resource access for the weather line (CLLocationManager
+	     in WeatherService). Without it locationd refuses a hardened Release
+	     build silently (text from NSLocationWhenInUseUsageDescription). -->
+	<key>com.apple.security.personal-information.location</key>
+	<true/>
 </dict>
 </plist>

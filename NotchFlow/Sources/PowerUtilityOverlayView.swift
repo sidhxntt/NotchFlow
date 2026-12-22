@@ -18,6 +18,12 @@ struct PowerUtilityOverlayView: View {
                 actionsColumn
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
+            if let error = system.powerActionError {
+                Text(error)
+                    .font(.sf(9.5, weight: .medium))
+                    .foregroundStyle(Tokens.danger)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
         .padding(11)
         .background(Color.white.opacity(0.065), in: RoundedRectangle(cornerRadius: 13, style: .continuous))
@@ -72,7 +78,7 @@ struct PowerUtilityOverlayView: View {
                     Button("1 hour") { system.keepAwake(for: 60) }
                     Button("2 hours") { system.keepAwake(for: 120) }
                     Divider()
-                    Button("Until stopped") { system.setKeepAwake(true) }
+                    Button("Until stopped") { system.keepAwakeUntilStopped() }
                 } label: {
                     Label("Duration", systemImage: "timer")
                         .font(.sf(10, weight: .medium))

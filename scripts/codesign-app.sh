@@ -119,8 +119,10 @@ fi
 # It is applied to Release because the project asks for it
 # (ENABLE_HARDENED_RUNTIME = YES) and the shipped builds only lacked it because
 # the old release step re-signed without the flag, silently dropping it together
-# with the entitlements. Release is safe: a single Mach-O, no third-party
-# libraries, no microphone/camera APIs.
+# with the entitlements. Release is safe: a single Mach-O and no third-party
+# libraries. The camera preview and the weather location do need the runtime's
+# resource-access entitlements (device.camera, personal-information.location),
+# which NotchFlow.entitlements carries; without them TCC refuses both silently.
 #
 # It is NOT applied to Debug, because the hardened runtime turns on *library
 # validation* and Xcode injects two of its own dylibs into a Debug bundle
@@ -201,10 +203,13 @@ codesign --verify --deep --strict --verbose=2 "$APP" 2>&1 | sed 's/^/    /'
 
 # The entitlements must have survived the signature — losing
 # com.apple.security.automation.apple-events breaks Notes integration and
-# losing …personal-information.calendars breaks Reminders, both silently and
-# only under the hardened runtime.
+# losing …personal-information.calendars breaks Reminders, …device.camera the
+# Devices camera preview and …personal-information.location the weather line,
+# all silently and only under the hardened runtime.
 for key in com.apple.security.automation.apple-events \
-           com.apple.security.personal-information.calendars; do
+           com.apple.security.personal-information.calendars \
+           com.apple.security.device.camera \
+           com.apple.security.personal-information.location; do
   codesign -d --entitlements - "$APP" 2>/dev/null | grep -q "$key" \
     || die "Entitlement lost during signing: $key"
 done

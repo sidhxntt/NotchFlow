@@ -138,7 +138,8 @@ public final class AudioDeviceCapabilityService {
         }
 
         guard let deviceName else { return nil }
-        let name = deviceName.takeUnretainedValue() as String
+        // kAudioObjectPropertyName hands back a +1 string the caller owns.
+        let name = deviceName.takeRetainedValue() as String
         return ConnectedAudioDevice.isAirPodsName(name) ? ConnectedAudioDevice(name: name) : nil
     }
 }

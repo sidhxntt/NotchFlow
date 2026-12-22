@@ -168,6 +168,12 @@ final class WeatherLocationProvider: NSObject, ObservableObject, CLLocationManag
 
     private let manager = CLLocationManager()
     private var continuation: CheckedContinuation<CLLocationCoordinate2D?, Never>?
+    /// When `coordinate` was fixed. A fix is reused only for as long as the
+    /// weather it fetched stays fresh, so a laptop that sleeps in one city and
+    /// wakes in another reads the new one's weather, not the first city's for
+    /// the rest of the session.
+    private var coordinateFixedAt: Date?
+    static let coordinateLifetime: TimeInterval = 15 * 60
 
     override init() {
         authorization = manager.authorizationStatus
@@ -187,18 +193,29 @@ final class WeatherLocationProvider: NSObject, ObservableObject, CLLocationManag
     /// when you cross the street.
     func currentCoordinate() async -> CLLocationCoordinate2D? {
         guard authorization == .authorizedAlways || authorization == .authorized else { return nil }
-        if let coordinate { return coordinate }
-        return await withCheckedContinuation { continuation in
+        if let coordinate, let coordinateFixedAt,
+           Date().timeIntervalSince(coordinateFixedAt) < Self.coordinateLifetime {
+            return coordinate
+        }
+        // One request at a time: a second continuation would replace the first,
+        // which would then never resume.
+        guard continuation == nil else { return coordinate }
+        let fresh = await withCheckedContinuation { continuation in
             self.continuation = continuation
             manager.requestLocation()
         }
+        // A failed fix falls back to the last known place rather than no weather.
+        return fresh ?? coordinate
     }
 
     nonisolated func locationManager(_ manager: CLLocationManager,
                                      didUpdateLocations locations: [CLLocation]) {
         let coordinate = locations.last?.coordinate
         MainActor.assumeIsolated {
-            if let coordinate { self.coordinate = coordinate }
+            if let coordinate {
+                self.coordinate = coordinate
+                coordinateFixedAt = Date()
+            }
             continuation?.resume(returning: coordinate)
             continuation = nil
         }

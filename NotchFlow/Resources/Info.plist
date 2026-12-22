@@ -44,7 +44,7 @@
 		</dict>
 	</dict>
 	<key>NSAppleEventsUsageDescription</key>
-	<string>NotchFlow saves the lines you type in record mode into the Notes app.</string>
+	<string>NotchFlow shows and controls what is playing in Music and Spotify, starts the screen saver through System Events, and saves the lines you type in record mode into the Notes app.</string>
 	<key>NSCalendarsFullAccessUsageDescription</key>
 	<string>NotchFlow shows your upcoming calendar events in the notch workspace.</string>
 	<key>NSCameraUsageDescription</key>
