@@ -457,6 +457,74 @@ final class LicenseServiceTests: XCTestCase {
         XCTAssertTrue(client.deactivationRequests.isEmpty)
     }
 
+    func testReenteringTheHeldKeyWhileDodoIsUnreachableNeverTakesASecondSeat() async throws {
+        let store = try activatedStore()
+        let client = StubLicenseClient()
+        client.validationError = URLError(.timedOut)
+        client.activation = .success(instanceID: "lki_second", identity: expectedIdentity())
+        let service = makeService(store: store, client: client)
+        await service.resolveInitialState()
+
+        await XCTAssertThrowsErrorAsync {
+            try await service.activate(key: self.licenseKey, email: "owner@example.com")
+        }
+
+        XCTAssertTrue(client.activationNames.isEmpty,
+                      "An unanswered validation must not fall through to a fresh activation.")
+        XCTAssertEqual(store.string(for: .instanceID), instanceID)
+    }
+
+    func testARevertedActivationWhoseReleaseIsLostIsRetriedOnTheNextLaunch() async {
+        let store = MemorySecureStore()
+        let client = StubLicenseClient()
+        client.activation = .success(
+            instanceID: "lki_new",
+            identity: .init(productID: "pdt_someone_else", customerEmail: "owner@example.com")
+        )
+        client.deactivationError = URLError(.networkConnectionLost)
+        let service = makeService(store: store, client: client)
+        await service.resolveInitialState()
+
+        await XCTAssertThrowsErrorAsync {
+            try await service.activate(key: self.licenseKey, email: "owner@example.com")
+        }
+        XCTAssertEqual(service.pendingSeatReleases(),
+                       [PendingSeatRelease(key: licenseKey, instanceID: "lki_new")])
+
+        client.deactivationError = nil
+        client.deactivation = .success
+        let relaunched = makeService(store: store, client: client)
+        await relaunched.resolveInitialState()
+        XCTAssertTrue(relaunched.pendingSeatReleases().isEmpty)
+    }
+
+    func testAnEmailMismatchWhoseReleaseIsLostIsRemembered() async {
+        let client = StubLicenseClient()
+        client.activation = .success(instanceID: "lki_new", identity: expectedIdentity(email: "a@example.com"))
+        client.deactivationError = URLError(.timedOut)
+        let service = makeService(store: MemorySecureStore(), client: client)
+        await service.resolveInitialState()
+
+        await XCTAssertThrowsErrorAsync {
+            try await service.activate(key: self.licenseKey, email: "b@example.com")
+        }
+        XCTAssertEqual(service.pendingSeatReleases(),
+                       [PendingSeatRelease(key: licenseKey, instanceID: "lki_new")])
+    }
+
+    func testTrialDayCountRefreshesWhenTheShownDayCountDrops() {
+        let day: TimeInterval = 86_400
+        XCTAssertEqual(LicenseService.trialDayCountRefreshDelay(remaining: 3.5 * day), 0.5 * day)
+        XCTAssertEqual(LicenseService.trialDayCountRefreshDelay(remaining: 3 * day), day)
+        XCTAssertEqual(LicenseService.trialDayCountRefreshDelay(remaining: 7 * day), day)
+        XCTAssertEqual(LicenseService.trialDayCountRefreshDelay(remaining: 0.25 * day), 0.25 * day,
+                       "On the last day the refresh is the end of the trial.")
+        XCTAssertEqual(LicenseService.trialDayCountRefreshDelay(remaining: 3 * day + 0.001), 1,
+                       "A rounding remainder must not schedule a near-zero refresh.")
+        XCTAssertEqual(LicenseService.trialDayCountRefreshDelay(remaining: 0), 0)
+        XCTAssertEqual(LicenseService.trialDayCountRefreshDelay(remaining: 0.5), 0.5)
+    }
+
     func testARefusedDifferentKeyKeepsTheHeldSeat() async throws {
         let store = try activatedStore()
         let client = StubLicenseClient()

@@ -27,6 +27,36 @@ final class UpdaterService: ObservableObject {
 
     @Published private(set) var phase: Phase = .unknown
 
+    /// A newer version a check found, kept across relaunches. `phase` lives in
+    /// memory and `checkIfDue` skips GitHub for 24 hours after a check, so
+    /// without this a quit or restart would hide the menu's "Update to X" item
+    /// and the home-page cue until the next day's check.
+    private let availableVersionKey = "updater_available_version"
+
+    private init() {
+        guard let saved = UserDefaults.standard.string(forKey: availableVersionKey) else { return }
+        if Self.isNewer(saved, than: Self.currentVersion) {
+            phase = .available(saved)
+        } else {
+            // This build is the saved version (or newer): the update happened.
+            UserDefaults.standard.removeObject(forKey: availableVersionKey)
+        }
+    }
+
+    /// Records a successful check's answer in `phase` and in the saved version.
+    /// Returns whether `latest` is newer than this build.
+    @discardableResult
+    private func applyCheckResult(_ latest: String) -> Bool {
+        let newer = Self.isNewer(latest, than: Self.currentVersion)
+        phase = newer ? .available(latest) : .upToDate
+        if newer {
+            UserDefaults.standard.set(latest, forKey: availableVersionKey)
+        } else {
+            UserDefaults.standard.removeObject(forKey: availableVersionKey)
+        }
+        return newer
+    }
+
     /// A user-initiated "Check for updates" in flight, and its momentary result.
     /// Separate from `phase` so the manual button can show a spinner and a brief
     /// "up to date" confirmation without touching the silent auto-check contract
@@ -160,10 +190,7 @@ final class UpdaterService: ObservableObject {
             UserDefaults.standard.set(Date(), forKey: lastCheckKey)
             // A check landing mid-update must not flip the phase under the swap.
             guard phase != .updating else { return }
-            let latest = release.version
-            phase = Self.isNewer(latest, than: Self.currentVersion)
-                ? .available(latest)
-                : .upToDate
+            applyCheckResult(release.version)
         }
     }
 
@@ -197,12 +224,9 @@ final class UpdaterService: ObservableObject {
             }
             lastFailedCheck = nil
             UserDefaults.standard.set(Date(), forKey: lastCheckKey)
-            let latest = release.version
-            if Self.isNewer(latest, than: Self.currentVersion) {
-                phase = .available(latest)
+            if applyCheckResult(release.version) {
                 manualCheck = .idle       // the Update button now carries the signal
             } else {
-                phase = .upToDate
                 manualCheck = .upToDate    // the UI clears this back to .idle after a beat
             }
         }
@@ -250,8 +274,9 @@ final class UpdaterService: ObservableObject {
     // MARK: - Update
 
     /// Installing relaunches NotchFlow, which ends every agent run it started,
-    /// cancels answers in progress and drops approval cards still waiting (their
-    /// hooks then fall back to the CLI's own behaviour). The update buttons call
+    /// cancels answers in progress, stops file tray conversions and drops
+    /// approval cards still waiting (their hooks then fall back to the CLI's
+    /// own behaviour). The update buttons call
     /// this first and only proceed once it returns true.
     ///
     /// `askRoundsInFlight` comes from the caller's `NotchModel`; everything else
@@ -262,6 +287,7 @@ final class UpdaterService: ObservableObject {
             || !ClaudeHookBridge.shared.sessionQueues.isEmpty
             || !CodexTerminalHookBridge.shared.sessionQueues.isEmpty
             || !CodexAppServerBridge.shared.sessionQueues.isEmpty
+            || !FileConversionService.shared.running.isEmpty
     }
 
     /// The same question `agenticModeBinding` asks before stopping work, for
@@ -270,7 +296,7 @@ final class UpdaterService: ObservableObject {
         let alert = NSAlert()
         alert.alertStyle = .warning
         alert.messageText = "Update now?"
-        alert.informativeText = "Work is still running. Updating relaunches NotchFlow, which stops every agent run it started, cancels answers in progress and drops approval requests still waiting for you."
+        alert.informativeText = "Work is still running. Updating relaunches NotchFlow, which stops every agent run it started, cancels answers in progress, stops file conversions and drops approval requests still waiting for you."
         alert.addButton(withTitle: "Not Now")
         alert.addButton(withTitle: "Update and Relaunch")
         NSApp.activate(ignoringOtherApps: true)
