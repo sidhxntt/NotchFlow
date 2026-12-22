@@ -254,39 +254,45 @@ extension InlineSettingsView {
     /// spend a whole field on every time it opens.
     var customInstructionsRow: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Button {
-                withAnimation(.easeOut(duration: 0.16)) { instructionsSectionOpen.toggle() }
-            } label: {
-                HStack(spacing: 5) {
-                    Image(systemName: "chevron.right")
-                        .font(.sf(9, weight: .semibold))
-                        .rotationEffect(.degrees(instructionsSectionOpen ? 90 : 0))
-                    Text(L("general.customInstructions"))
-                        .font(.sf(12, weight: .medium))
+            HStack(spacing: 4) {
+                Button {
+                    withAnimation(.easeOut(duration: 0.16)) { instructionsSectionOpen.toggle() }
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "chevron.right")
+                            .font(.sf(9, weight: .semibold))
+                            .rotationEffect(.degrees(instructionsSectionOpen ? 90 : 0))
+                        Text(L("general.customInstructions"))
+                            .font(.sf(12, weight: .medium))
+                    }
+                    .foregroundStyle(Tokens.text1)
+                    .padding(.horizontal, 10)
+                    .frame(height: 26)
+                    // The disclosure's own glass chip — a translucent pill that
+                    // brightens under the pointer, so the fold itself reads as a
+                    // control on the panel's glass rather than a bare line of text.
+                    .background(
+                        Capsule()
+                            .fill(.white.opacity(hoveredDisclosure == .instructions ? 0.12 : 0.06))
+                    )
+                    .overlay(
+                        Capsule()
+                            .strokeBorder(.white.opacity(hoveredDisclosure == .instructions ? 0.22 : 0.12),
+                                          lineWidth: 0.5)
+                    )
+                    .contentShape(Capsule())
                 }
-                .foregroundStyle(Tokens.text1)
-                .padding(.horizontal, 10)
-                .frame(height: 26)
-                // The disclosure's own glass chip — a translucent pill that
-                // brightens under the pointer, so the fold itself reads as a
-                // control on the panel's glass rather than a bare line of text.
-                .background(
-                    Capsule()
-                        .fill(.white.opacity(hoveredDisclosure == .instructions ? 0.12 : 0.06))
-                )
-                .overlay(
-                    Capsule()
-                        .strokeBorder(.white.opacity(hoveredDisclosure == .instructions ? 0.22 : 0.12),
-                                      lineWidth: 0.5)
-                )
-                .contentShape(Capsule())
+                .buttonStyle(.plain)
+                .onHover { inside in
+                    if inside { hoveredDisclosure = .instructions }
+                    else if hoveredDisclosure == .instructions { hoveredDisclosure = nil }
+                }
+                .animation(.easeOut(duration: Tokens.hoverFade), value: hoveredDisclosure)
+
+                // What the field is for, in the same ⓘ every other row uses — the
+                // hint string existed but was never shown.
+                SettingInfo(L("general.customInstructions.hint"))
             }
-            .buttonStyle(.plain)
-            .onHover { inside in
-                if inside { hoveredDisclosure = .instructions }
-                else if hoveredDisclosure == .instructions { hoveredDisclosure = nil }
-            }
-            .animation(.easeOut(duration: Tokens.hoverFade), value: hoveredDisclosure)
 
             if instructionsSectionOpen {
                 ZStack(alignment: .topLeading) {
@@ -316,6 +322,14 @@ extension InlineSettingsView {
                     RoundedRectangle(cornerRadius: 9)
                         .fill(.white.opacity(0.06))
                 )
+                // The model truncates past the limit, so say where it is before
+                // the last words silently disappear.
+                Text("\(model.customInstructions.count)/\(NotchModel.customInstructionsLimit)")
+                    .font(.sf(11).monospacedDigit())
+                    .foregroundStyle(model.customInstructions.count >= NotchModel.customInstructionsLimit
+                                     ? Tokens.text2 : Tokens.text4)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                    .padding(.top, -6)
             }
         }
         // An instruction already on file shouldn't hide behind a fold the user

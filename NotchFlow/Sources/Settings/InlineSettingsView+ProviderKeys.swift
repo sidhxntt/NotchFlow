@@ -306,7 +306,7 @@ extension InlineSettingsView {
                                 .foregroundStyle(Tokens.text2)
                                 .allowsHitTesting(false)
                         }
-                        TextField("", text: $apiKey)
+                        SecureField("", text: $apiKey)
                             .textFieldStyle(.plain)
                             .font(.sf(13))
                             .foregroundStyle(Tokens.text1)
@@ -358,6 +358,12 @@ extension InlineSettingsView {
                         SettingActionButton(title: L("model.test")) { test() }
                     }
                     SettingActionButton(title: L("model.change")) { startEditingKey() }
+                    // Save refuses a blank field, so this is the only way to
+                    // delete a key that's on file.
+                    if !APIKeyStore.stored(for: keyScope).isEmpty {
+                        SettingActionButton(title: L("model.remove"),
+                                            tone: Tokens.text3) { removeKey() }
+                    }
                 }
                 // One control: the button itself flips to "Saved" for a beat after
                 // a save, then settles back to "Save" — no separate badge, no green
@@ -380,21 +386,50 @@ extension InlineSettingsView {
         }
     }
 
-    /// The search-backend picker. Exactly like the model picker: you pick one and
-    /// that's what runs — no "Default" row, no native fallback. The picker always
-    /// resolves to a concrete backend, and only that backend's key row shows below.
+    /// The search-backend picker. "Model's own search" (nil) is the default and
+    /// uses the provider's built-in search; picking a service routes every model
+    /// through it instead, and only that service's key row shows below. Exa and
+    /// Keenable need a key: until one is added the pick is inactive and the
+    /// model's own search runs (`APIKeyStore.resolvedSearchBackend`), which the
+    /// caption under the menu says, as it does when the provider has no search.
     var searchBackendRow: some View {
-        settingRow(label: L("search.backend")) {
-            GlassMenu(title: searchBackendLabel(searchBackend)) {
-                // nil is the provider's own web search: what runs when no
-                // search service is picked, so it has to be pickable too.
-                Button { selectSearchBackend(nil) } label: {
-                    menuOption(searchBackendLabel(nil), selected: searchBackend == nil)
-                }
-                ForEach(APIKeyStore.SearchBackend.allCases) { b in
-                    Button { selectSearchBackend(b) } label: {
-                        menuOption(searchBackendLabel(b), selected: b == searchBackend)
-                    }
+        VStack(alignment: .leading, spacing: 6) {
+            settingRow(label: L("search.backend")) {
+                searchBackendMenu
+            }
+            if let note = searchBackendNote {
+                Text(note)
+                    .font(.sf(11.5))
+                    .foregroundStyle(Tokens.text3)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    /// Why the picked search backend won't search right now, if it won't.
+    private var searchBackendNote: String? {
+        switch searchBackend {
+        case nil:
+            return provider.supportsWebSearch ? nil : L("model.provider.noSearchReason")
+        case .exa?:
+            return APIKeyStore.exaActive ? nil : L("search.inactiveNoKey")
+        case .keenable?:
+            return APIKeyStore.keenableActive ? nil : L("search.inactiveNoKey")
+        case .anysearch?:
+            return nil
+        }
+    }
+
+    private var searchBackendMenu: some View {
+        GlassMenu(title: searchBackendLabel(searchBackend)) {
+            // nil is the provider's own web search: what runs when no
+            // search service is picked, so it has to be pickable too.
+            Button { selectSearchBackend(nil) } label: {
+                menuOption(searchBackendLabel(nil), selected: searchBackend == nil)
+            }
+            ForEach(APIKeyStore.SearchBackend.allCases) { b in
+                Button { selectSearchBackend(b) } label: {
+                    menuOption(searchBackendLabel(b), selected: b == searchBackend)
                 }
             }
         }
@@ -444,7 +479,7 @@ extension InlineSettingsView {
                                 .foregroundStyle(Tokens.text2)
                                 .allowsHitTesting(false)
                         }
-                        TextField("", text: $keenableKey)
+                        SecureField("", text: $keenableKey)
                             .textFieldStyle(.plain)
                             .font(.sf(13))
                             .foregroundStyle(Tokens.text1)
@@ -539,7 +574,7 @@ extension InlineSettingsView {
                                 .foregroundStyle(Tokens.text2)
                                 .allowsHitTesting(false)
                         }
-                        TextField("", text: $exaKey)
+                        SecureField("", text: $exaKey)
                             .textFieldStyle(.plain)
                             .font(.sf(13))
                             .foregroundStyle(Tokens.text1)
@@ -634,7 +669,7 @@ extension InlineSettingsView {
                                 .foregroundStyle(Tokens.text2)
                                 .allowsHitTesting(false)
                         }
-                        TextField("", text: $anySearchKey)
+                        SecureField("", text: $anySearchKey)
                             .textFieldStyle(.plain)
                             .font(.sf(13))
                             .foregroundStyle(Tokens.text1)

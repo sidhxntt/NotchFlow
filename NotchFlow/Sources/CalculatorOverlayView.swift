@@ -130,11 +130,17 @@ struct CalculatorOverlayView: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.horizontal, 2)
             } else {
-                VStack(spacing: 4) {
-                    ForEach(history.records.prefix(3)) { record in
-                        tapeRow(record)
+                // The whole tape (up to `CalculatorHistory.limit`, which is what
+                // Settings promises), three rows tall; the rest scrolls.
+                ScrollView(.vertical) {
+                    VStack(spacing: Self.tapeSpacing) {
+                        ForEach(history.records) { record in
+                            tapeRow(record)
+                        }
                     }
                 }
+                .scrollIndicators(.automatic)
+                .frame(height: Self.tapeHeight(rows: history.records.count))
             }
         }
     }
@@ -156,13 +162,24 @@ struct CalculatorOverlayView: View {
                     .foregroundStyle(Tokens.text2)
                     .lineLimit(1)
             }
-            .padding(.vertical, 5)
             .padding(.horizontal, 9)
+            .frame(height: Self.tapeRowHeight)
             .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         }
         .buttonStyle(.plain)
         .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.white.opacity(0.05)))
         .help("Use \(record.result)")
+    }
+
+    /// Fixed so the tape's viewport can be sized exactly: three rows show, the
+    /// rest scroll, and a short tape takes only the room its rows need.
+    private static let tapeRowHeight: CGFloat = 24
+    private static let tapeSpacing: CGFloat = 4
+    private static let tapeVisibleRows = 3
+
+    private static func tapeHeight(rows: Int) -> CGFloat {
+        let shown = CGFloat(min(max(rows, 1), tapeVisibleRows))
+        return shown * tapeRowHeight + (shown - 1) * tapeSpacing
     }
 
     // MARK: - Keypad

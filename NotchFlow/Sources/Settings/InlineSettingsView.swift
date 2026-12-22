@@ -267,7 +267,8 @@ struct InlineSettingsView: View {
     var section: Section {
         get {
             switch model.settingsSection {
-            case "Model", "Capture": return .chat
+            case "Model": return .chat
+            case "Capture": return .utilities
             case "Shortcuts": return .agent
             case "General": return .global
             default: return Section(rawValue: model.settingsSection) ?? .chat
@@ -719,12 +720,9 @@ struct InlineSettingsView: View {
                 case .exa?:      exaKeyRow
                 case .anysearch?: anySearchKeyRow
                 }
-                Text("Capture")
-                    .captionLabel()
-                    .padding(.top, 2)
-                copySenseRow
-                selectionContextRow
-                noteDestinationRow
+                // The Capture group (copy sensing, selected text, note
+                // destination) lives on Utilities: those keep running with
+                // Agentic mode off, when this page isn't offered at all.
             case .agent:
                 agentSettingsSection
                 Text("Keyboard")

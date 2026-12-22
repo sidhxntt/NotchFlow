@@ -51,10 +51,19 @@ struct QuickNoteOverlayView: View {
 
     private var statusText: String {
         switch store.saveState {
-        case .idle: "Saves automatically to Apple Notes"
+        case .idle: "Saves automatically to \(destinationName)"
         case .saving: "Saving…"
-        case .saved: "Saved to Apple Notes"
+        case .saved: "Saved to \(destinationName)"
         case .failed: "Couldn’t save — your draft is safe"
+        }
+    }
+
+    /// Follows "Save notes to" in Settings → Utilities, which is where the
+    /// note is actually written (see `NotchBody`'s `QuickNoteStore`).
+    private var destinationName: String {
+        switch NoteDestination.current {
+        case .appleNotes: "Apple Notes"
+        case .markdownFolder: "your notes folder"
         }
     }
 

@@ -172,7 +172,14 @@ extension InlineSettingsView {
     func save() {
         let trimmed = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
         guard editingKey, !trimmed.isEmpty else { return }
-        APIKeyStore.save(apiKey, for: keyScope)
+        // A refused Keychain write must not read as "Saved": stay in the field
+        // with the draft intact and say why.
+        guard APIKeyStore.save(apiKey, for: keyScope) else {
+            withAnimation(.easeOut(duration: 0.2)) {
+                testResult = .failed(L("model.keychainFailed"))
+            }
+            return
+        }
         apiKey = APIKeyStore.stored(for: keyScope)
         withAnimation(.easeOut(duration: 0.16)) { editingKey = false }
         withAnimation(.easeOut(duration: 0.18)) { saved = true }
@@ -187,5 +194,26 @@ extension InlineSettingsView {
             try? await Task.sleep(nanoseconds: 1_800_000_000)
             withAnimation(.easeOut(duration: 0.3)) { saved = false }
         }
+    }
+
+    /// Delete the stored key for the key section's provider and drop the row back
+    /// to its empty paste state. Save refuses a blank field, so without this a
+    /// saved key could only ever be replaced, never removed.
+    func removeKey() {
+        guard !envOverride else { return }
+        guard APIKeyStore.save("", for: keyScope) else {
+            withAnimation(.easeOut(duration: 0.2)) {
+                testResult = .failed(L("model.keychainRemoveFailed"))
+            }
+            return
+        }
+        apiKey = ""
+        saved = false
+        testResult = nil
+        withAnimation(.easeOut(duration: 0.16)) { editingKey = true }
+        NotificationCenter.default.post(name: .aiBackendChanged, object: nil)
+        // The live model list belonged to that key — fall back to the bundled one.
+        catalog.forget(keyScope)
+        Task { await refreshModels() }
     }
 }
