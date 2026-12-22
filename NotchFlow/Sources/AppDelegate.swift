@@ -446,6 +446,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Accessibility and never prompts for it — same standing rule as the
         // clipboard reads in `HotKey`.
         startAlertBannerWatch()
+        // Clipboard history captures from its init when the saved switch is on;
+        // build it now so a relaunch records copies before the card is opened.
+        _ = ClipboardHistoryService.shared
         capabilityRefreshTask = Task { [capabilities] in
             while !Task.isCancelled {
                 await capabilities.refresh()

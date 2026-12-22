@@ -68,6 +68,10 @@ final class CalculatorConverterTests: XCTestCase {
         XCTAssertEqual(UnitConverter.format(212), "212")
         XCTAssertEqual(UnitConverter.format(1_073_741_824), "1073741824")
         XCTAssertEqual(UnitConverter.format(0.000012), "0.000012")
+        // Between 1e-6 and 1e-4 the seven significant digits survive.
+        XCTAssertEqual(UnitConverter.format(0.00000123), "0.00000123")
+        XCTAssertEqual(UnitConverter.format(1.0 / 63_360), "0.00001578283")
+        XCTAssertEqual(UnitConverter.format(-0.0000456789), "-0.0000456789")
         XCTAssertEqual(UnitConverter.format(-273.15), "-273.15")
         XCTAssertEqual(UnitConverter.format(0), "0")
         XCTAssertEqual(UnitConverter.format(.nan), "—")
@@ -190,6 +194,21 @@ final class CalculatorConverterTests: XCTestCase {
         XCTAssertEqual(type([.parenthesis, .digit(2), .add, .digit(3), .parenthesis]), "(2+3)")
         XCTAssertEqual(type([.digit(3), .parenthesis]), "3×(")
         XCTAssertEqual(type([.digit(2), .add, .parenthesis]), "2+(")
+    }
+
+    func testANumberAfterPercentOrACloseParenMultiplies() {
+        XCTAssertEqual(type([.digit(5), .percent, .digit(3)]), "5%×3")
+        XCTAssertEqual(type([.parenthesis, .digit(5), .parenthesis, .decimal]), "(5)×0.")
+        XCTAssertEqual(type([.parenthesis, .digit(5), .parenthesis, .digit(2)]), "(5)×2")
+    }
+
+    func testTypedLetterXBetweenNumbersMultiplies() throws {
+        var parser = ArithmeticParser("2x3")
+        XCTAssertEqual(try parser.evaluate(), 6)
+        parser = ArithmeticParser("(2 + 1) X 4")
+        XCTAssertEqual(try parser.evaluate(), 12)
+        parser = ArithmeticParser("0x1F")
+        XCTAssertThrowsError(try parser.evaluate(), "hex is not read as 0 × 1F")
     }
 
     func testPercentNeedsSomethingToApplyTo() {

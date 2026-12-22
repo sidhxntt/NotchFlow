@@ -22,6 +22,29 @@ final class ClipboardHistoryStoreTests: XCTestCase {
         XCTAssertEqual(store.items.map(\.content), [.text("three"), .text("pinned")])
     }
 
+    func testPinsFillingTheLimitStillLeaveRoomForTheNewestCopy() {
+        var store = ClipboardHistoryStore(limit: 2)
+        store.record(.text("a"), at: Date(timeIntervalSince1970: 1))
+        store.record(.text("b"), at: Date(timeIntervalSince1970: 2))
+        for item in store.items { store.setPinned(true, id: item.id) }
+
+        store.record(.text("new"), at: Date(timeIntervalSince1970: 3))
+        store.record(.text("newer"), at: Date(timeIntervalSince1970: 4))
+
+        XCTAssertEqual(store.items.map(\.content), [.text("newer"), .text("b"), .text("a")])
+    }
+
+    func testPinnedItemsListFirstHoweverManyCopiesFollow() {
+        var store = ClipboardHistoryStore(limit: 20)
+        store.record(.text("keep"), at: Date(timeIntervalSince1970: 1))
+        store.setPinned(true, id: store.items[0].id)
+        for n in 2...9 { store.record(.text("copy \(n)"), at: Date(timeIntervalSince1970: TimeInterval(n))) }
+
+        let listed = store.items.pinnedFirst
+        XCTAssertEqual(listed.first?.content, .text("keep"))
+        XCTAssertEqual(listed.dropFirst().map(\.content), (2...9).reversed().map { .text("copy \($0)") })
+    }
+
     func testIgnoredSourceAndEmptyTextAreNeverRecorded() {
         var store = ClipboardHistoryStore(limit: 10, ignoredBundleIDs: ["com.private.app"])
         store.record(.text("secret"), sourceBundleID: "com.private.app")

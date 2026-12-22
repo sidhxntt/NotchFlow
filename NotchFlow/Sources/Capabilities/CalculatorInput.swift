@@ -50,10 +50,12 @@ public enum CalculatorInput {
         case .backspace:
             return String(expression.dropLast())
         case .digit(let d):
-            return expression + String(d)
+            // A number straight after "%" or ")" multiplies, as "3(" does.
+            return expression + (endsAFactor(last) ? "×" : "") + String(d)
         case .decimal:
             let number = trailingNumber(in: expression)
             if number.contains(".") { return expression }
+            if endsAFactor(last) { return expression + "×0." }
             return expression + (number.isEmpty ? "0." : ".")
         case .percent:
             guard let last, last.isNumber || last == ")" else { return expression }
@@ -83,6 +85,12 @@ public enum CalculatorInput {
             if last == "." { return String(expression.dropLast()) + op }
             return expression + op
         }
+    }
+
+    /// Whether the expression ends in a closed factor ("5%", "(2+3)") that a
+    /// new number can only follow by multiplying.
+    private static func endsAFactor(_ last: Character?) -> Bool {
+        last == "%" || last == ")"
     }
 
     /// The digits and decimal point at the end of the expression — the number
@@ -287,6 +295,11 @@ public struct ArithmeticParser {
             .replacingOccurrences(of: "×", with: "*")
             .replacingOccurrences(of: "÷", with: "/")
             .replacingOccurrences(of: "−", with: "-") // U+2212 minus
+            // A letter x between two numbers is a typed times sign ("2x3",
+            // "(2+1) x 4"). A lone leading 0 before it reads as hex ("0x1F")
+            // and is left alone, so it still fails instead of meaning 0.
+            .replacingOccurrences(of: #"(?<=[0-9)%])(?<!^0)(?<![^0-9.]0)\s*[xX]\s*(?=[0-9(.])"#,
+                                  with: "*", options: .regularExpression)
         do {
             chars = Array(try NumberGrouping.normalize(operators))
             inputError = nil

@@ -7,6 +7,9 @@ import SwiftUI
 /// tool uses, so the notch never disagrees with itself about what 18% of 240 is.
 struct CalculatorOverlayView: View {
     let close: () -> Void
+    /// Tells the panel the user is typing, so moving the pointer off mid-sum
+    /// gets the same fold-on-leave grace as the prompt field.
+    var noteTyping: @MainActor () -> Void = {}
 
     @State private var expression = ""
     @State private var history = CalculatorHistory.load()
@@ -81,7 +84,10 @@ struct CalculatorOverlayView: View {
                     .multilineTextAlignment(.trailing)
                     .focused($fieldFocused)
                     .onSubmit(commit)
-                    .onChange(of: expression) { _, _ in commitError = nil }
+                    .onChange(of: expression) { _, _ in
+                        commitError = nil
+                        noteTyping()
+                    }
 
                 HStack(spacing: 6) {
                     if let commitError {

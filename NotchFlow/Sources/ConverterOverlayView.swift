@@ -9,6 +9,9 @@ import SwiftUI
 /// as the Calculator. Which families appear is chosen in Settings → Utilities.
 struct ConverterOverlayView: View {
     let close: () -> Void
+    /// Tells the panel the user is typing, so moving the pointer off mid-value
+    /// gets the same fold-on-leave grace as the prompt field.
+    var noteTyping: @MainActor () -> Void = {}
 
     @State private var selection = ConverterStartCategory.openingSelection(
         visible: ConverterCategoryVisibility.visible())
@@ -102,6 +105,7 @@ struct ConverterOverlayView: View {
                     .font(.sf(17, weight: .semibold).monospacedDigit())
                     .foregroundStyle(Tokens.text1)
                     .focused($fieldFocused)
+                    .onChange(of: input) { _, _ in noteTyping() }
                 unitMenu(selection.from) { selection.from = $0 }
             }
             .padding(.vertical, 8)

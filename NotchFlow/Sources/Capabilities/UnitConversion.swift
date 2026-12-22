@@ -239,8 +239,11 @@ public enum UnitConverter {
         }
         var text = String(format: "%.7g", value)
         if text.contains("e") {
-            // %g fell back to exponent form for a value in range; print it plainly.
-            text = String(format: "%.6f", value)
+            // %g fell back to exponent form for a value in range; print it
+            // plainly. Below 1e-4 that needs more than six decimals to keep the
+            // seven significant digits (1 in → mi is 0.00001578283, not 0.000016).
+            let decimals = magnitude < 1 ? Int(-floor(log10(magnitude))) - 1 + 7 : 6
+            text = String(format: "%.\(decimals)f", value)
         }
         if text.contains(".") {
             while text.hasSuffix("0") { text.removeLast() }

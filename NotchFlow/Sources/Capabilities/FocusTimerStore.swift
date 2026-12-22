@@ -230,7 +230,11 @@ public final class FocusTimerStore: ObservableObject {
         ticker = timer
     }
 
+    /// Seconds left in the current phase. A timer that has not started (or has
+    /// finished a session) reads the full focus block it would start with, so
+    /// the card shows 25:00 rather than 00:00 before Start.
     public func remaining(at now: Date = .now) -> TimeInterval {
+        if phase == .ready { return duration(for: .focus) }
         if isRunning, let endDate { return max(0, endDate.timeIntervalSince(now)) }
         return max(0, pausedSeconds ?? 0)
     }

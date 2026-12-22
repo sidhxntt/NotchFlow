@@ -6,17 +6,14 @@ import Foundation
 /// public API to enumerate a user's shortcuts, and the CLI ships with macOS.
 /// Running one costs a subprocess, which is fine for something a person clicked.
 ///
-/// This is the general-purpose "everything the user has" API; the card itself
-/// (`ShortcutsUtilityOverlayView`) narrows `names` down to a fixed favourites
-/// list before showing anything.
+/// The card (`ShortcutsUtilityOverlayView`) lists every name here, sorted, in a
+/// grid that scrolls once the library outgrows it.
 @MainActor
 final class ShortcutsCatalog: ObservableObject {
     @Published private(set) var names: [String] = []
 
-    /// The card no longer shows this whole list — `ShortcutsUtilityOverlayView`
-    /// filters it down to a fixed favourites set — so this only needs to be
-    /// generous enough that a favourite further down the user's library isn't
-    /// cut off before the filter ever sees it.
+    /// A ceiling on what one `shortcuts list` read keeps, generous enough for
+    /// any real library while bounding the card's grid.
     nonisolated private static let limit = 200
 
     func load() async {
