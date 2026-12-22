@@ -50,6 +50,41 @@ final class UtilityCapabilityService: ObservableObject {
             }
     }
 
+    /// What the Utilities pane runs each time it appears. Calendar and Location
+    /// both ask on first use, and on a first open the two system dialogs used to
+    /// stack over the notch at once. So the pane asks for one per appearance:
+    /// Calendar first, and Location on a later visit once Calendar is answered.
+    func refreshForPane() async {
+        let defersWeather = Self.defersWeatherPrompt(
+            calendarStatus: EKEventStore.authorizationStatus(for: .event),
+            fullAccessUpgradeAsked: didRequestFullCalendarAccess,
+            locationStatus: WeatherLocationProvider.shared.authorization)
+        guard !defersWeather else {
+            await refreshCalendar(askIfNeeded: true)
+            return
+        }
+        // Side by side, as before: neither waits on the other's network or
+        // dialog when at most one of them can ask.
+        async let weatherRefreshed: Void = refreshWeather()
+        await refreshCalendar(askIfNeeded: true)
+        await weatherRefreshed
+    }
+
+    /// Whether this appearance leaves the Location prompt for later, because
+    /// `refreshCalendar(askIfNeeded: true)` is about to show the Calendar one.
+    /// Mirrors when that call asks: a status not yet decided, or the one-time
+    /// write-only → full upgrade.
+    nonisolated static func defersWeatherPrompt(calendarStatus: EKAuthorizationStatus,
+                                                fullAccessUpgradeAsked: Bool,
+                                                locationStatus: CLAuthorizationStatus) -> Bool {
+        guard locationStatus == .notDetermined else { return false }
+        switch calendarStatus {
+        case .notDetermined: return true
+        case .writeOnly: return !fullAccessUpgradeAsked
+        default: return false
+        }
+    }
+
     /// Re-read upcoming events. Only the pane that shows the calendar passes
     /// `askIfNeeded` (UTL-04): launch and the change observers read what access
     /// already allows and never raise the Calendar prompt, so a first launch
