@@ -29,6 +29,8 @@ struct StatsDigest: Equatable {
     var longestStreak = 0
     /// The hour of the day (0…23) the notch is reached for most often — the one
     /// thing the rhythm card says about a *day* rather than about which days.
+    /// Counted in the same currency as the totals — each message at its own
+    /// hour, each capture at its — so one long thread weighs what it held.
     /// `nil` only on an empty archive.
     var peakHour: Int?
 
@@ -80,22 +82,27 @@ struct StatsDigest: Equatable {
 
         for item in items where !item.pending {
             digest.total += 1
-            perHour[calendar.component(.hour, from: item.t)] += 1
-
-            let day = calendar.startOfDay(for: item.t)
-            var buckets = perDayBuckets[day] ?? DayCounts()
-            switch item.source {
-            case .ask:
-                digest.chatMessages += messages(in: item)
-                buckets.chatMessages += messages(in: item)
-            case .note, .reminder:
-                digest.captures += 1
-                buckets.captures += 1
-            case .agent:
-                digest.agentMessages += messages(in: item)
-                buckets.agentMessages += messages(in: item)
+            // Every message lands on the day and hour it was written, not on
+            // the row's `t` — which a follow-up moves to its own day, taking
+            // the whole thread with it. A capture is one entry at its time.
+            let dates = item.source.isThread ? messageDates(in: item) : [item.t]
+            for date in dates {
+                perHour[calendar.component(.hour, from: date)] += 1
+                let day = calendar.startOfDay(for: date)
+                var buckets = perDayBuckets[day] ?? DayCounts()
+                switch item.source {
+                case .ask:
+                    digest.chatMessages += 1
+                    buckets.chatMessages += 1
+                case .note, .reminder:
+                    digest.captures += 1
+                    buckets.captures += 1
+                case .agent:
+                    digest.agentMessages += 1
+                    buckets.agentMessages += 1
+                }
+                perDayBuckets[day] = buckets
             }
-            perDayBuckets[day] = buckets
         }
 
         let perDay = perDayBuckets.mapValues(\.total)
@@ -117,11 +124,15 @@ struct StatsDigest: Equatable {
         return digest
     }
 
-    /// How many messages a thread holds. Legacy rows saved before multi-turn have
-    /// no `turns` array and are exactly the one exchange their `q`/`a` pair
-    /// records — two messages, the same as the transcript shows for them.
-    private static func messages(in item: NotchModel.HistoryItem) -> Int {
-        item.turns.map(\.count) ?? 2
+    /// When each of a thread's messages was written. Legacy rows saved before
+    /// multi-turn have no `turns` array and are exactly the one exchange their
+    /// `q`/`a` pair records — two messages, the same as the transcript shows for
+    /// them. A failed round's error line is the app's, not a message, so it is
+    /// not counted (see `ThreadMessageTimeline`).
+    private static func messageDates(in item: NotchModel.HistoryItem) -> [Date] {
+        ThreadMessageTimeline.messageDates(
+            turns: item.turns?.map { .init(createdAt: $0.createdAt, isError: $0.isError) },
+            rowDate: item.t, failed: item.failed)
     }
 
     /// How many pages of `step` weeks the archive reaches back beyond the window
@@ -251,6 +262,15 @@ struct StatsPane: View {
     /// panel header, beside the back pill, where there is room for it and nothing
     /// it can push around.
     @Binding var hovered: StatsHoverDay?
+    /// Whether the token figure follows the meter while the pane is open. Tokens
+    /// keep arriving without the archive changing — the transcript importer
+    /// backfills terminal sessions every few minutes, an agent run meters each
+    /// message — so the reading handed in at open would otherwise go stale.
+    /// Off for the snapshot, which draws a fixed demo reading.
+    var followsMeter = true
+
+    /// The meter's newest reading, once the pane has polled it.
+    @State private var liveTokens: TokenMeter.Reading?
 
     /// The gap between this pane's two cards — the same 14 the settings pane puts
     /// between its own rows, so Stats keeps the vertical rhythm of every other
@@ -266,8 +286,18 @@ struct StatsPane: View {
                 // What was done, over the grid it was done on; the streaks — which
                 // are a property of the grid, not of the archive — read below it as
                 // its caption.
-                StatsActivityCard(digest: digest, tokens: tokens, hovered: $hovered)
+                StatsActivityCard(digest: digest, tokens: liveTokens ?? tokens, hovered: $hovered)
                 streaks
+            }
+            // A lock and three integers every few seconds, only while the pane
+            // is on screen: the task ends when it disappears.
+            .task {
+                guard followsMeter else { return }
+                while !Task.isCancelled {
+                    let reading = TokenMeter.shared.reading
+                    if reading != (liveTokens ?? tokens) { liveTokens = reading }
+                    try? await Task.sleep(for: .seconds(3))
+                }
             }
         }
     }
@@ -491,14 +521,14 @@ private struct StatsActivityCard: View {
                 // The fourth column the row was always laid out for. Its mark is
                 // `hash` rather than a bucket glyph on purpose: the other three
                 // name *which* bucket they counted, and this one is a measure
-                // taken across all of them. It is also the one figure here that
-                // starts at zero on an old archive, so it carries the ⓘ that
-                // says why.
+                // taken across all of them. It is also the one figure here the
+                // reader can't count for themselves, so it carries the ⓘ that
+                // says what it counts, since when, and its exact value.
                 StatsTotal(icon: LucideIcons.hash,
                            value: tokens.total,
                            format: StatsFormat.compact,
                            label: L("stats.tokens"),
-                           note: L("stats.tokens.info"))
+                           note: StatsFormat.tokenNote(tokens))
                 pager
             }
             StatsHeatmap(digest: digest, page: min(page, maxPage), hovered: $hovered)
@@ -1018,23 +1048,20 @@ enum StatsFormat {
     /// and eight digits — "12,847,336" is wider than a quarter of the card at any
     /// scale factor the tile will accept. Three significant digits with a K/M/B
     /// suffix, spelled here rather than taken from compact `NumberFormatter`,
-    /// which can round too aggressively. The
-    /// exact figure isn't lost — the tile's ⓘ prints it in full.
+    /// which can round too aggressively. 12.8M and 128M, never 12.85M — and
+    /// rounded before the suffix is picked, so 999,950 reads "1.00M", not
+    /// "1000K" (`CompactCount`). The exact figure isn't lost — the tile's ⓘ
+    /// and its accessibility label print it in full (`tokenNote`).
     static func compact(_ value: Int) -> String {
-        func scaled(_ value: Double, _ suffix: String) -> String {
-            // 12.8M and 128M, never 12.85M: the third significant digit of an
-            // estimate is noise, and the tile is narrow.
-            let digits = value < 10 ? 2 : (value < 100 ? 1 : 0)
-            let text = String(format: "%.\(digits)f", value)
-            return (kit.number.decimalSeparator.map { text.replacingOccurrences(of: ".", with: $0) } ?? text)
-                + suffix
-        }
-        switch abs(value) {
-        case 1_000_000_000...: return scaled(Double(value) / 1_000_000_000, "B")
-        case 1_000_000...:     return scaled(Double(value) / 1_000_000, "M")
-        case 10_000...:        return scaled(Double(value) / 1_000, "K")
-        default:               return count(value)
-        }
+        CompactCount.string(value, decimalSeparator: kit.number.decimalSeparator ?? ".") ?? count(value)
+    }
+
+    /// The token tile's ⓘ: the exact figure, what it counts, and since when.
+    static func tokenNote(_ reading: TokenMeter.Reading) -> String {
+        var parts = [L(reading.total == 1 ? "stats.tokens.exact.one" : "stats.tokens.exact", count(reading.total)),
+                     L("stats.tokens.info")]
+        if let since = reading.since { parts.append(L("stats.tokens.since", day(since))) }
+        return parts.joined(separator: " ")
     }
 
     /// One day's rows, named by bucket: "24 chats · 2 notes · 1 agent run".
@@ -1091,7 +1118,7 @@ enum StatsSnapshot {
         // to see what is above the fold on open rather than the full scroll.
         let fit = env["NOTCH_STATS_SNAPSHOT_FIT"] == "1"
         let viewport: CGFloat = NotchBody.immersiveListHeight - (12 + 26 + 4 + 12)
-        let content = StatsPane(digest: digest, tokens: tokens, hovered: .constant(nil))
+        let content = StatsPane(digest: digest, tokens: tokens, hovered: .constant(nil), followsMeter: false)
             .frame(width: width, alignment: .topLeading)
             .padding(.top, fit ? 14 : 16)
             .padding(.bottom, fit ? 0 : 16)

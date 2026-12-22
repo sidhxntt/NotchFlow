@@ -161,12 +161,19 @@ final class NotchModel: ObservableObject {
         /// records filed before the trail was persisted.
         var agentLog: [AgentLogEntry]? = nil
 
+        /// When this turn was created — what Stats buckets the message on, so a
+        /// follow-up a week later doesn't move the whole thread to that day.
+        /// `nil` on turns saved before this existed; those fall back to their
+        /// row's `t`.
+        var createdAt: Date? = nil
+
         init(id: UUID = UUID(), role: String, text: String,
              streaming: Bool = false, usedClipboard: Bool = false,
-             hidesUserBubble: Bool = false) {
+             hidesUserBubble: Bool = false, createdAt: Date? = Date()) {
             self.id = id; self.role = role; self.text = text
             self.streaming = streaming; self.usedClipboard = usedClipboard
             self.hidesUserBubble = hidesUserBubble
+            self.createdAt = createdAt
         }
 
         // Same defensive decode as `HistoryItem` (see the long note there): turns
@@ -176,7 +183,7 @@ final class NotchModel: ObservableObject {
         // it. `decodeIfPresent` + defaults is what keeps old saved conversations
         // loadable. `role`/`text` are required — every saved turn has them.
         // `toolActivity` is deliberately absent: it's runtime-only UI state.
-        enum CodingKeys: String, CodingKey { case id, role, text, streaming, hidesUserBubble, usedClipboard, sources, isError, regenModel, answerModel, imageFiles, isAgent, agentLog }
+        enum CodingKeys: String, CodingKey { case id, role, text, streaming, hidesUserBubble, usedClipboard, sources, isError, regenModel, answerModel, imageFiles, isAgent, agentLog, createdAt }
 
         init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -193,6 +200,7 @@ final class NotchModel: ObservableObject {
             imageFiles   = try c.decodeIfPresent([String].self, forKey: .imageFiles) ?? []
             isAgent      = try c.decodeIfPresent(Bool.self, forKey: .isAgent) ?? false
             agentLog     = try c.decodeIfPresent([AgentLogEntry].self, forKey: .agentLog)
+            createdAt    = try c.decodeIfPresent(Date.self, forKey: .createdAt)
         }
     }
 
@@ -309,9 +317,11 @@ final class NotchModel: ObservableObject {
         /// bubble for it.
         var conversation: [Turn] {
             guard source.isThread else { return [] }
+            // Rebuilt turns are as old as the row they came from, not as new
+            // as the moment it was reopened.
             return turns ?? [
-                Turn(role: "user", text: q),
-                Turn(role: "assistant", text: a),
+                Turn(role: "user", text: q, createdAt: t),
+                Turn(role: "assistant", text: a, createdAt: t),
             ]
         }
 

@@ -43,6 +43,7 @@
 		A100AA03 /* AgentModelContextWindow.swift in Sources */ = {isa = PBXBuildFile; fileRef = A100AA04 /* AgentModelContextWindow.swift */; };
 		A100AC01 /* AIActivityProjectContext.swift in Sources */ = {isa = PBXBuildFile; fileRef = A100AC02 /* AIActivityProjectContext.swift */; };
 		A100AC03 /* AgentSessionOrigin.swift in Sources */ = {isa = PBXBuildFile; fileRef = A100AC04 /* AgentSessionOrigin.swift */; };
+		57A75C0000000000000000A1 /* TokenUsageAccounting.swift in Sources */ = {isa = PBXBuildFile; fileRef = 57A75C0000000000000000A2 /* TokenUsageAccounting.swift */; };
 		A100AA05 /* RestingNotchPriority.swift in Sources */ = {isa = PBXBuildFile; fileRef = A100AA06 /* RestingNotchPriority.swift */; };
 		A100AA33 /* AboutContentConfiguration.swift in Sources */ = {isa = PBXBuildFile; fileRef = A100AA34 /* AboutContentConfiguration.swift */; };
 		A100AA37 /* input.json in Resources */ = {isa = PBXBuildFile; fileRef = A100AA38 /* input.json */; };
@@ -273,6 +274,7 @@
 		A100AA04 /* AgentModelContextWindow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Capabilities/AgentModelContextWindow.swift; sourceTree = "<group>"; };
 		A100AC02 /* AIActivityProjectContext.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Capabilities/AIActivityProjectContext.swift; sourceTree = "<group>"; };
 		A100AC04 /* AgentSessionOrigin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Capabilities/AgentSessionOrigin.swift; sourceTree = "<group>"; };
+		57A75C0000000000000000A2 /* TokenUsageAccounting.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Capabilities/TokenUsageAccounting.swift; sourceTree = "<group>"; };
 		A100AA06 /* RestingNotchPriority.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Capabilities/RestingNotchPriority.swift; sourceTree = "<group>"; };
 		A100AA08 /* AlertBannerText.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Capabilities/AlertBannerText.swift; sourceTree = "<group>"; };
 		A100AA10 /* AgentTranscriptFiles.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Capabilities/AgentTranscriptFiles.swift; sourceTree = "<group>"; };
@@ -556,6 +558,7 @@
 				A100AA04 /* AgentModelContextWindow.swift */,
 				A100AC02 /* AIActivityProjectContext.swift */,
 				A100AC04 /* AgentSessionOrigin.swift */,
+				57A75C0000000000000000A2 /* TokenUsageAccounting.swift */,
 				A100AA02 /* AgentTranscriptStatus.swift */,
 				A100AA32 /* AIActivityProject.swift */,
 				A1001805 /* ClaudeHookBridge.swift */,
@@ -1038,6 +1041,7 @@
 				A100AA03 /* AgentModelContextWindow.swift in Sources */,
 				A100AC01 /* AIActivityProjectContext.swift in Sources */,
 				A100AC03 /* AgentSessionOrigin.swift in Sources */,
+				57A75C0000000000000000A1 /* TokenUsageAccounting.swift in Sources */,
 				A100AA01 /* AgentTranscriptStatus.swift in Sources */,
 				A100AA31 /* AIActivityProject.swift in Sources */,
 				A1001804 /* ClaudeHookBridge.swift in Sources */,

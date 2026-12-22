@@ -59,6 +59,9 @@ final class CodexAgentStreamState: AgentEventParser {
                 if let threadID = obj["thread_id"] as? String, !threadID.isEmpty {
                     progress.sessionID = threadID
                     any = true
+                    // So the transcript importer counts this run's tokens
+                    // although its rollout says `exec` (see `turn.completed`).
+                    TokenMeter.shared.noteNotchFlowCodexSession(threadID)
                 }
             case "turn.completed":
                 sawTerminal = true
@@ -72,8 +75,12 @@ final class CodexAgentStreamState: AgentEventParser {
                 // rollout under ~/.codex/sessions, and the transcript importer
                 // (`AgentSessionActivityStore.importRecentCodexUsage`) records
                 // it from there under a stable identifier. Recording it here too,
-                // with no identifier to dedupe on, counted every run twice. The
-                // Claude engine already relies on the importer the same way.
+                // with no identifier to dedupe on, counted every run twice — and
+                // this `usage` is the thread's running total, so a resumed
+                // follow-up would count every earlier round again. The rollout
+                // is `source: "exec"`, which the importer skips as background
+                // work unless the thread is one NotchFlow registered at
+                // `thread.started` above (`AgentSessionOrigin.countsCodexUsage`).
                 if let usage = obj["usage"] as? [String: Any],
                    let input = usage["input_tokens"] as? Int {
                     progress.contextUsed = input

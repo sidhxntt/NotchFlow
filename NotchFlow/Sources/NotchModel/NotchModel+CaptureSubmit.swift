@@ -518,6 +518,12 @@ extension NotchModel {
         // previously generated title so follow-ups don't wipe it.
         let existing = history.first(where: { $0.id == threadID })
         let existingTitle = existing?.title
+        // The row's `t` moves to now below. Turns saved before turns carried
+        // their own time were dated by that `t`, so they keep the date it had
+        // rather than moving with it (Stats buckets per turn).
+        if let previous = existing?.t {
+            for i in thread.indices where thread[i].createdAt == nil { thread[i].createdAt = previous }
+        }
         var item = HistoryItem(id: threadID, q: firstQ, a: body, t: Date(), turns: thread)
         item.title = existingTitle
         item.failed = failed

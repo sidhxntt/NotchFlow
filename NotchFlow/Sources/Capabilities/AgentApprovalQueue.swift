@@ -573,12 +573,18 @@ public struct CodexTranscriptUsageEvent: Equatable, Sendable {
 /// Extracts provider-reported usage from Codex JSONL transcripts without
 /// guessing at token counts or assigning a whole session lifetime to today.
 public enum CodexTranscriptUsage {
+    /// Each event's identifier is `<prefix>:<epoch ms>-<total input>-<total
+    /// output>`: the record's own timestamp and the cumulative counters it
+    /// reports. Both belong to the record itself, so the same record gets the
+    /// same identifier however much of the file a read covered and across
+    /// relaunches. A line index inside a tail read shifted every time the
+    /// file grew, and every shift counted the same turn again.
     public static func incrementalEvents(in data: Data,
                                          identifierPrefix: String) -> [CodexTranscriptUsageEvent] {
         var prior: (input: Int, output: Int)?
         var events: [CodexTranscriptUsageEvent] = []
 
-        for (index, line) in String(decoding: data, as: UTF8.self).split(separator: "\n").enumerated() {
+        for line in String(decoding: data, as: UTF8.self).split(separator: "\n") {
             guard let item = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
                   item["type"] as? String == "event_msg",
                   let payload = item["payload"] as? [String: Any],
@@ -590,12 +596,30 @@ public enum CodexTranscriptUsage {
                   let timestamp = timestamp(item["timestamp"]) else { continue }
 
             defer { prior = (input, output) }
-            guard let prior else { continue }
-            let inputDelta = max(0, input - prior.input)
-            let outputDelta = max(0, output - prior.output)
+            let inputDelta: Int
+            let outputDelta: Int
+            if let prior {
+                if input < prior.input || output < prior.output {
+                    // The counters went backwards: a restarted process that
+                    // did not restore the session's totals. Everything they
+                    // report now was spent since that restart.
+                    (inputDelta, outputDelta) = (input, output)
+                } else {
+                    (inputDelta, outputDelta) = (input - prior.input, output - prior.output)
+                }
+            } else {
+                // The first record in what was read. Its delta is knowable
+                // only when it is the session's first request (the lifetime
+                // totals equal that request's own); otherwise it is only the
+                // baseline the next record is measured from.
+                let last = info["last_token_usage"] as? [String: Any]
+                guard number(last?["input_tokens"]) == input,
+                      number(last?["output_tokens"]) == output else { continue }
+                (inputDelta, outputDelta) = (input, output)
+            }
             guard inputDelta + outputDelta > 0 else { continue }
-            let ordinal = number(item["ordinal"]).map(String.init) ?? String(index)
-            events.append(.init(id: "\(identifierPrefix):\(ordinal)", timestamp: timestamp,
+            let millis = Int64((timestamp.timeIntervalSince1970 * 1000).rounded())
+            events.append(.init(id: "\(identifierPrefix):\(millis)-\(input)-\(output)", timestamp: timestamp,
                                 input: inputDelta, output: outputDelta))
         }
         return events
@@ -617,27 +641,34 @@ public enum CodexTranscriptUsage {
 
 /// Extracts one real Claude usage reading per provider message. Claude writes
 /// multiple streaming snapshots with the same message id, so those snapshots
-/// are intentionally counted once.
+/// are intentionally counted once, at the largest value any of them reported:
+/// the output count can still be growing in the earlier ones.
 public enum ClaudeTranscriptUsage {
     public static func events(in data: Data, identifierPrefix: String) -> [CodexTranscriptUsageEvent] {
-        var seen = Set<String>()
-        var events: [CodexTranscriptUsageEvent] = []
+        var order: [String] = []
+        var readings: [String: (timestamp: Date, input: Int, output: Int)] = [:]
         for line in String(decoding: data, as: UTF8.self).split(separator: "\n") {
             guard let item = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
                   item["type"] as? String == "assistant",
                   let message = item["message"] as? [String: Any],
                   let usage = message["usage"] as? [String: Any],
-                  let identifier = (message["id"] as? String) ?? (item["uuid"] as? String),
-                  seen.insert(identifier).inserted
+                  let identifier = (message["id"] as? String) ?? (item["uuid"] as? String)
             else { continue }
             let input = number(usage["input_tokens"]) + number(usage["cache_read_input_tokens"]) + number(usage["cache_creation_input_tokens"])
             let output = number(usage["output_tokens"])
-            guard input + output > 0,
-                  let timestamp = date(item["timestamp"] as? String)
-            else { continue }
-            events.append(.init(id: "\(identifierPrefix):\(identifier)", timestamp: timestamp, input: input, output: output))
+            if let seen = readings[identifier] {
+                readings[identifier] = (seen.timestamp, max(seen.input, input), max(seen.output, output))
+                continue
+            }
+            guard let timestamp = date(item["timestamp"] as? String) else { continue }
+            order.append(identifier)
+            readings[identifier] = (timestamp, input, output)
         }
-        return events
+        return order.compactMap { identifier in
+            guard let reading = readings[identifier], reading.input + reading.output > 0 else { return nil }
+            return .init(id: "\(identifierPrefix):\(identifier)", timestamp: reading.timestamp,
+                         input: reading.input, output: reading.output)
+        }
     }
 
     private static func number(_ value: Any?) -> Int {

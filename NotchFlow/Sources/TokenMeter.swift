@@ -80,6 +80,9 @@ final class TokenMeter: @unchecked Sendable {
     }
 
     private let lock = NSLock()
+    /// Serializes writes to the identifier journal. Taken before `lock` is
+    /// released, so the journal is written in the order the set changed.
+    private let identifierIOLock = NSLock()
     private let defaults: UserDefaults
     private let ledger: TokenLedger?
     private var total: Int
@@ -87,6 +90,18 @@ final class TokenMeter: @unchecked Sendable {
     private var sinceVersion: String?
     private var events: [UsageEvent]
     private var latestContextByProvider: [String: ContextEvent]
+    /// Every identifier already counted — kept for longer than `events`, so an
+    /// importer re-offering an event after it was pruned from the window can't
+    /// add it to the lifetime total again (see `CountedUsageIdentifiers`).
+    private var counted: CountedUsageIdentifiers
+    private let identifierJournal: TokenLedger?
+    private var lastIdentifierPrune = Date()
+    /// Identifiers of stored events that have no project yet — the only ones
+    /// a re-offer can still add something to.
+    private var projectless: Set<String>
+    /// Codex threads NotchFlow's own agents started (see
+    /// `LaunchedSessionRegistry`).
+    private var launchedCodex: LaunchedSessionRegistry
 
     private enum Key {
         static let total = "stats.tokens.total"
@@ -94,6 +109,7 @@ final class TokenMeter: @unchecked Sendable {
         static let sinceVersion = "stats.tokens.sinceVersion"
         static let events = "stats.tokens.events.v1"
         static let providerContexts = "stats.tokens.providerContexts.v1"
+        static let launchedCodex = "stats.tokens.notchFlowCodexThreads.v1"
     }
 
     init(defaults: UserDefaults = .standard) {
@@ -110,7 +126,8 @@ final class TokenMeter: @unchecked Sendable {
         let journalEvents = ledger.flatMap { journal in
             try? journal.records().compactMap { try? JSONDecoder().decode(UsageEvent.self, from: $0) }
         } ?? []
-        events = journalEvents.isEmpty ? legacyEvents : journalEvents
+        let loadedEvents = journalEvents.isEmpty ? legacyEvents : journalEvents
+        events = loadedEvents
         // Migration is intentionally after both decodes have succeeded. The
         // legacy blob remains the recovery copy if Application Support cannot
         // be created or its first atomic write fails.
@@ -122,6 +139,48 @@ final class TokenMeter: @unchecked Sendable {
         latestContextByProvider = (defaults.data(forKey: Key.providerContexts)).flatMap {
             try? JSONDecoder().decode([String: ContextEvent].self, from: $0)
         } ?? [:]
+        launchedCodex = (defaults.data(forKey: Key.launchedCodex)).flatMap {
+            try? JSONDecoder().decode(LaunchedSessionRegistry.self, from: $0)
+        } ?? LaunchedSessionRegistry()
+
+        identifierJournal = AppSupportPaths.appDirectory.map {
+            TokenLedger(url: $0.appendingPathComponent("TokenIdentifiers.jsonl", isDirectory: false))
+        }
+        var counted = CountedUsageIdentifiers(records: (try? identifierJournal?.records()) ?? [])
+        // Seeded from the events too: an install that counted before this
+        // journal existed has its last eight days' identifiers only there.
+        var seeded = false
+        for event in loadedEvents {
+            if let identifier = event.identifier, counted.insert(identifier, eventDate: event.date) { seeded = true }
+        }
+        let pruned = counted.prune(now: Date())
+        self.counted = counted
+        projectless = Set(loadedEvents.lazy.filter { $0.project == nil }.compactMap(\.identifier))
+        if seeded || pruned { try? identifierJournal?.replace(with: counted.records()) }
+    }
+
+    /// The newest event date counted under an identifier starting with
+    /// `identifierPrefix` — how far a transcript importer already got with
+    /// one session, whatever identifier scheme it used at the time.
+    func newestCountedDate(identifierPrefix: String) -> Date? {
+        lock.lock(); defer { lock.unlock() }
+        return counted.newestDate(withPrefix: identifierPrefix)
+    }
+
+    /// Notes a Codex thread NotchFlow's own agent started, so the transcript
+    /// importer counts its usage even though Codex marks it `exec`.
+    func noteNotchFlowCodexSession(_ threadID: String) {
+        lock.lock()
+        launchedCodex.register(threadID, at: Date())
+        launchedCodex.prune(now: Date())
+        let saved = launchedCodex
+        lock.unlock()
+        if let encoded = try? JSONEncoder().encode(saved) { defaults.set(encoded, forKey: Key.launchedCodex) }
+    }
+
+    func isNotchFlowCodexSession(_ threadID: String?) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return launchedCodex.contains(threadID)
     }
 
     /// Add one request's reported usage.
@@ -139,18 +198,36 @@ final class TokenMeter: @unchecked Sendable {
                 recordedAt: Date = Date(), identifier: String? = nil, project: String? = nil) {
         let sum = max(0, input) + max(0, output)
         guard sum > 0 else { return }
+        let now = Date()
         lock.lock()
-        if let identifier, let index = events.firstIndex(where: { $0.identifier == identifier }) {
-            let changedProject = events[index].project == nil && project != nil
-            if changedProject { events[index].project = project }
-            let savedEvents = events
-            lock.unlock()
-            // The transcript importer intentionally re-offers known events so
-            // a changed tail can fill any gap. A duplicate that adds no data is
-            // not a persistence event: rewriting the complete journal for each
-            // one turned an initial history import into sustained 100% CPU.
-            if changedProject { persist(events: savedEvents) }
-            return
+        if let identifier {
+            // An identified event is one an importer may offer again. Past the
+            // window its identifier could already be forgotten by the time it
+            // is, so it is not counted at all rather than possibly twice.
+            guard TokenUsageHorizon.acceptsIdentified(eventDate: recordedAt, now: now) else {
+                lock.unlock()
+                return
+            }
+            if counted.contains(identifier) {
+                // The transcript importer intentionally re-offers known events
+                // so a changed tail can fill any gap. A duplicate that adds no
+                // data is not a persistence event: rewriting the complete
+                // journal for each one turned an initial history import into
+                // sustained 100% CPU.
+                var changedProject = false
+                if project != nil, projectless.remove(identifier) != nil,
+                   let index = events.firstIndex(where: { $0.identifier == identifier }),
+                   events[index].project == nil {
+                    events[index].project = project
+                    changedProject = true
+                }
+                let savedEvents = events
+                lock.unlock()
+                if changedProject { persist(events: savedEvents) }
+                return
+            }
+            counted.insert(identifier, eventDate: recordedAt)
+            if project == nil { projectless.insert(identifier) }
         }
         total += sum
         let stampNeeded = since == nil
@@ -158,19 +235,39 @@ final class TokenMeter: @unchecked Sendable {
             since = Date()
             sinceVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
         }
-        let now = Date()
         let event = UsageEvent(identifier: identifier, project: project, date: recordedAt, provider: provider,
                                input: max(0, input), output: max(0, output))
         events.append(event)
         // A seven-day monitor needs one extra day of slack around a calendar
-        // boundary. The cap also prevents an unusually chatty session from
-        // turning UserDefaults into an unbounded event archive.
-        let oldest = now.addingTimeInterval(-8 * 24 * 60 * 60)
+        // boundary — the same cutoff the importers offer from. The cap also
+        // prevents an unusually chatty session from turning the journal into
+        // an unbounded event archive. Neither cut forgets what was counted:
+        // that is `counted`'s job, on its own longer window.
+        let oldest = TokenUsageHorizon.oldestCountable(now: now)
         let compacted = events.contains { $0.date < oldest } || events.count > 20_000
         events.removeAll { $0.date < oldest }
         if events.count > 20_000 { events.removeFirst(events.count - 20_000) }
         let (newTotal, stamp, version, savedEvents) = (total, since, sinceVersion, events)
+
+        // The identifier journal: one appended line per new identifier, and an
+        // hourly rewrite once some have aged out.
+        var identifierAppend: Data?
+        var identifierSnapshot: [Data]?
+        if now.timeIntervalSince(lastIdentifierPrune) > 60 * 60 {
+            lastIdentifierPrune = now
+            if counted.prune(now: now) { identifierSnapshot = counted.records() }
+        }
+        if identifierSnapshot == nil, let identifier {
+            identifierAppend = CountedUsageIdentifiers.record(identifier: identifier, date: recordedAt)
+        }
+        identifierIOLock.lock()
         lock.unlock()
+        if let identifierSnapshot {
+            try? identifierJournal?.replace(with: identifierSnapshot)
+        } else if let identifierAppend {
+            try? identifierJournal?.append(identifierAppend)
+        }
+        identifierIOLock.unlock()
 
         defaults.set(newTotal, forKey: Key.total)
         if stampNeeded {

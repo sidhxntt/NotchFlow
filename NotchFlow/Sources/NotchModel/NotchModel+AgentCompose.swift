@@ -514,6 +514,11 @@ extension NotchModel {
         // previous record in place.
         guard let last = task.exchanges.last else { return }
         let footer = "\(task.engine.displayName) · \(task.folder.lastPathComponent)"
+        // The thread is rebuilt from every round on each settle. Rounds already
+        // filed keep the time they were filed at, so Stats doesn't move a
+        // whole run to the day of its latest follow-up.
+        let filed = history.first(where: { $0.id == task.id })
+        let filedDates = (filed?.turns ?? []).map { $0.createdAt ?? filed?.t }
         var thread: [Turn] = []
         for exchange in task.exchanges {
             var promptTurn = Turn(role: "user", text: exchange.prompt)
@@ -542,6 +547,15 @@ extension NotchModel {
                 }
             }
             thread.append(answerTurn)
+        }
+        // Matched by content, in order, since a rebuilt turn has a new id.
+        var unmatched = Array(zip(filed?.turns ?? [], filedDates))
+        for i in thread.indices {
+            guard let j = unmatched.firstIndex(where: {
+                $0.0.role == thread[i].role && $0.0.text == thread[i].text
+            }) else { continue }
+            if let date = unmatched[j].1 { thread[i].createdAt = date }
+            unmatched.removeSubrange(...j)
         }
         var item = HistoryItem(id: task.id, q: task.prompt, a: last.answer,
                                t: Date(), turns: thread, source: .agent)

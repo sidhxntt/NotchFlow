@@ -63,6 +63,9 @@ extension AgentTaskManager {
                 guard let self, let i = self.taskIndex(taskID),
                       self.tasks[i].isRunning else { return false }
                 self.tasks[i].sessionID = threadID
+                // Stats counts the thread's tokens from its rollout, whatever
+                // `source` Codex files it under (`countsCodexUsage`).
+                TokenMeter.shared.noteNotchFlowCodexSession(threadID)
                 self.tasks[i].activity = "Thinking"
                 // The marker now names the thread, so a run the app dies during
                 // files as interrupted with a session the Recent row can resume.
