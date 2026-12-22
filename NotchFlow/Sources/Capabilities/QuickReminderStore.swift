@@ -120,8 +120,12 @@ public final class QuickReminderStore: ObservableObject {
 
     /// Typing again after an outcome clears the badge, so the row never reads
     /// "Saved" over a line that has not been saved.
+    ///
+    /// An empty field is not typing: a successful save clears the draft itself,
+    /// and the view reports that change too. Treating it as a keystroke reset
+    /// "Saved" to idle before it was ever seen (UAT-09).
     public func draftChanged() {
-        guard saveState == .saved || saveState == .failed else { return }
+        guard saveState == .saved || saveState == .failed, !draft.isEmpty else { return }
         saveState = .idle
         failureReason = nil
     }

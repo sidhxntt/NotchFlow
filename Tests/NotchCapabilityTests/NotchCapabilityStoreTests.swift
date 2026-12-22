@@ -903,6 +903,23 @@ final class NotchCapabilityStoreTests: XCTestCase {
         XCTAssertEqual(store.draft, "", "a saved reminder leaves an empty field")
     }
 
+    /// UAT-09: the store clearing the field after a save is reported by the
+    /// view like any edit; it must not wipe "Saved" before it is seen.
+    @MainActor
+    func testSavedStaysUntilTheUserTypesAgain() {
+        let store = QuickReminderStore(defaults: makeDefaults(named: #function)) { _, _, done in
+            done(.saved)
+        }
+        store.draft = "Call the dentist"
+        store.save()
+        store.draftChanged()   // the view's onChange for the cleared field
+        XCTAssertEqual(store.saveState, .saved)
+
+        store.draft = "B"
+        store.draftChanged()
+        XCTAssertEqual(store.saveState, .idle, "typing again clears the message")
+    }
+
     @MainActor
     func testQuickReminderIgnoresAnEmptyLine() {
         var writes = 0
