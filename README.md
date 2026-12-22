@@ -19,7 +19,7 @@ Direct download · Apple silicon · macOS 14+
 
 </div>
 
-NotchFlow is a private macOS companion that brings AI chat, notes, reminders, and coding agents to your Mac's notch. Whatever you type is recognized as a chat, a note, a reminder, or a coding-agent task; prompts and local history stay on your Mac unless you deliberately send them to a provider or service.
+NotchFlow is a private macOS companion that brings AI chat, notes, reminders, and coding agents to your Mac's notch. One prompt asks a question, saves a note, sets a reminder, or hands a task to a coding agent; prompts and local history stay on your Mac unless you deliberately send them to a provider or service.
 
 ## Install
 
@@ -51,14 +51,16 @@ Choose **Buy License** in the blocked screen or the License section of Settings 
 
 A valid paid NotchFlow license is **perpetual**: it keeps the product available forever and includes all future NotchFlow updates. It is not a subscription. NotchFlow has no separate product account; Dodo Payments, as merchant of record, processes the purchase and delivers the license key. Each license activates on up to two Macs.
 
-## Automatic intent detection
+## Ask, Note, Remind, Agent
 
-NotchFlow automatically figures out what you type:
+What you type goes to **Ask** unless you choose otherwise. NotchFlow never guesses from the text and moves your line somewhere else:
 
-- **Ask** — get an answer instantly
-- **Note** — save to Apple Notes or a Markdown file
-- **Remind** — turn it into an Apple Reminder
-- **Agent** — hand a coding task and a project folder to Codex, Claude Code, Grok, and more
+- **Ask** — get an answer instantly. This is the default.
+- **Note** — start the line with `:`, press Tab, or use `/note` to save it to Apple Notes or a Markdown file
+- **Remind** — a note line that names a time becomes an Apple Reminder; `/remind` sets one directly
+- **Agent** — switch to Agent to hand a coding task and a project folder to Codex, Claude Code, Grok, and more
+
+When the Ask model supports tools (an API-key provider), you can also ask it in plain words to save a note or set a reminder; it shows a confirmation card before anything is filed.
 
 <img src=".github/shots/verb-ask.jpg" width="860" alt="Asking a question in the notch: the answer streams in below the prompt." />
 

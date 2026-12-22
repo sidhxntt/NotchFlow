@@ -17,6 +17,9 @@ extension NotchModel {
                            pin: ModelPin? = nil,
                            on display: CGDirectDisplayID?) {
         guard LicenseService.shared.state.allowsProductServices else { return }
+        // With Agentic mode off there is no Chat to answer in: `submit()` would
+        // return silently and leave the selection envelope sitting in the input.
+        guard NotchCapabilityStore.shared.agenticModeEnabled else { return }
         let instruction = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !instruction.isEmpty,
               !selectedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -58,6 +61,7 @@ extension NotchModel {
     /// only for the instruction the user wants to apply to it.
     func openPromptShortcutComposer(selectedText: String,
                                     on display: CGDirectDisplayID?) {
+        guard NotchCapabilityStore.shared.agenticModeEnabled else { return }
         let context = selectedText.trimmingCharacters(in: .whitespacesAndNewlines)
         mode = .idle
         openPanel(on: display)
@@ -293,7 +297,10 @@ extension NotchModel {
         return messages
     }
 
-    func submit(hideUserBubble: Bool = false) {
+    /// `keepThreadID` re-runs a thread's first question under the id it already
+    /// has (Retry / Regenerate): the round then replaces that thread's Recent row
+    /// instead of filing a second copy of the question beside it.
+    func submit(hideUserBubble: Bool = false, keepThreadID: Bool = false) {
         guard LicenseService.shared.state.allowsProductServices else {
             explainLicenseBlockForNewWork()
             return
@@ -363,7 +370,7 @@ extension NotchModel {
         // append below empties this out — clipboard injection keys off it too
         // (only a first turn pulls in the clipboard).
         let firstTurn = turns.isEmpty
-        if firstTurn { threadHistoryID = UUID() }
+        if firstTurn, !keepThreadID { threadHistoryID = UUID() }
         // Submitting never touches the pin. A follow-up keeps the pin the user set
         // to read the thread (asking on doesn't fold it), and a first question keeps
         // the pin set on the idle prompt — the only way one can be armed here, since
@@ -390,6 +397,11 @@ extension NotchModel {
         // Stamp the one-shot regenerate model (XII-135) so the answer shows which
         // model produced it; rides into the saved snapshot below.
         answerTurn.regenModel = overrideModel
+        // Remember the pinned backend behind this answer, so Retry / Regenerate
+        // re-run it there rather than on the default provider.
+        if let overrideModel, overrideService != nil {
+            roundPins[answerID] = ModelPin(provider: pinnedProvider, model: overrideModel)
+        }
         turns.append(answerTurn)
 
         // The history sent to the model: every completed turn, plus the new
@@ -446,7 +458,12 @@ extension NotchModel {
         // row their first turn already created. The same-id row is replaced in
         // place by `persistThread` on completion, or removed by `settlePending` if
         // the round yields nothing.
-        if firstTurn { parkPending(threadID: threadID, question: q) }
+        // A kept-id re-run (Retry / Regenerate) leaves the row it already has as
+        // it is until the new answer replaces it: flagging that row pending
+        // would let a stop before the first token delete a settled answer.
+        if firstTurn, !keepThreadID || !history.contains(where: { $0.id == threadID }) {
+            parkPending(threadID: threadID, question: q)
+        }
 
         // Cancelling here only ever supersedes within the SAME on-screen round (a
         // follow-up sent while the previous answer streams): detached tasks have
@@ -800,7 +817,13 @@ extension NotchModel {
                        let i = self.turns.firstIndex(where: { $0.id == answerID }) {
                         self.turns[i].answerModel = ranModel
                     }
-                    for try await chunk in service.stream(system: system, messages: context) {
+                    // The persona describes the harness's tools; this path has
+                    // none of them, so say so (an image round already carries its
+                    // own note). Otherwise "remind me at 9" gets a reply that
+                    // claims a reminder was set when nothing was filed.
+                    let plainSystem = imageAttached
+                        ? system : system + "\n\n" + Self.noToolsRoundNote
+                    for try await chunk in service.stream(system: plainSystem, messages: context) {
                         if Task.isCancelled { return }
                         appendChunk(chunk)
                     }
@@ -918,9 +941,14 @@ extension NotchModel {
                         // retry must not send the error text as model speech (XII-88).
                         self.markTurnError(id: answerID)
                         self.markFinished(id: answerID)
-                        self.askError = AskError(message: reason,
-                                                 needsSetup: !self.isConfigured,
-                                                 answerID: answerID)
+                        // A rejected key (401/403) is a setup problem too: Retry
+                        // would only fail the same way.
+                        self.askError = AskError(
+                            message: reason,
+                            needsSetup: AskStreamPolicy.failureNeedsSetup(
+                                isConfigured: self.isConfigured,
+                                httpStatus: Self.httpStatus(from: error)),
+                            answerID: answerID)
                         self.mode = .result
                     }
                     // Metadata-only breadcrumb (no prompt/answer/key) — failures
@@ -945,6 +973,18 @@ extension NotchModel {
     available for this reply. If answering needs current or recent facts, say \
     plainly that you could not look them up now, answer only from what you \
     already know, and suggest asking again without the image for a searched answer.
+    """
+
+    /// Appended to the system prompt of a round that streams without the tool
+    /// harness (a CLI provider, a backend without tool support, the offline
+    /// stub). The persona's app tools do not exist there. Model-facing, so it
+    /// stays out of the UI string catalog.
+    static let noToolsRoundNote = """
+    This app's own tools (create_note, create_reminder, read_clipboard, \
+    manage_app_settings, search_history, ask_user, open_url, calculate) are not \
+    available for this reply, so never say you saved, set, opened or changed \
+    anything. If the user asks to save a note, tell them to start the line with \
+    ":" in the notch; for a reminder, to use /remind.
     """
 
     /// The HTTP status carried by a service error, if any — for the diagnostics

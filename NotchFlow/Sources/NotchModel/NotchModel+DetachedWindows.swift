@@ -295,9 +295,16 @@ extension NotchModel {
         seed.removeLast()
         guard let questionTurn = seed.last, questionTurn.role == "user" else { return }
         seed.removeLast()
+        // Same question, same carry-over as `resubmitLastQuestion`: its pin,
+        // images and hidden bubble, and the thread's own id for a first question.
+        let previousPin = roundPins.removeValue(forKey: last.id)
         let pin = model.map { ModelPin(provider: APIKeyStore.selectedProvider, model: $0) }
+            ?? previousPin
         runDetachedRound(threadID: threadID, seed: seed,
-                         question: questionTurn.text, pin: pin)
+                         question: questionTurn.text,
+                         hideUserBubble: questionTurn.hidesUserBubble,
+                         keepThreadID: seed.isEmpty, pin: pin,
+                         images: questionTurn.imageFiles.compactMap { Self.historyImage(named: $0) })
     }
 
     /// The thread a detached-window round starts from: the window's live
@@ -319,6 +326,7 @@ extension NotchModel {
     @discardableResult
     func runDetachedRound(threadID: UUID, seed: [Turn], question: String,
                                   hideUserBubble: Bool = false,
+                                  keepThreadID: Bool = false,
                                   trackCompactTask: Bool = false,
                                   pin: ModelPin? = nil,
                                   origin: HistoryItem.Origin? = nil,
@@ -351,7 +359,7 @@ extension NotchModel {
         turns = seed
         threadHistoryID = threadID
         text = question
-        submit(hideUserBubble: hideUserBubble)
+        submit(hideUserBubble: hideUserBubble, keepThreadID: keepThreadID)
         // A fresh submit synchronously parks its Recent placeholder. Stamp the
         // entry point before handing the round off; `persistThread` carries this
         // field forward when it replaces the placeholder with the settled row.
