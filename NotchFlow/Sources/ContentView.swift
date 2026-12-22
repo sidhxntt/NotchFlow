@@ -161,7 +161,11 @@ struct ContentView: View {
                !model.showHistory, model.agentDetailTaskID == nil,
                fieldEditorIsFirstResponder() {
                 model.toggleAgentBucket()
-                capabilities.workspaceTab = model.agentComposeActive ? .agent : .chat
+                // Stay on Chat either way: the task field and the folder / model
+                // chips live under the Chat input. The Agent tab is the roster
+                // and has no field, so switching there armed a compose the user
+                // had nowhere to type into.
+                capabilities.workspaceTab = .chat
                 return true
             }
             // ⌘F summons the recent-list filter. The chip is gone — this is the only

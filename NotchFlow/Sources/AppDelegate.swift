@@ -1363,10 +1363,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { [weak self] in
             guard let self else { return }
             let alert = NSAlert()
-            alert.messageText = "Enable Mac features when you need them"
-            alert.informativeText = "Accessibility is required for app notification banners. Automation controls Music and Spotify. Notifications deliver timers and reminders. You can grant each one later in Settings."
-            alert.addButton(withTitle: "Review Permissions")
-            alert.addButton(withTitle: "Not Now")
+            alert.messageText = L("onboarding.permissions.title")
+            alert.informativeText = L("onboarding.permissions.body")
+            alert.addButton(withTitle: L("onboarding.permissions.review"))
+            alert.addButton(withTitle: L("onboarding.permissions.notNow"))
             let response = alert.runModal()
             guard response == .alertFirstButtonReturn else { return }
             self.model.settingsSection = InlineSettingsView.Section.global.rawValue

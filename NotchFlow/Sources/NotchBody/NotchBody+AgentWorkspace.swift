@@ -133,6 +133,19 @@ extension NotchBody {
             .padding(.vertical, 12)
             .accessibilityElement(children: .combine)
             .accessibilityLabel("No active agent sessions")
+            // With no agent CLI at all, every way into a task (Shift-Tab, a
+            // folder drop, `/agent`) is a silent no-op, so this is the one place
+            // that can say what is missing. `isKnownUnavailable` waits for the
+            // probes: a launch still resolving them must not claim "none".
+            if AgentEngine.offered.allSatisfy(\.isKnownUnavailable) {
+                Text(L("agent.empty.noCLI"))
+                    .font(.sf(10.5, weight: .medium))
+                    .foregroundStyle(Tokens.text3)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 10)
+                    .padding(.top, -6)
+                    .padding(.bottom, 10)
+            }
             if let bridgeError {
                 Label(bridgeError, systemImage: "exclamationmark.triangle.fill")
                     .font(.sf(10.5, weight: .medium))
