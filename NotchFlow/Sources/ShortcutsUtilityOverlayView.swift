@@ -14,52 +14,29 @@ struct ShortcutsUtilityOverlayView: View {
 
     private let columns = [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)]
 
-    /// Favourites shown here, in this order, matched by exact name against the
-    /// user's live Shortcuts list — a curated handful rather than everything
-    /// `shortcuts list` returns, so the card stays a menu the user chose rather
-    /// than a dump of whatever they've accumulated.
-    static let favourites: [String] = [
-        "QR Your Wi-Fi",
-        "Water Eject",
-        "Morning Summary",
-        "Shazam shortcut"
-    ]
+    /// Tiles shown before the grid scrolls (four rows of two, counting the
+    /// create tile), and the height that fits those rows.
+    private static let visibleTiles = 8
+    private static let scrollHeight: CGFloat = 126
 
-    /// Filters the live list down to `favourites`, preserving favourites' order
-    /// rather than whatever order `shortcuts list` happened to return. A
-    /// favourite that no longer exists (deleted, renamed) is skipped silently.
-    static func curated(from names: [String]) -> [String] {
-        let matches = favourites.compactMap { favourite in
-            names.first { $0.caseInsensitiveCompare(favourite) == .orderedSame }
-        }
-        return matches.isEmpty ? Array(names.prefix(favourites.count)) : matches
+    /// Every shortcut in the user's library, sorted by name the way Finder
+    /// sorts, so each one is where the user expects to find it.
+    private var listedNames: [String] {
+        shortcuts.names.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
     }
-
-    private var curatedNames: [String] { Self.curated(from: shortcuts.names) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             headerRow
 
-            LazyVGrid(columns: columns, spacing: 6) {
-                ForEach(curatedNames, id: \.self) { name in
-                    Button {
-                        ShortcutsCatalog.run(name) { runError = $0 }
-                    } label: {
-                        HStack(spacing: 6) {
-                            Image(systemName: "bolt.fill").font(.system(size: 10, weight: .semibold))
-                            Text(name).font(.sf(11, weight: .medium)).lineLimit(1)
-                            Spacer(minLength: 0)
-                        }
-                        .padding(.vertical, 7).padding(.horizontal, 9)
-                        .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-                    }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(Tokens.text2)
-                    .background(RoundedRectangle(cornerRadius: 9, style: .continuous)
-                        .fill(Color.white.opacity(0.05)))
-                }
-                createShortcutTile
+            if listedNames.count + 1 > Self.visibleTiles {
+                // A large library stays reachable: the grid scrolls inside a
+                // fixed height rather than stopping at a handful of tiles.
+                ScrollView(.vertical) { shortcutGrid }
+                    .scrollIndicators(.automatic)
+                    .frame(height: Self.scrollHeight)
+            } else {
+                shortcutGrid
             }
             if let runError {
                 Text(runError).font(.sf(9.5, weight: .medium)).foregroundStyle(Tokens.danger).lineLimit(2)
@@ -68,6 +45,29 @@ struct ShortcutsUtilityOverlayView: View {
         .padding(11)
         .background(Color.white.opacity(0.065), in: RoundedRectangle(cornerRadius: 13, style: .continuous))
         .task { await shortcuts.load() }
+    }
+
+    private var shortcutGrid: some View {
+        LazyVGrid(columns: columns, spacing: 6) {
+            ForEach(listedNames, id: \.self) { name in
+                Button {
+                    ShortcutsCatalog.run(name) { runError = $0 }
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "bolt.fill").font(.system(size: 10, weight: .semibold))
+                        Text(name).font(.sf(11, weight: .medium)).lineLimit(1)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.vertical, 7).padding(.horizontal, 9)
+                    .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(Tokens.text2)
+                .background(RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .fill(Color.white.opacity(0.05)))
+            }
+            createShortcutTile
+        }
     }
 
     private var headerRow: some View {
@@ -79,7 +79,7 @@ struct ShortcutsUtilityOverlayView: View {
         }
     }
 
-    /// Not a favourite — a permanent extra tile that opens Shortcuts to build a
+    /// Not a shortcut — a permanent extra tile that opens Shortcuts to build a
     /// new one, so the card stays a launcher for creation too rather than only
     /// a list of what already exists.
     private var createShortcutTile: some View {
