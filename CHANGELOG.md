@@ -31,6 +31,14 @@ All notable user-facing changes to NotchFlow are documented here.
 - Codex runs pick up again after a crash, and a round that passes the 30-minute limit stops and says why, so you can send a follow-up to continue.
 - Answers that stall or end strangely now finish as a readable error instead of an empty bubble.
 - Music and Spotify are never relaunched after you quit them.
+- OpenAI answers use the model you picked, and local models without tool support answer instead of failing.
+- Answers from Codex, Claude Code, Grok and PI no longer lose their last lines, and Try again keeps the same question, screenshot and model without a duplicate in Recent.
+- Quick note no longer saves duplicate or split notes, and lines that name a time are filed as reminders.
+- A file conversion that fails is reported as failed, cancelling stops it, and the converter appears as soon as its command-line tool is installed.
+- Clipboard history records from launch and shows every item and pin.
+- NotchFlow no longer asks for access to Music or Spotify before you use media.
+- Codex tasks no longer hang when Codex asks to use an MCP tool.
+- Settings say what each switch really does, saved API keys can be removed, and the keyboard shortcut and terminal hooks stay reachable in Generic mode.
 
 ### Other
 
