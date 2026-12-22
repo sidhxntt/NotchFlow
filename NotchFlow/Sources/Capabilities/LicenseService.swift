@@ -593,6 +593,16 @@ public final class LicenseService: ObservableObject {
         storePendingSeatReleases(pendingSeatReleases().filter { !answered.contains($0) })
     }
 
+    /// Release a seat now, keeping a record until Dodo answers. The record is
+    /// written before the request, so quitting mid-request cannot lose it, and
+    /// `releasePendingSeats` retries whatever is left at the next launch.
+    private func releaseNowOrLater(_ seat: PendingSeatRelease) async {
+        storePendingSeatReleases(pendingSeatReleases() + [seat])
+        if await release(seat) {
+            storePendingSeatReleases(pendingSeatReleases().filter { $0 != seat })
+        }
+    }
+
     /// True when Dodo answered the deactivation, false when it could not be reached.
     private func release(_ seat: PendingSeatRelease) async -> Bool {
         (try? await client.deactivate(key: seat.key, instanceID: seat.instanceID)) != nil
@@ -674,15 +684,17 @@ public final class LicenseService: ObservableObject {
            let heldInstance = try? storedString(for: .instanceID),
            !heldKey.isEmpty, !heldInstance.isEmpty {
             if heldKey == key {
-                if let verdict = try? await client.validate(key: heldKey, instanceID: heldInstance) {
-                    if verdict == .valid {
-                        try? storeString("valid", for: .validationResult)
-                        try? storeDate(now(), for: .lastValidation)
-                        setState(.licensed)
-                        return
-                    }
-                    _ = try? await client.deactivate(key: heldKey, instanceID: heldInstance)
+                // Dodo could not answer: a fresh activation now would take a
+                // second seat and overwrite the held instance, which would then
+                // never be released. Report the outage; a retry reuses the seat.
+                let verdict = try await client.validate(key: heldKey, instanceID: heldInstance)
+                if verdict == .valid {
+                    try? storeString("valid", for: .validationResult)
+                    try? storeDate(now(), for: .lastValidation)
+                    setState(.licensed)
+                    return
                 }
+                await releaseNowOrLater(PendingSeatRelease(key: heldKey, instanceID: heldInstance))
             } else {
                 replacedActivation = (heldKey, heldInstance)
             }
@@ -714,13 +726,17 @@ public final class LicenseService: ObservableObject {
                 unconfirmedActivationName: earlierUnconfirmed ? installID : nil)
         case .success(let instanceID, let identity):
             storePendingActivation(nil)
+            // The seat Dodo just counted is given back when the activation is
+            // reverted. If that request is lost, it is remembered and retried
+            // at the next launch rather than left counted with no record.
+            let newSeat = PendingSeatRelease(key: key, instanceID: instanceID)
             guard configuration.accepts(identity) else {
-                _ = try? await client.deactivate(key: key, instanceID: instanceID)
+                await releaseNowOrLater(newSeat)
                 throw LicenseServiceError.wrongProduct
             }
             guard identity.customerEmail.trimmingCharacters(in: .whitespacesAndNewlines)
                 .compare(email, options: [.caseInsensitive]) == .orderedSame else {
-                _ = try? await client.deactivate(key: key, instanceID: instanceID)
+                await releaseNowOrLater(newSeat)
                 throw LicenseServiceError.emailMismatch(
                     expectedHint: LicenseServiceError.maskedEmail(identity.customerEmail))
             }
@@ -731,17 +747,12 @@ public final class LicenseService: ObservableObject {
                 try storeDate(now(), for: .lastValidation)
                 try storeString(key, for: .licenseKey)
             } catch {
-                _ = try? await client.deactivate(key: key, instanceID: instanceID)
+                await releaseNowOrLater(newSeat)
                 throw LicenseServiceError.secureStorage
             }
             setState(.licensed)
             if let replaced = replacedActivation {
-                // Recorded before the request, so quitting mid-request cannot lose it.
-                let seat = PendingSeatRelease(key: replaced.key, instanceID: replaced.instanceID)
-                storePendingSeatReleases(pendingSeatReleases() + [seat])
-                if await release(seat) {
-                    storePendingSeatReleases(pendingSeatReleases().filter { $0 != seat })
-                }
+                await releaseNowOrLater(PendingSeatRelease(key: replaced.key, instanceID: replaced.instanceID))
             }
         }
     }
@@ -973,6 +984,17 @@ public final class LicenseService: ObservableObject {
         }
     }
 
+    /// Seconds until the trial's whole-day count (`ceil(remaining / 1 day)`)
+    /// next drops, given the seconds left in the trial. Never more than
+    /// `remaining`, and at least one second so a rounding remainder cannot
+    /// spin the refresh.
+    nonisolated static func trialDayCountRefreshDelay(remaining: TimeInterval) -> TimeInterval {
+        guard remaining > 0 else { return 0 }
+        let intoDay = remaining.truncatingRemainder(dividingBy: 86_400)
+        let untilDrop = intoDay > 0 ? intoDay : 86_400
+        return min(remaining, max(1, untilDrop))
+    }
+
     private nonisolated static func trialState(start: Date, now: Date) -> LicenseState {
         let remaining = trialDuration - max(0, now.timeIntervalSince(start))
         guard remaining > 0 else { return .blocked(reason: .trialExpired) }
@@ -1009,11 +1031,24 @@ public final class LicenseService: ObservableObject {
         case .trial:
             guard let start = try? storedDate(for: .trialStart) else { return }
             let lastSeen = (try? storedDate(for: .trialLastSeen)) ?? start
-            delay = max(
+            let untilEnd = max(
                 0,
                 start.addingTimeInterval(Self.trialDuration)
                     .timeIntervalSince(max(now(), lastSeen))
             )
+            let untilNextDay = Self.trialDayCountRefreshDelay(remaining: untilEnd)
+            if untilNextDay < untilEnd {
+                // The days-left count shown in the menu and the license card
+                // drops before the trial ends. Re-read the clock then, so a Mac
+                // that never sleeps does not keep showing the launch count.
+                scheduledTask = Task { [weak self] in
+                    try? await Task.sleep(for: .seconds(untilNextDay))
+                    guard !Task.isCancelled, let self, case .trial = self.state else { return }
+                    self.setState(self.trialState())
+                }
+                return
+            }
+            delay = untilEnd
         case .licensed:
             delay = 24 * 60 * 60
         case .blocked(reason: .secureStorageUnavailable):
