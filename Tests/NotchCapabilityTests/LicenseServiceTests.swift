@@ -150,6 +150,15 @@ final class LicenseServiceTests: XCTestCase {
         XCTAssertEqual(store.string(for: .instanceID), instanceID)
         XCTAssertEqual(store.string(for: .installID), installID.uuidString)
         XCTAssertEqual(store.string(for: .validationResult), "valid")
+        XCTAssertEqual(service.maskedLicenseKey, "••••4d51")
+    }
+
+    func testMaskedLicenseKeyShowsOnlyTheLastFourCharacters() async {
+        XCTAssertEqual(LicenseService.maskedLicenseKey(" ABCD-EFGH-IJKL "), "••••IJKL")
+        XCTAssertEqual(LicenseService.maskedLicenseKey("short"), "••••")
+        let service = makeService(store: MemorySecureStore(), client: StubLicenseClient())
+        await service.resolveInitialState()
+        XCTAssertNil(service.maskedLicenseKey)
     }
 
     func testActivationRejectsLicenseForAnotherProduct() async {

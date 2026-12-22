@@ -14,27 +14,13 @@ fail() {
 
 grep -q 'paths-ignore:' "$workflow" && fail 'use an allow-list (paths:), not paths-ignore'
 
-# The quoted entries of the `paths:` list under `on.push`.
-patterns=()
-while IFS= read -r pattern; do
-  patterns+=("$pattern")
-done < <(awk '
-  /^    paths:$/ { inside = 1; next }
-  inside && /^      - / { line = $0; sub(/^      - /, "", line); gsub(/\047/, "", line); print line; next }
-  inside { exit }
-' "$workflow")
-[ "${#patterns[@]}" -gt 0 ] || fail 'no paths: list under on.push'
+# The quoted entries of the `paths:` list under `on.push`, read by the same
+# parser scripts/verify-whatsnew-entry.sh uses.
+# shellcheck source=../scripts/release-paths.sh
+source "$root/scripts/release-paths.sh"
+load_release_paths "$workflow" || fail 'no paths: list under on.push'
 
-# GitHub's `**` matches across folders; in a bash pattern `*` already does.
-releases() {
-  local file="$1" pattern
-  for pattern in "${patterns[@]}"; do
-    pattern="${pattern//\*\*/*}"
-    # shellcheck disable=SC2053
-    [[ "$file" == $pattern ]] && return 0
-  done
-  return 1
-}
+releases() { is_release_path "$1"; }
 
 for file in \
   NotchFlow/Sources/UpdaterService.swift \
@@ -62,6 +48,8 @@ for file in \
   install.sh \
   Makefile \
   scripts/next-release-version.sh \
+  scripts/release-paths.sh \
+  scripts/verify-whatsnew-entry.sh \
   .github/workflows/pages.yml \
   .github/workflows/validate-pull-request.yml \
   .github/workflows/auto-release-tag.yml; do

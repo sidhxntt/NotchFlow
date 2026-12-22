@@ -755,6 +755,20 @@ public final class LicenseService: ObservableObject {
         return !key.isEmpty && !instance.isEmpty
     }
 
+    /// The activated key with all but its last four characters hidden, so
+    /// About can show which key this Mac holds without displaying it whole.
+    /// Read from local storage only; nil when no key is activated.
+    public var maskedLicenseKey: String? {
+        guard hasActivatedLicense, let key = try? storedString(for: .licenseKey) else { return nil }
+        return Self.maskedLicenseKey(key)
+    }
+
+    public nonisolated static func maskedLicenseKey(_ key: String) -> String {
+        let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count > 8 else { return "••••" }
+        return "••••" + trimmed.suffix(4)
+    }
+
     public func deactivateCurrentMac() async throws {
         guard configuration != nil else {
             throw LicenseServiceError.deactivationRejected(

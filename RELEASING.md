@@ -15,14 +15,34 @@ Before merging an app change into `main`:
   patch bump, `feat:` is a minor bump, and `type!:` or a `BREAKING CHANGE:`
   footer is a major bump. See [CONTRIBUTING.md](CONTRIBUTING.md) for the
   complete GitHub commit rule.
-- Optionally add a user-facing release entry to
-  [WhatsNewService.swift](NotchFlow/Sources/WhatsNewService.swift), then run
-  `node scripts/gen-releases.mjs`. `CHANGELOG.md` is generated; never edit it
-  by hand. GitHub generates release notes from commits for every automated
-  release; the bundled What's New panel remains deliberately editorial.
+- Add the user-facing release entry for the version this pull request will
+  ship to [WhatsNewService.swift](NotchFlow/Sources/WhatsNewService.swift),
+  then run `node scripts/gen-releases.mjs`. This is required for every pull
+  request that changes a release path of
+  [auto-release-tag.yml](.github/workflows/auto-release-tag.yml) (`NotchFlow/**`,
+  the Xcode project, `release.yml` and the signing and packaging scripts):
+  merging it cuts a release, and that release needs its notes. `CHANGELOG.md`
+  is generated; never edit it by hand. GitHub still generates its own notes
+  from commits; the bundled What's New panel stays editorial, written for the
+  person using the app.
+- The `commit-message` check runs
+  `bash scripts/verify-whatsnew-entry.sh "$BASE_SHA" "$HEAD_SHA" "$PR_TITLE"`.
+  It does nothing for a pull request that touches no release path. Otherwise
+  it computes the version main will tag after the squash merge (the commits
+  since the latest tag on the base branch plus the pull request title, which
+  becomes the squash commit's subject:
+  `scripts/next-release-version.sh --extra-message "$PR_TITLE" "$BASE_SHA"`)
+  and fails unless `version: "<that version>"` is in WhatsNewService.swift.
+  The check re-runs when the title is edited, so retitling a `fix:` as a
+  `feat:` asks for the minor version's entry instead. Run it locally with
+  `bash scripts/verify-whatsnew-entry.sh origin/main HEAD "<PR title>"`.
+  If another release lands on main first, the version moves on: rename the
+  entry to the new version and push again.
 - Run `node scripts/gen-releases.mjs --check`,
-  `bash Tests/verify_release_metadata.sh`, and
-  `bash Tests/verify_next_release_version.sh`.
+  `bash Tests/verify_release_metadata.sh` (which also requires the newest
+  What's New entry to be at least the latest `vX.Y.Z` tag),
+  `bash Tests/verify_next_release_version.sh`, and
+  `bash Tests/verify_whatsnew_entry.sh`.
 - Confirm the product promise remains true: the trial is exactly seven
   24-hour periods; after it expires every product capability is blocked until
   a valid Dodo Payments license is activated; a valid paid license is

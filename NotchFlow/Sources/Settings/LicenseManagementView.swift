@@ -58,6 +58,20 @@ struct LicenseManagementView: View {
                 ProgressView(L("license.checking"))
                     .controlSize(.small)
             case .licensed:
+                // Which key this Mac holds, read from the Keychain only (no
+                // request). The purchase email is checked at activation but
+                // not stored, so there is none to show here.
+                if let maskedKey = service.maskedLicenseKey {
+                    HStack(spacing: 6) {
+                        Text(L("license.activeKey"))
+                            .foregroundStyle(.secondary)
+                        Text(maskedKey)
+                            .monospaced()
+                            .textSelection(.enabled)
+                            .accessibilityLabel(L("license.activeKey.a11y", String(maskedKey.suffix(4))))
+                    }
+                    .font(.footnote)
+                }
                 if service.hasActivatedLicense {
                     Button(isWorking ? L("license.deactivating") : L("license.deactivate"),
                            role: .destructive) {

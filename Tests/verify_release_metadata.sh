@@ -36,6 +36,9 @@ require_file scripts/verify-conventional-commits.sh
 require_file .github/workflows/auto-release-tag.yml
 require_file .github/workflows/validate-pull-request.yml
 require_file Tests/verify_conventional_commit_messages.sh
+require_file scripts/release-paths.sh
+require_file scripts/verify-whatsnew-entry.sh
+require_file Tests/verify_whatsnew_entry.sh
 require_text '[Release Notes](CHANGELOG.md)' README.md
 
 # Pushes to main that change the app receive a version tag. Website, docs,
@@ -70,6 +73,11 @@ require_text 'bash Tests/verify_site_urls.sh' "$pr_workflow"
 require_text 'name: commit-message' "$pr_workflow"
 require_text 'fetch-depth: 0' "$pr_workflow"
 require_text 'bash scripts/verify-conventional-commits.sh "$BASE_SHA" "$HEAD_SHA" "$PR_TITLE"' "$pr_workflow"
+# Every pull request that cuts a release brings its What's New entry. The check
+# re-runs when the title (the future squash commit) is edited.
+require_text 'bash scripts/verify-whatsnew-entry.sh "$BASE_SHA" "$HEAD_SHA" "$PR_TITLE"' "$pr_workflow"
+require_text 'types: [opened, synchronize, reopened, edited]' "$pr_workflow"
+require_text 'bash Tests/verify_whatsnew_entry.sh' "$pr_workflow"
 
 # The remotely applied protection requires a pull request, the unique PR
 # validation check, linear history, conversation resolution, and blocks force
@@ -152,14 +160,24 @@ fi
 require_text '/main/install.sh' README.md
 require_text '/main/install.sh' .github/workflows/release.yml
 
-# Each note entry must have a generated changelog counterpart. The current
-# release is explicit so a version regression cannot leave the trial/licensing
-# disclosure without a user-facing release note.
-require_text 'version: "1.0.2"' NotchFlow/Sources/WhatsNewService.swift
+# Each note entry must have a generated changelog counterpart, and the notes
+# must not fall behind what has shipped: the newest entry is at least the latest
+# vX.Y.Z tag. A checkout without tags (a shallow CI clone) skips that half;
+# scripts/verify-whatsnew-entry.sh holds each pull request to its own version.
+note_versions=()
 while IFS= read -r version; do
   [ -n "$version" ] || continue
+  note_versions+=("$version")
   require_text "## [$version]" CHANGELOG.md
 done < <(sed -nE 's/^[[:space:]]*version: "([^"]+)".*/\1/p' NotchFlow/Sources/WhatsNewService.swift)
+[ "${#note_versions[@]}" -gt 0 ] || fail 'WhatsNewService.swift has no release entries'
+newest_note="$(printf '%s\n' "${note_versions[@]}" | sort -V | tail -n 1)"
+latest_tag="$({ git tag --list 'v*' 2>/dev/null || true; } \
+  | awk '/^v[0-9]+\.[0-9]+\.[0-9]+$/ { print }' | sort -V | tail -n 1)"
+if [ -n "$latest_tag" ]; then
+  [ "$(printf '%s\n%s\n' "${latest_tag#v}" "$newest_note" | sort -V | tail -n 1)" = "$newest_note" ] \
+    || fail "the newest What's New entry is $newest_note but $latest_tag has shipped; add its notes to WhatsNewService.swift"
+fi
 node scripts/gen-releases.mjs --check
 awk '/^## \[/ { if (previous != "") exit 1 } { previous = $0 }' CHANGELOG.md \
   || fail 'each CHANGELOG.md release heading must be separated by a blank line'
