@@ -19,7 +19,7 @@ Direct download · Apple silicon · macOS 14+
 
 </div>
 
-NotchFlow is a private macOS companion that brings AI chat, notes, reminders, and coding agents to your Mac's notch. Whatever you type is recognized as a chat, a note, a reminder, or a coding-agent task; prompts and local history stay on your Mac unless you deliberately send them to a provider or service.
+NotchFlow is a private macOS companion that brings AI chat, notes, reminders, and coding agents to your Mac's notch. Type a line and send it as a chat, a note, a reminder, or a coding-agent task; prompts and local history stay on your Mac unless you deliberately send them to a provider or service.
 
 ## Install
 
@@ -51,14 +51,16 @@ Choose **Buy License** in the blocked screen or the License section of Settings 
 
 A valid paid NotchFlow license is **perpetual**: it keeps the product available forever and includes all future NotchFlow updates. It is not a subscription. NotchFlow has no separate product account; Dodo Payments, as merchant of record, processes the purchase and delivers the license key. Each license activates on up to two Macs.
 
-## Automatic intent detection
+## Ask, capture, or hand off
 
-NotchFlow automatically figures out what you type:
+Every line goes where you send it. NotchFlow never guesses from the text:
 
-- **Ask** — get an answer instantly
-- **Note** — save to Apple Notes or a Markdown file
-- **Remind** — turn it into an Apple Reminder
-- **Agent** — hand a coding task and a project folder to Codex, Claude Code, Grok, and more
+- **Ask** — the default. Press Enter and get an answer.
+- **Capture** — press Tab, start the line with `:` or `"`, or type `/capture`. A captured line that names a time ("call mom tomorrow 6pm", "water plants every day") becomes an Apple Reminder that rings then; anything else is saved to Apple Notes or your Markdown folder.
+- **Remind** — `/remind` files the line in Apple Reminders even when it names no time.
+- **Agent** — hand a coding task and a project folder to Codex, Claude Code, Grok, and more.
+
+With copy sensing on, copying a line that reads like a note or a reminder lights up the resting notch; copy it again to file it.
 
 <img src=".github/shots/verb-ask.jpg" width="860" alt="Asking a question in the notch: the answer streams in below the prompt." />
 
