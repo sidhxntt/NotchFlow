@@ -39,6 +39,9 @@ function useMediaQuery(query) {
   )
 }
 
+// Must match licensing.checkoutURL in NotchFlow/Resources/input.json.
+const CHECKOUT = 'https://checkout.dodopayments.com/buy/pdt_0NuQTKOVcQFHbRncthOEd'
+
 // The whole page is one component. On a Mac its button downloads the newest
 // DMG; on a phone, where there is nothing to install, it sends the link on to
 // the Mac instead (the share sheet, or the clipboard). The second button leads
@@ -61,7 +64,10 @@ export default function App() {
       tour={false}
       sound={false}
       logo={baseAsset('icon.png')}
-      links={{ privacy: baseAsset('privacy/'), help: baseAsset('help/'), changelog: baseAsset('changelog/') }}
+      links={{
+        privacy: baseAsset('privacy/'), help: baseAsset('help/'), changelog: baseAsset('changelog/'),
+        pricing: baseAsset('pricing/'), terms: baseAsset('terms/'), acceptableUse: baseAsset('acceptable-use/'),
+      }}
       hills={picture('hills')}
       front={picture('front')}
       ridge={picture('ridge')}
@@ -70,6 +76,7 @@ export default function App() {
       poster={baseAsset('launch-film-poster.jpg')}
       cta={narrow ? sendLabel : 'Download for macOS'}
       navCta={narrow ? sendLabel : 'Download'}
+      buy={{ label: 'Buy a license, $9.99', nav: 'Buy for $9.99', href: CHECKOUT }}
       onCta={(which) => {
         if (which !== 'start') document.getElementById('how')?.scrollIntoView()
         else if (narrow) sendLink()

@@ -42,7 +42,7 @@
         "name": "Privacy Policy — NotchFlow",
         "description": "What NotchFlow keeps on your Mac, what it sends and to whom, and how to remove it.",
         "inLanguage": "en",
-        "dateModified": "2026-12-20",
+        "dateModified": "2026-12-22",
         "isPartOf": { "@id": "https://sidhxntt.github.io/NotchFlow/#website" },
         "about": { "@id": "https://sidhxntt.github.io/NotchFlow/#app" },
         "breadcrumb": {
@@ -59,7 +59,7 @@
   <body>
     <!--site:nav-->
     <header class="hero">
-      <p class="tag"><span>Legal</span>Effective date: 2026-11-22</p>
+      <p class="tag"><span>Legal</span>Effective date: 2026-12-22</p>
       <h1>Privacy Policy</h1>
       <p class="lede">NotchFlow is a direct-download macOS app. It has no account system and no server of its own, so your prompts never pass through a NotchFlow backend. This page explains what the app keeps on your Mac, what it sends and to whom, and how to remove it.</p>
     </header>
@@ -93,7 +93,7 @@
               <article>
                 <span class="tile"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5 5 6v5.5c0 4.3 2.9 7.6 7 9 4.1-1.4 7-4.7 7-9V6l-7-2.5Z" /><path d="m9 12 2.2 2.2L15.5 10" /></svg></span>
                 <h2>You decide for agents</h2>
-                <p>NotchFlow never approves an agent's request on your behalf.</p>
+                <p>NotchFlow never approves an agent's request on your behalf. An agent you put in auto mode decides for itself.</p>
               </article>
             </section>
 
@@ -121,7 +121,7 @@
               <li>Settings, prompt shortcuts and Pomodoro history.</li>
               <li>A small diagnostics log with the provider name, time, HTTP status and error category. It can also record the process name of an unrecognised system window that appears over the notch (see below). It is designed not to contain prompts, responses, clipboard content, window contents or API keys.</li>
             </ul>
-            <p>Provider API keys, the trial start, your Lemon Squeezy license key and activation state, and an opaque per-install identifier are stored in the macOS <strong>Keychain</strong>. Keychain data can survive an app reinstall. NotchFlow does not collect a hardware fingerprint for licensing.</p>
+            <p>Provider API keys, the trial start, your Dodo Payments license key and activation state, and an opaque per-install identifier are stored in the macOS <strong>Keychain</strong>. Keychain data can survive an app reinstall. NotchFlow does not collect a hardware fingerprint for licensing.</p>
 
             <h2 id="read">Data the app reads but does not keep</h2>
             <p>Some features read information on your Mac to show it in the notch. None of it is sent anywhere unless a row below says so.</p>
@@ -136,12 +136,13 @@
             </ul>
 
             <h2 id="hooks">Files changed outside NotchFlow's folder</h2>
-            <p>So that approvals from Codex and Claude Code sessions started in Terminal can appear in the notch, NotchFlow adds its own entries to those CLIs' hook settings. It only adds; other tools' entries are left as they are.</p>
+            <p>So that approvals from Codex and Claude Code sessions started in Terminal can appear in the notch, NotchFlow can add its own entries to those CLIs' hook settings. It asks first, in the Agent tab, and changes nothing in these files until you choose Allow. It only adds; other tools' entries are left as they are.</p>
             <ul>
               <li><strong>Codex:</strong> entries in <code>~/.codex/hooks.json</code> and the script <code>~/.codex/notchflow-codex-hook.py</code>. Codex asks you to trust new hooks with <code>/hooks</code> before they run.</li>
-              <li><strong>Claude Code:</strong> one <code>PermissionRequest</code> entry in <code>~/.claude/settings.json</code>, and the script <code>~/.claude/notchflow/notchflow-hook.py</code>. The first change keeps a copy of your original file as <code>settings.notchflow-backup.json</code>, and a settings file that cannot be read is never rewritten.</li>
+              <li><strong>Claude Code:</strong> one <code>PermissionRequest</code> entry in <code>~/.claude/settings.json</code>, and the script <code>~/.claude/notchflow/notchflow-hook.py</code>. The first change keeps a copy of your original file as <code>settings.notchflow-backup.json</code>, and a settings file that cannot be read is never rewritten. NotchFlow also removes a <code>PreToolUse</code> entry that versions before 1.6 added, which sent every command of every session to the notch.</li>
             </ul>
-            <p>The hooks pass the session ID, working folder, tool name and the command or file path in question to NotchFlow over a local socket on your Mac. Nothing goes over the network. When NotchFlow is closed or Agentic mode is off, the CLI asks in the terminal as usual. To stop this entirely, remove NotchFlow's entries from those files.</p>
+            <p>The hooks pass the session ID, working folder, tool name and the command or file path in question to NotchFlow over a local socket on your Mac. Nothing goes over the network. When NotchFlow is closed or Agentic mode is off, the CLI asks in the terminal as usual. To stop this entirely, choose Settings → Agent → Remove terminal hooks. It removes NotchFlow's entries and scripts and leaves every other hook as it was. Do this before deleting the app: moving NotchFlow to the Trash cannot clean up files in another tool's folder.</p>
+            <p>With Settings → Agent → Respect auto mode on (the default), NotchFlow does not answer for a session that its CLI is set to decide itself, such as Claude Code in auto mode or Codex with auto-review: the hook ends without an answer and the CLI's own reviewer decides. To tell, NotchFlow reads the session's permission mode from the hook, and for Codex the session's approval setting from its local transcript. Nothing about this leaves your Mac.</p>
 
             <h2 id="permissions">Permissions</h2>
             <p>NotchFlow asks only for permissions needed by features you choose to use. They can include:</p>
@@ -165,22 +166,24 @@
                   <tr><td data-label="Service">A web-search service (Exa, Keenable, AnySearch) or your provider's built-in search</td><td data-label="What it receives">The search query</td><td data-label="When">When an answer needs a web search you have set up</td></tr>
                   <tr><td data-label="Service">Open-Meteo</td><td data-label="What it receives">Your approximate location, rounded to about 1 km</td><td data-label="When">When the Utilities tab shows weather and you allowed Location</td></tr>
                   <tr><td data-label="Service">GitHub</td><td data-label="What it receives">A request for the latest release, and the update download</td><td data-label="When">When NotchFlow checks for or installs an update</td></tr>
-                  <tr><td data-label="Service">Lemon Squeezy</td><td data-label="What it receives">Your license key, an activation email if you supply one, and an opaque install name</td><td data-label="When">When you buy, activate, validate or deactivate a license</td></tr>
+                  <tr><td data-label="Service">Dodo Payments</td><td data-label="What it receives">Your license key and an opaque install name. It returns the purchase email, which NotchFlow compares on your Mac with the one you typed; the email you type is not sent</td><td data-label="When">When you buy, activate, validate or deactivate a license</td></tr>
                   <tr><td data-label="Service">Apple apps and services</td><td data-label="What it receives">The note, reminder, calendar, camera or location request</td><td data-label="When">When you use those features, under Apple's policies and your settings</td></tr>
                 </tbody>
               </table>
             </div>
-            <p>Each provider's own terms and privacy policy apply to what it receives. Lemon Squeezy, not NotchFlow, collects payment details. NotchFlow may also open links you choose, such as support, release notes or a provider sign-in page.</p>
+            <p>Each provider's own terms and privacy policy apply to what it receives. Dodo Payments, the merchant of record, collects payment details, not NotchFlow. NotchFlow may also open links you choose, such as support, release notes or a provider sign-in page.</p>
 
             <h2 id="license">Trial and license</h2>
             <p>The seven-day trial starts on the first successful launch and is measured as seven 24-hour periods. When it expires, NotchFlow blocks product functionality until a valid paid license is activated. A valid paid license is perpetual and includes future NotchFlow updates. An already activated license may remain available while offline; validation is retried when a network connection is available so a refunded, disabled or deactivated license can be reflected.</p>
+            <p>Licenses are sold for $9.99 USD, once, through Dodo Payments, the merchant of record. A purchase can be refunded within 14 days. Prices, what a license includes and the refund terms are on the <a href="../pricing/">Pricing</a> page and in the <a href="../terms/">Terms of Service</a>. NotchFlow 1.5 and earlier sold and checked licenses through Lemon Squeezy instead, which received the same license data in the same way.</p>
 
             <h2 id="deletion">Retention and deletion</h2>
             <p>Local history is kept until you delete individual items or use the app's Clear History controls; deleting history also removes its images. Removing a File tray item deletes any copy NotchFlow made of it. You can remove provider credentials in Settings and deactivate a licensed Mac in the License section of Settings → About.</p>
-            <p>Removing the app does not necessarily remove Keychain items, Application Support files, the CLI hook entries described above, content already saved to Apple Notes or Reminders, or data held by a provider, CLI, Apple app or Lemon Squeezy. To remove what remains, use the in-app deletion controls first, then move <code>NotchFlow.app</code> to the Trash and delete its Application Support folder, Keychain entries and hook entries if you no longer want them. Data held by another service must be deleted through that service.</p>
+            <p>Removing the app does not necessarily remove Keychain items, Application Support files, the CLI hook entries described above, content already saved to Apple Notes or Reminders, or data held by a provider, CLI, Apple app or Dodo Payments. To remove what remains, use the in-app deletion controls first, then move <code>NotchFlow.app</code> to the Trash and delete its Application Support folder, Keychain entries and hook entries if you no longer want them. Data held by another service must be deleted through that service.</p>
 
             <h2 id="support">Support and changes</h2>
-            <p>For a privacy question or help with deletion, open a support request at <a href="https://github.com/sidhxntt/NotchFlow/issues">github.com/sidhxntt/NotchFlow/issues</a>. Do not post API keys, license keys, payment details or private prompt content in a public issue.</p>
+            <p>NotchFlow is made by Siddhant Gupta. For a privacy question or help with deletion, email <a href="mailto:siddhantg2002@gmail.com">siddhantg2002@gmail.com</a> or open a support request at <a href="https://github.com/sidhxntt/NotchFlow/issues">github.com/sidhxntt/NotchFlow/issues</a>. Do not post API keys, license keys, payment details or private prompt content in a public issue.</p>
+            <p>Use of NotchFlow is also covered by the <a href="../terms/">Terms of Service</a> and the <a href="../acceptable-use/">Acceptable Use Policy</a>.</p>
             <p>We will update this policy before a material change to the app's data practices. The effective date at the top identifies the current version, and releases include a note when a material privacy change occurs.</p>
     
     </main>
