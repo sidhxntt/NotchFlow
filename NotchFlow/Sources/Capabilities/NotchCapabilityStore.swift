@@ -679,9 +679,9 @@ public final class NotchCapabilityStore: ObservableObject {
     /// Control, and the notch sits right on it.
     @Published public private(set) var incomingFileDrag = false
 
-    public func beginIncomingFileDrag() {
+    public func beginIncomingFileDrag(composingAgentTask: Bool = false) {
         incomingFileDrag = true
-        prepareForIncomingFileDrop()
+        prepareForIncomingFileDrop(composingAgentTask: composingAgentTask)
     }
 
     public func endIncomingFileDrag() {
@@ -691,8 +691,19 @@ public final class NotchCapabilityStore: ObservableObject {
     /// A file is hovering the notch. Select its destination before the user
     /// releases, so the open animation reveals the File Tray rather than the
     /// last workspace they happened to use.
-    public func prepareForIncomingFileDrop() {
-        revealFileTray()
+    ///
+    /// While an agent task is being written, a dropped folder becomes its
+    /// project instead, so the Chat tab stays forward with the compose and its
+    /// folder chip, where the new folder shows. Switching to the tray there
+    /// hid the one sign that the drop had set the project (UAT-12). A file
+    /// that is not a folder still lands in the tray, which comes forward once
+    /// it has been dropped.
+    public func prepareForIncomingFileDrop(composingAgentTask: Bool = false) {
+        if composingAgentTask {
+            workspaceTab = .chat
+        } else {
+            revealFileTray()
+        }
     }
 
     public func apply(_ state: MediaState) { media = state }

@@ -1868,7 +1868,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 let opening = !self.model.isOpen(on: display)
                 if opening { self.model.openPanel(on: display) }
                 withAnimation(.spring(response: 0.34, dampingFraction: 0.78)) {
-                    self.capabilities.beginIncomingFileDrag()
+                    self.capabilities.beginIncomingFileDrag(
+                        composingAgentTask: self.capabilities.agenticModeEnabled
+                            && !AgentEngine.available.isEmpty
+                            && self.model.agentComposeActive)
                 }
                 return opening
             },

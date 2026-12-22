@@ -340,6 +340,19 @@ final class NotchCapabilityStoreTests: XCTestCase {
         XCTAssertEqual(store.fileTrayRevealRequest, 1)
     }
 
+    /// UAT-12: a folder dropped while writing an agent task sets its project,
+    /// so the drag keeps the Chat tab, with the compose's folder chip, forward.
+    @MainActor
+    func testAnIncomingDropKeepsTheAgentComposeOnScreen() {
+        let store = NotchCapabilityStore(persistence: .ephemeral)
+        store.workspaceTab = .utilities
+
+        store.prepareForIncomingFileDrop(composingAgentTask: true)
+
+        XCTAssertEqual(store.workspaceTab, .chat)
+        XCTAssertEqual(store.fileTrayRevealRequest, 0)
+    }
+
     @MainActor
     func testShelfRestoresPersistedFileLinkAndTextItems() throws {
         let defaults = UserDefaults(suiteName: #function)!

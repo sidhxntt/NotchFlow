@@ -52,9 +52,7 @@ struct ContentView: View {
                             // item. It sets the agent's project only when the
                             // user is already writing an agent task (and one
                             // can run); the target says so in that case.
-                            let agentTakesFolders = capabilities.agenticModeEnabled
-                                && !AgentEngine.available.isEmpty
-                                && model.agentComposeActive
+                            let agentTakesFolders = agentTakesDroppedFolders
                             for item in items {
                                 if agentTakesFolders,
                                    let url = item.url,
@@ -94,7 +92,8 @@ struct ContentView: View {
                     }
                     if targeted, carriesFiles || model.isOpen(on: metrics.displayID) {
                         withAnimation(.spring(response: 0.34, dampingFraction: 0.78)) {
-                            capabilities.prepareForIncomingFileDrop()
+                            capabilities.prepareForIncomingFileDrop(
+                                composingAgentTask: agentTakesDroppedFolders)
                         }
                     }
                 }
@@ -411,6 +410,12 @@ struct ContentView: View {
     /// editing meaning while a field is focused; only when nothing is being edited
     /// do they act on the answer. An `NSText` field editor is what AppKit installs
     /// as first responder for a focused `NSTextField`/`TextEditor`.
+    /// The user is writing an agent task that can run, so a dropped folder
+    /// sets its project rather than joining the File tray.
+    private var agentTakesDroppedFolders: Bool {
+        capabilities.agenticModeEnabled && !AgentEngine.available.isEmpty && model.agentComposeActive
+    }
+
     private func fieldEditorIsFirstResponder() -> Bool {
         guard let responder = NSApp.keyWindow?.firstResponder else { return false }
         return responder is NSText
