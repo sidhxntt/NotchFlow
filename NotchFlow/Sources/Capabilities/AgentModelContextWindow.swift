@@ -55,13 +55,18 @@ public enum AgentModelContextWindow {
     ///   - source: which CLI, since the tier ladders differ.
     ///   - observedUsed: the session's current occupancy, the floor the window
     ///     must be able to contain.
+    ///   - proven: the largest window any session of this same model has
+    ///     already proven on this machine. Without it, a fresh session on a
+    ///     long-context tier reads "40k / 200k · 20%" until it alone passes
+    ///     200k, though it is really at 4% of 1M.
     public static func window(for model: String?,
                               source: AgentApprovalSource,
-                              observedUsed: Int?) -> Int {
-        var window = standard(for: source)
+                              observedUsed: Int?,
+                              proven: Int? = nil) -> Int {
+        var window = max(standard(for: source), proven ?? 0)
         if let model = model?.lowercased() {
             for entry in declared where model.contains(entry.needle) {
-                window = entry.window
+                window = max(window, entry.window)
                 break
             }
         }
@@ -70,6 +75,13 @@ public enum AgentModelContextWindow {
         // the smallest shipped tier that fits; if usage somehow exceeds every
         // known tier, report the usage itself rather than a meter stuck at 100%.
         return tiers(for: source).first { $0 >= used } ?? used
+    }
+
+    /// The tier a session's occupancy proves its model runs on, or nil when the
+    /// usage still fits the vendor's standard tier (which proves nothing).
+    public static func provenTier(source: AgentApprovalSource, used: Int?) -> Int? {
+        guard let used, used > standard(for: source) else { return nil }
+        return tiers(for: source).first { $0 >= used }
     }
 
     /// The same decision for a session whose transcript may already carry a real

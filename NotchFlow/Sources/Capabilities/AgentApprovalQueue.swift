@@ -711,14 +711,20 @@ public struct AgentSessionState: Equatable, Identifiable, Sendable {
     /// or Codex's auto-review. Such a session rarely asks the notch anything,
     /// so the card says so instead of looking like it is waiting on nobody.
     public var autoApprovals: Bool
+    /// When the session's transcript was last written. Several live sessions
+    /// can share a project; the AI activity monitor shows the newest one's
+    /// context rather than whichever happened to be listed last.
+    public var lastActivityAt: Date?
 
     public init(id: String, source: AgentApprovalSource, status: AgentSessionStatus,
                 contextUsed: Int? = nil, contextWindow: Int? = nil,
                 subagentCount: Int = 0, projectName: String? = nil, modelName: String? = nil,
                 workingDirectory: String? = nil, planSummary: String? = nil,
-                goal: AgentGoal? = nil, autoApprovals: Bool = false) {
+                goal: AgentGoal? = nil, autoApprovals: Bool = false,
+                lastActivityAt: Date? = nil) {
         self.id = id; self.source = source; self.status = status; self.projectName = projectName
         self.autoApprovals = autoApprovals
+        self.lastActivityAt = lastActivityAt
         self.modelName = modelName
         self.workingDirectory = workingDirectory
         self.contextUsed = contextUsed; self.contextWindow = contextWindow

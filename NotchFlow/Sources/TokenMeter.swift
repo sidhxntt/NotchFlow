@@ -67,6 +67,9 @@ final class TokenMeter: @unchecked Sendable {
         let sessionCount: Int
         let contextUsed: Int?
         let contextWindow: Int?
+        /// The session ids behind `sessionCount`, so live sessions that also
+        /// have recorded usage are not counted a second time.
+        var sessionIDs: Set<String> = []
     }
 
     private struct ContextEvent: Codable {
@@ -250,7 +253,7 @@ final class TokenMeter: @unchecked Sendable {
                 .max { $0.date < $1.date }
             return .init(id: project, project: project,
                          providers: Array(Set(entries.map(\.provider))).sorted(), sessionCount: sessions.count,
-                         contextUsed: context?.used, contextWindow: context?.window)
+                         contextUsed: context?.used, contextWindow: context?.window, sessionIDs: sessions)
         }.sorted { $0.project.localizedCaseInsensitiveCompare($1.project) == .orderedAscending }
     }
 

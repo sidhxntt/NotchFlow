@@ -558,3 +558,83 @@ func settledSessionsHaveNoBadge() {
     #expect(AgentSessionState(id: "s", source: .codex, status: .working,
                               subagentCount: 0).subagentBadge == nil)
 }
+
+@Test("a window another session of the same model proved applies to a fresh one")
+func provenWindowAppliesToFreshSessions() {
+    // Seen on the owner's Mac: Opus sessions at 349k, 366k and 705k with
+    // `"model": "opus"` (no [1m]), while a fresh one at 90k read "/ 200,000".
+    #expect(AgentModelContextWindow.provenTier(source: .claude, used: 349_047) == 1_000_000)
+    #expect(AgentModelContextWindow.window(for: "claude-opus-5-5", source: .claude,
+                                           observedUsed: 90_921, proven: 1_000_000) == 1_000_000)
+}
+
+@Test("usage inside the standard tier proves nothing")
+func standardUsageProvesNothing() {
+    #expect(AgentModelContextWindow.provenTier(source: .claude, used: 150_000) == nil)
+    #expect(AgentModelContextWindow.provenTier(source: .claude, used: nil) == nil)
+}
+
+// MARK: - AI activity project context
+
+@Test("a project's context is its newest live session of the selected provider")
+func projectContextIsNewestSessionOfProvider() {
+    let now = Date()
+    let candidates: [AIActivityContextCandidate] = [
+        .init(provider: "Claude", sessionID: "a", used: 13_000, window: 200_000, lastActivityAt: now.addingTimeInterval(-90)),
+        .init(provider: "Claude", sessionID: "b", used: 36_000, window: 200_000, lastActivityAt: now.addingTimeInterval(-10)),
+        .init(provider: "Codex", sessionID: "c", used: 90_000, window: 272_000, lastActivityAt: now)
+    ]
+    let reading = AIActivityProjectContext.reading(provider: "Claude", among: candidates)
+    #expect(reading == .init(used: 36_000, window: 200_000, liveSessions: 2))
+    #expect(reading?.remaining == 164_000)
+    #expect(reading?.percentUsed == 18)
+    #expect(AIActivityProjectContext.reading(provider: "Codex", among: candidates)?.used == 90_000)
+    #expect(AIActivityProjectContext.reading(provider: "Chat", among: candidates) == nil)
+}
+
+@Test("a live session that also has recorded usage counts once")
+func liveAndRecordedSessionsCountOnce() {
+    let live: [AIActivityContextCandidate] = [
+        .init(provider: "Claude", sessionID: "S1", used: 1, window: nil, lastActivityAt: nil),
+        .init(provider: "Codex", sessionID: "0199a1b2-c3d4-4e5f-8a9b-0c1d2e3f4a5b", used: 1, window: nil, lastActivityAt: nil),
+        .init(provider: "Claude", sessionID: nil, used: nil, window: nil, lastActivityAt: nil)
+    ]
+    let recorded: Set<String> = ["s1", "s2", "rollout-2026-12-22T10-00-00-0199a1b2-c3d4-4e5f-8a9b-0c1d2e3f4a5b"]
+    #expect(AIActivityProjectContext.sessionCount(recorded: recorded, live: live) == 4)
+}
+
+// MARK: - Session origin
+
+@Test("Claude sessions started through the SDK are background runs")
+func claudeSDKEntrypointsAreBackground() {
+    #expect(AgentSessionOrigin.isBackgroundClaude(entrypoint: "sdk-cli"))
+    #expect(AgentSessionOrigin.isBackgroundClaude(entrypoint: "sdk-ts"))
+    #expect(!AgentSessionOrigin.isBackgroundClaude(entrypoint: "cli"))
+    #expect(!AgentSessionOrigin.isBackgroundClaude(entrypoint: "claude-vscode"))
+    #expect(!AgentSessionOrigin.isBackgroundClaude(entrypoint: "claude-desktop"))
+    #expect(!AgentSessionOrigin.isBackgroundClaude(entrypoint: nil))
+}
+
+@Test("codex exec and MCP-served Codex are background runs; TUI, IDE and app are not")
+func codexExecAndMCPAreBackground() {
+    #expect(AgentSessionOrigin.isBackgroundCodex(source: "exec", originator: "codex_exec"))
+    #expect(AgentSessionOrigin.isBackgroundCodex(source: "mcp", originator: "codex_mcp"))
+    #expect(AgentSessionOrigin.isBackgroundCodex(source: nil, originator: "codex_exec"))
+    #expect(!AgentSessionOrigin.isBackgroundCodex(source: "cli", originator: "codex-tui"))
+    #expect(!AgentSessionOrigin.isBackgroundCodex(source: "vscode", originator: "Codex Desktop"))
+    #expect(!AgentSessionOrigin.isBackgroundCodex(source: ["subagent": ["other": "guardian"]], originator: "codex-tui"))
+}
+
+@Test("only the user's own folders count, never tool data or temp folders")
+func onlyUserFoldersCount() {
+    let home = "/Users/someone"
+    #expect(AgentSessionOrigin.isUserFolder("/Users/someone/Desktop/Code/App", home: home))
+    #expect(AgentSessionOrigin.isUserFolder("/Users/someone", home: home))
+    #expect(AgentSessionOrigin.isUserFolder("/Volumes/Work/repo", home: home))
+    #expect(!AgentSessionOrigin.isUserFolder("/Users/someone/.claude-mem/observer-sessions/-123", home: home))
+    #expect(!AgentSessionOrigin.isUserFolder("/Users/someone/.codex", home: home))
+    #expect(!AgentSessionOrigin.isUserFolder("/private/tmp/claude-501/x/scratchpad", home: home))
+    #expect(!AgentSessionOrigin.isUserFolder("/var/folders/x1/abc/T/run", home: home))
+    #expect(!AgentSessionOrigin.isUserFolder(nil, home: home))
+    #expect(!AgentSessionOrigin.isUserFolder("  ", home: home))
+}
