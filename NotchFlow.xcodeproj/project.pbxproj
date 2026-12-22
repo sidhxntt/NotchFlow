@@ -113,6 +113,7 @@
 		A1001305 /* AIActivityMonitorView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1001304 /* AIActivityMonitorView.swift */; };
 		A1001901 /* UtilityFeatureRegistry.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1001900 /* UtilityFeatureRegistry.swift */; };
 		A1001903 /* UtilityProcessPolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1001902 /* UtilityProcessPolicy.swift */; };
+		A100F103 /* AskStreamPolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = A100F102 /* AskStreamPolicy.swift */; };
 		A1001905 /* ClipboardHistoryStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1001904 /* ClipboardHistoryStore.swift */; };
 		A1001907 /* TextSnippetStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1001906 /* TextSnippetStore.swift */; };
 		A1001909 /* URLCleaningService.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1001908 /* URLCleaningService.swift */; };
@@ -347,6 +348,7 @@
 		A1001304 /* AIActivityMonitorView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AIActivityMonitorView.swift; sourceTree = "<group>"; };
 		A1001900 /* UtilityFeatureRegistry.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Capabilities/UtilityFeatureRegistry.swift; sourceTree = "<group>"; };
 		A1001902 /* UtilityProcessPolicy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Capabilities/UtilityProcessPolicy.swift; sourceTree = "<group>"; };
+		A100F102 /* AskStreamPolicy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Capabilities/AskStreamPolicy.swift; sourceTree = "<group>"; };
 		A1001904 /* ClipboardHistoryStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Capabilities/ClipboardHistoryStore.swift; sourceTree = "<group>"; };
 		A1001906 /* TextSnippetStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Capabilities/TextSnippetStore.swift; sourceTree = "<group>"; };
 		A1001908 /* URLCleaningService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Capabilities/URLCleaningService.swift; sourceTree = "<group>"; };
@@ -581,6 +583,7 @@
 				A1001300 /* SystemMonitorService.swift */,
 				A1001900 /* UtilityFeatureRegistry.swift */,
 				A1001902 /* UtilityProcessPolicy.swift */,
+				A100F102 /* AskStreamPolicy.swift */,
 				A1001904 /* ClipboardHistoryStore.swift */,
 				A1001906 /* TextSnippetStore.swift */,
 				A1001908 /* URLCleaningService.swift */,
@@ -1110,6 +1113,7 @@
 				A1001301 /* SystemMonitorService.swift in Sources */,
 				A1001901 /* UtilityFeatureRegistry.swift in Sources */,
 				A1001903 /* UtilityProcessPolicy.swift in Sources */,
+				A100F103 /* AskStreamPolicy.swift in Sources */,
 				A1001905 /* ClipboardHistoryStore.swift in Sources */,
 				A1001907 /* TextSnippetStore.swift in Sources */,
 				A1001909 /* URLCleaningService.swift in Sources */,
