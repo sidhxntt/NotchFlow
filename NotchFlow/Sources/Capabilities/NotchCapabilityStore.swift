@@ -34,6 +34,12 @@ public enum MediaSource: String, CaseIterable, Codable, Sendable {
         }
     }
 
+    /// The name in Settings → Media → Follow player. `.nowPlaying` is every
+    /// system session except Music and Spotify, which "Now Playing" did not say.
+    public var followPlayerLabel: String {
+        self == .nowPlaying ? "Browser & other apps" : displayName
+    }
+
     public var applicationBundleIdentifier: String? {
         launchTarget.applicationBundleIdentifier
     }

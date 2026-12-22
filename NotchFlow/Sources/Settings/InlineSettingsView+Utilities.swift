@@ -58,7 +58,7 @@ extension InlineSettingsView {
                 .captionLabel()
             mediaPreferredSourceRow
             mediaClosedNotchRow
-            Text("Media follows the active system player. Playback controls live in the Media tab.")
+            Text("With Automatic, the notch follows whichever player is playing. Playback controls are in the notch's Media tab.")
                 .font(.sf(11.5))
                 .foregroundStyle(Tokens.text3)
                 .fixedSize(horizontal: false, vertical: true)
@@ -71,15 +71,15 @@ extension InlineSettingsView {
     /// browser tab can otherwise trade the notch back and forth.
     private var mediaPreferredSourceRow: some View {
         settingRow(label: "Follow player",
-                   info: "Which player the notch reads. Automatic follows whichever one is actually playing.",
+                   info: "Which player the notch reads. Automatic follows whichever one is playing. A pinned player stays in the notch even while another one plays.",
                    aligned: true) {
-            GlassMenu(title: capabilities.preferredMediaSource?.displayName ?? "Automatic") {
+            GlassMenu(title: capabilities.preferredMediaSource?.followPlayerLabel ?? "Automatic") {
                 Button { capabilities.preferredMediaSource = nil } label: {
                     menuOption("Automatic", selected: capabilities.preferredMediaSource == nil)
                 }
                 ForEach(MediaSource.allCases, id: \.self) { source in
                     Button { capabilities.preferredMediaSource = source } label: {
-                        menuOption(source.displayName,
+                        menuOption(source.followPlayerLabel,
                                    selected: capabilities.preferredMediaSource == source)
                     }
                 }
@@ -87,23 +87,34 @@ extension InlineSettingsView {
         }
     }
 
+    /// Appearance -> Live activity off silences the closed notch's media too
+    /// (`RestingNotchPriority.isMuted`), so this switch would do nothing then.
+    /// Say so instead of leaving a live-looking switch with no effect.
     private var mediaClosedNotchRow: some View {
-        settingRow(label: "Show in closed notch",
-                   info: "Let a playing track claim one of the resting notch's ears. Off keeps media inside the opened panel.",
-                   aligned: true,
-                   forceStacked: true) {
-            Toggle("", isOn: Binding(
-                get: { mediaInClosedNotch },
-                set: {
-                    Haptics.levelChange()
-                    mediaInClosedNotch = $0
-                    MediaPresentationPolicy.showsInClosedNotch = $0
-                }
-            ))
-            .labelsHidden()
-            .toggleStyle(.switch)
-            .controlSize(.mini)
-            .tint(Tokens.text2)
+        VStack(alignment: .leading, spacing: 4) {
+            settingRow(label: "Show in closed notch",
+                       info: "Let a playing track show beside the closed notch. Off keeps media in the opened notch's Media tab.",
+                       aligned: true) {
+                Toggle("", isOn: Binding(
+                    get: { mediaInClosedNotch },
+                    set: {
+                        Haptics.levelChange()
+                        mediaInClosedNotch = $0
+                        MediaPresentationPolicy.showsInClosedNotch = $0
+                    }
+                ))
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .controlSize(.mini)
+                .tint(Tokens.text2)
+                .disabled(!model.liveActivityEnabled)
+            }
+            if !model.liveActivityEnabled {
+                Text("Live activity is off in Appearance.")
+                    .font(.sf(11))
+                    .foregroundStyle(Tokens.text3)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
     }
     // MARK: - Utilities

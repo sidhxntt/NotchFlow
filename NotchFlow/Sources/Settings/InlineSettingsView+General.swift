@@ -21,7 +21,7 @@ extension InlineSettingsView {
     /// with a bright pill on every screen that gets an island.
     /// The two placement cards, on a line of their own.
     ///
-    /// The label moved out to the group caption above ("SHOW ON"): as an inline
+    /// The label moved out to the group caption above ("Displays"): as an inline
     /// label it had to be nudged down by a hand-tuned 8pt to look level with the
     /// cards' first inner line, and it pushed the heaviest control on the page
     /// off the pane's left margin. Caption above, cards at the margin — no

@@ -268,7 +268,7 @@ extension InlineSettingsView {
         detentSliderRow(label: L("general.hoverSensitivity"),
                         info: L("general.hoverSensitivity.hint"),
                         options: HoverSensitivity.allCases,
-                        selected: hoverSensitivity,
+                        selected: model.hoverSensitivity,
                         position: hoverSensitivityPosition,
                         centers: $hoverTickCenters)
     }
@@ -276,7 +276,7 @@ extension InlineSettingsView {
     private var hoverSensitivityPosition: Binding<Double> {
         Binding(
             get: {
-                Double(HoverSensitivity.allCases.firstIndex(of: hoverSensitivity)
+                Double(HoverSensitivity.allCases.firstIndex(of: model.hoverSensitivity)
                        ?? HoverSensitivity.allCases.firstIndex(of: .balanced) ?? 0)
             },
             set: { position in
@@ -287,8 +287,9 @@ extension InlineSettingsView {
     }
 
     private func selectHoverSensitivity(_ newValue: HoverSensitivity) {
-        guard newValue != hoverSensitivity else { return }
-        hoverSensitivity = newValue
+        // Compared against the model, never a local copy: chat can change the
+        // level behind this view, and a stale copy then refused the old level.
+        guard newValue != model.hoverSensitivity else { return }
         // Through the model, not straight to `UserDefaults`: the island renders
         // the click level's flex off an observable mirror, which has to move too.
         model.applyHoverSensitivity(newValue)

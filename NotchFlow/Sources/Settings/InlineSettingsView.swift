@@ -325,10 +325,10 @@ struct InlineSettingsView: View {
     /// this optimistic flag if the OS refuses.
     @State var launchAtLogin: Bool = LaunchAtLogin.isEnabled
 
-    /// How eagerly the resting notch opens under the pointer — mirrors the
-    /// persisted value; writes go through `selectHoverSensitivity`. Read live by
-    /// `NotchModel.hoverEntered`, so a change applies to the very next hover.
-    @State var hoverSensitivity: HoverSensitivity = .current
+    // Hover sensitivity has no mirror here: the slider reads the model's
+    // published `hoverSensitivity`, so a change made from chat shows at once
+    // and the old level can be picked again. Writes go through
+    // `selectHoverSensitivity`.
     /// Where the hover slider's ticks actually sit (normalized 0…1), so its
     /// labels line up under the marks rather than under an equal-width guess.
     @State var hoverTickCenters: [CGFloat]?

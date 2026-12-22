@@ -2143,18 +2143,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return h > 4 ? min(h, 40) : 24
     }
 
-    /// Prefer the screen that actually has a notch (its `safeAreaInsets.top`
-    /// exceeds the menu-bar height). Fall back to the main screen.
+    /// The one screen the "Built-in display" placement uses; see
+    /// `DisplayPlacement.singleScreen(among:)`.
     private func preferredScreen() -> NSScreen? {
-        if let notched = NSScreen.screens.first(where: { $0.safeAreaInsets.top > 0 }) {
-            return notched
-        }
-        // No notch (lid closed, a desktop Mac): the primary display, the one
-        // holding the menu bar. `NSScreen.main` follows the key window, which is
-        // the island itself while it is open, so with "Built-in display only"
-        // the island could hop between external screens on every screen change
-        // (DSP-09).
-        return NSScreen.screens.first
+        DisplayPlacement.singleScreen(among: NSScreen.screens)
     }
 
     /// Where a summoned-from-anywhere open (⌘,) should land: the screen the
@@ -2169,13 +2161,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 }
 
 /// Which screens carry a notch island — persisted in `UserDefaults`, edited in
-/// Settings → Display, consumed by `AppDelegate.rebuildPanels()`.
+/// Settings → Appearance, consumed by `AppDelegate.rebuildPanels()`.
 enum DisplayPlacement: String, CaseIterable, Identifiable {
     /// Every connected screen gets an island: the real notch on the built-in
     /// display, a menu-bar-height virtual notch on externals. The default —
     /// the point of the app is being one hover away wherever you're working.
     case all
-    /// The classic single-panel behavior: only the notched (or main) screen.
+    /// The classic single-panel behavior: one screen, chosen by
+    /// `singleScreen(among:)`. The raw value stays "builtIn" so stored choices
+    /// keep working; the card says "Main display" when no built-in screen is on.
     case builtIn
 
     var id: String { rawValue }
@@ -2183,8 +2177,30 @@ enum DisplayPlacement: String, CaseIterable, Identifiable {
     var label: String {
         switch self {
         case .all:     return L("placement.all")
-        case .builtIn: return L("placement.builtIn")
+        case .builtIn:
+            return NSScreen.screens.contains(where: Self.isBuiltIn)
+                ? L("placement.builtIn") : L("placement.main")
         }
+    }
+
+    /// The screen `.builtIn` puts its island on: the notched screen, else the
+    /// built-in panel (a Mac laptop without a notch), else the primary display,
+    /// the one holding the menu bar (lid closed, a desktop Mac). Never
+    /// `NSScreen.main`: it follows the key window, which is the island itself
+    /// while it is open, so the island could hop between external screens on
+    /// every screen change (DSP-09).
+    static func singleScreen(among screens: [NSScreen]) -> NSScreen? {
+        screens.first(where: { $0.safeAreaInsets.top > 0 })
+            ?? screens.first(where: isBuiltIn)
+            ?? screens.first
+    }
+
+    /// Whether a screen is the Mac's own panel. A notch implies one; otherwise
+    /// CoreGraphics knows.
+    static func isBuiltIn(_ screen: NSScreen) -> Bool {
+        if screen.safeAreaInsets.top > 0 { return true }
+        guard let id = screen.displayID else { return false }
+        return CGDisplayIsBuiltin(id) != 0
     }
 
     private static let key = "displayPlacement"
@@ -2200,7 +2216,7 @@ enum DisplayPlacement: String, CaseIterable, Identifiable {
 }
 
 /// How eagerly the resting notch unfurls under the pointer — persisted in
-/// `UserDefaults`, edited in Settings → General, consumed by
+/// `UserDefaults`, edited in Settings → Appearance, consumed by
 /// `NotchModel.hoverEntered`.
 ///
 /// It exists because the resting hover strip spans the menu bar's full height,

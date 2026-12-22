@@ -379,7 +379,7 @@ enum Strings {
         "appIcon.original": "Original",
         "appIcon.dot": "Dot",
         "appearance.liveActivity": "Live activity",
-        "appearance.liveActivity.hint": "Show previews on the collapsed notch. Turn it off to keep the notch clear.",
+        "appearance.liveActivity.hint": "Show previews on the closed notch: notifications, agent activity, media, AirPods, the focus timer and clipboard offers. Off keeps it clear, except when an agent is waiting for your answer.",
         "network.proxy": "Proxy",
         "network.proxy.hint": "Used for AI requests and the Claude / Codex CLIs. Leave empty to follow the system proxy.",
         "network.proxy.placeholder": "http://127.0.0.1:7890",
@@ -435,6 +435,7 @@ enum Strings {
         "hover.instant": "Instant",
         "placement.all": "All displays",
         "placement.builtIn": "Built-in display",
+        "placement.main": "Main display",
         "dock.hidden": "Hidden",
         "dock.shown": "Shown",
 

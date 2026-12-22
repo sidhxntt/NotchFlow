@@ -100,17 +100,33 @@ public final class MediaCapabilityService {
         for controller in controllers {
             candidates.append(await controller.refresh())
         }
-        mediaError = controllers.compactMap { ($0 as? any MediaErrorReporting)?.mediaError }.first
         candidates = enrichingArtwork(in: candidates)
-        if let pinnedSource = Self.effectivePin(pinnedSource, isInstalled: Self.isInstalled),
-           let pinned = candidates.first(where: { $0.source == pinnedSource }) {
+        let pin = Self.effectivePin(pinnedSource, isInstalled: Self.isInstalled)
+        if let pin, let pinned = candidates.first(where: { $0.source == pin }) {
             state = pinned
         } else {
             let playing = candidates.filter(\.isActive)
             let visible = playing.isEmpty ? candidates.filter(\.hasTrack) : playing
             state = visible.max(by: Self.ranksBelow) ?? .inactive
         }
+        mediaError = Self.relevantError(
+            errors: controllers.map { ($0.source, ($0 as? any MediaErrorReporting)?.mediaError) },
+            pinned: pin,
+            shown: state.source)
         return state
+    }
+
+    /// The error worth showing. A pinned player is the only one the notch is
+    /// reading, so another player's Automation failure would describe the
+    /// wrong app. Automatic prefers the shown player's error, then any other.
+    static func relevantError(errors: [(MediaSource, String?)],
+                              pinned: MediaSource?,
+                              shown: MediaSource) -> String? {
+        if let pinned {
+            return errors.first(where: { $0.0 == pinned })?.1
+        }
+        return errors.first(where: { $0.0 == shown })?.1
+            ?? errors.lazy.compactMap(\.1).first
     }
 
     /// Which of two candidates the notch should show. A dedicated player only
@@ -672,6 +688,9 @@ public final class AppleScriptMediaController: MediaControlling, MediaErrorRepor
             artwork = nil
             artworkTrack = nil
             lastPolledAt = nil
+            // A quit player cannot still be refusing Automation; an error kept
+            // from its last run would outlive the app it describes.
+            mediaError = nil
             return state
         }
         guard refreshPolicy.shouldPoll(lastState: state, lastPolledAt: lastPolledAt) else {
@@ -679,12 +698,15 @@ public final class AppleScriptMediaController: MediaControlling, MediaErrorRepor
         }
         lastPolledAt = .now
         let script = Self.playbackScript(for: source)
+        let playerName = source.displayName
         // NSAppleScript performs a synchronous Apple event. It may wait for a
         // busy player or Automation consent, so never run it on the UI actor.
         let result = await Task.detached(priority: .userInitiated) {
-            Self.playbackResult(script)
+            Self.playbackResult(script, playerName: playerName)
         }.value
-        if let error = result.error { mediaError = error }
+        // Assign even when nil: any answer other than a -1743 refusal means
+        // Automation is allowed now, so an earlier refusal must clear.
+        mediaError = result.error
         guard let snapshot = result.snapshot else {
             // A player with no current track reports an AppleScript error. That
             // is an inactive state, not a reason to leave yesterday's song up.
@@ -758,8 +780,9 @@ public final class AppleScriptMediaController: MediaControlling, MediaErrorRepor
             return
         }
         let script = Self.commandScript(for: source, command: command)
+        let playerName = source.displayName
         let error = await Task.detached(priority: .userInitiated) {
-            Self.automationError(from: script)
+            Self.automationError(from: script, playerName: playerName)
         }.value
         mediaError = error
         // A user action is the one situation in which an idle poll must not
@@ -767,13 +790,11 @@ public final class AppleScriptMediaController: MediaControlling, MediaErrorRepor
         lastPolledAt = nil
     }
 
-    nonisolated private static func playbackResult(_ source: String) -> PlaybackResult {
+    nonisolated private static func playbackResult(_ source: String, playerName: String) -> PlaybackResult {
         guard let values = run(source) else { return .init(snapshot: nil, error: nil) }
         if values.count == 3, values[0].stringValue == "__notch_error__" {
-            let code = values[1].int32Value
-            return .init(snapshot: nil, error: code == -1743
-                         ? "Allow NotchFlow to control the player in System Settings → Privacy & Security → Automation."
-                         : nil)
+            let code = Int(values[1].int32Value)
+            return .init(snapshot: nil, error: messageForAutomationFailure(code: code, playerName: playerName))
         }
         guard values.count == 7 else { return .init(snapshot: nil, error: nil) }
         return .init(snapshot: PlaybackSnapshot(isPlaying: values[0].booleanValue,
@@ -786,17 +807,18 @@ public final class AppleScriptMediaController: MediaControlling, MediaErrorRepor
                      error: nil)
     }
 
-    nonisolated private static func automationError(from source: String) -> String? {
+    nonisolated private static func automationError(from source: String, playerName: String) -> String? {
         var error: NSDictionary?
         _ = NSAppleScript(source: source)?.executeAndReturnError(&error)
         let code = error?[NSAppleScript.errorNumber] as? Int
-        let message = error?[NSAppleScript.errorMessage] as? String ?? ""
-        return messageForAutomationFailure(message, code: code)
+        return messageForAutomationFailure(code: code, playerName: playerName)
     }
 
-    nonisolated private static func messageForAutomationFailure(_ message: String, code: Int?) -> String? {
+    /// Only -1743 (Automation refused) is the user's to fix; other script
+    /// failures are transient and clear the message.
+    nonisolated static func messageForAutomationFailure(code: Int?, playerName: String) -> String? {
         guard code == -1743 else { return nil }
-        return "Allow NotchFlow to control the player in System Settings → Privacy & Security → Automation."
+        return "Allow NotchFlow to control \(playerName) in System Settings → Privacy & Security → Automation."
     }
 
     nonisolated private static func run(_ source: String) -> [NSAppleEventDescriptor]? {
