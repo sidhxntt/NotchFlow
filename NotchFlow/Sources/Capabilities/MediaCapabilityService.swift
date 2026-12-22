@@ -100,6 +100,7 @@ public final class MediaCapabilityService {
         for controller in controllers {
             candidates.append(await controller.refresh())
         }
+        candidates += consentPendingStandIns()
         candidates = enrichingArtwork(in: candidates)
         let pin = Self.effectivePin(pinnedSource, isInstalled: Self.isInstalled)
         if let pin, let pinned = candidates.first(where: { $0.source == pin }) {
@@ -171,8 +172,45 @@ public final class MediaCapabilityService {
         _ = await refresh()
     }
 
+    /// The user has reached for media (the Media tab is on screen, or they
+    /// opened a player from it): from now on a Music or Spotify poll may raise
+    /// macOS's Automation dialog, which is then about what they are looking at.
+    public func allowAutomationPrompt() {
+        AppleScriptMediaController.mayAskForAutomation = true
+    }
+
+    /// Music or Spotify sessions read from the system now-playing stream, for a
+    /// player whose own controller is holding off the Automation prompt. Without
+    /// these, a player already open at first launch would be invisible until
+    /// the user opened the Media tab.
+    private func consentPendingStandIns() -> [MediaState] {
+        let waiting = Set(controllers.compactMap { controller -> String? in
+            guard let player = controller as? AppleScriptMediaController,
+                  player.awaitingAutomationConsent else { return nil }
+            return player.source.applicationBundleIdentifier
+        })
+        guard !waiting.isEmpty else { return [] }
+        return controllers.compactMap { ($0 as? MediaRemoteAdapterController)?.nativePlayerState }
+            .filter { standIn in
+                standIn.hasTrack
+                    && standIn.originatingApplicationBundleIdentifier.map(waiting.contains) == true
+            }
+    }
+
     public func perform(_ command: MediaCommand) async {
-        let target = controllers.first(where: { $0.source == state.source }) ?? controllers.first
+        // A stand-in from `consentPendingStandIns` belongs to its player, not to
+        // the browser bridge: pressing a control on it is the user action that
+        // may now ask for Automation, and the player's controller then reads
+        // the real state straight back.
+        let standInOwner: (any MediaControlling)? = state.source == .nowPlaying
+            ? controllers.first(where: {
+                $0 is AppleScriptMediaController
+                    && $0.source.applicationBundleIdentifier != nil
+                    && $0.source.applicationBundleIdentifier == state.originatingApplicationBundleIdentifier
+            })
+            : nil
+        let target = standInOwner
+            ?? controllers.first(where: { $0.source == state.source }) ?? controllers.first
         guard let target else { return }
         await target.perform(command)
         state = enrichingArtwork(in: [await target.refresh()]).first ?? .inactive
@@ -196,12 +234,14 @@ public final class MediaCapabilityService {
     }
 
     public func launch(_ source: MediaSource) {
+        allowAutomationPrompt()
         launch(source.launchTarget)
     }
 
     /// A system now-playing session belongs to a particular browser. Restore
     /// that app to the foreground instead of opening a generic player shortcut.
     public func launch(_ state: MediaState) {
+        allowAutomationPrompt()
         if let identifier = state.originatingApplicationBundleIdentifier,
            let runningApp = NSWorkspace.shared.runningApplications.first(where: { $0.bundleIdentifier == identifier }) {
             runningApp.activate()
@@ -354,6 +394,11 @@ public final class MediaRemoteAdapterController: MediaControlling, MediaArtworkP
     private var wantsStreaming = true
     private var terminationObserver: NSObjectProtocol?
     private var restartPolicy = MediaHelperRestartPolicy()
+    /// The latest Music or Spotify session the stream carried. Those normally
+    /// belong to their own AppleScript controllers and are left out of `state`;
+    /// this copy only stands in while one of them is holding off the Automation
+    /// prompt (see `AppleScriptMediaController.awaitingAutomationConsent`).
+    private(set) var nativePlayerState: MediaState = .inactive
 
     public init() {
         scriptURL = Bundle.main.url(forResource: "mediaremote-adapter", withExtension: "pl")
@@ -529,6 +574,7 @@ public final class MediaRemoteAdapterController: MediaControlling, MediaArtworkP
             // needed to hand Music and Spotify to their own controllers below.
             guard payloadState.hasTrack else {
                 state = .inactive
+                nativePlayerState = .inactive
                 continue
             }
             let bundleIdentifier = payload.originatingBundleIdentifier
@@ -538,7 +584,11 @@ public final class MediaRemoteAdapterController: MediaControlling, MediaArtworkP
                 artworkCache.store(artwork, for: source)
                 if known != artwork { persistArtwork(artwork, for: source) }
             }
-            guard bundleIdentifier != "com.spotify.client", bundleIdentifier != "com.apple.Music" else { continue }
+            guard bundleIdentifier != "com.spotify.client", bundleIdentifier != "com.apple.Music" else {
+                nativePlayerState = payloadState
+                continue
+            }
+            nativePlayerState = .inactive
             state = payloadState
         }
     }
@@ -609,6 +659,20 @@ public final class AppleScriptMediaController: MediaControlling, MediaErrorRepor
     private let session: URLSession
     private let refreshPolicy: MediaRefreshPolicy
     private var lastPolledAt: Date?
+
+    /// Set once the user reaches for media (see
+    /// `MediaCapabilityService.allowAutomationPrompt`) or presses a player
+    /// control. Until then a player macOS has not yet asked about is not sent
+    /// a single Apple event, so a first launch with Spotify or Music open does
+    /// not raise the Automation dialog over the intro.
+    static var mayAskForAutomation = false
+    /// True while this player is open, macOS would have to ask the user before
+    /// NotchFlow may script it, and the user has not reached for media yet.
+    /// The system now-playing stream stands in meanwhile.
+    public private(set) var awaitingAutomationConsent = false
+    /// The answer is on record (granted or refused), so TCC need not be asked
+    /// again on every poll.
+    private var automationDecided = false
 
     public init(source: MediaSource, session: URLSession = .shared,
                 refreshPolicy: MediaRefreshPolicy = .init()) {
@@ -688,10 +752,28 @@ public final class AppleScriptMediaController: MediaControlling, MediaErrorRepor
             artwork = nil
             artworkTrack = nil
             lastPolledAt = nil
+            awaitingAutomationConsent = false
             // A quit player cannot still be refusing Automation; an error kept
             // from its last run would outlive the app it describes.
             mediaError = nil
             return state
+        }
+        if !automationDecided {
+            let bundleID = source.applicationBundleIdentifier ?? ""
+            // Asks TCC without ever showing a dialog; off the UI actor like
+            // every other Apple event this controller sends.
+            let permission = await Task.detached(priority: .utility) {
+                Self.automationPermission(bundleIdentifier: bundleID)
+            }.value
+            automationDecided = Self.isAutomationDecided(permission)
+            awaitingAutomationConsent = !Self.mayPoll(permission: permission,
+                                                      mayAsk: Self.mayAskForAutomation)
+            if awaitingAutomationConsent {
+                state = MediaState(source: source)
+                mediaError = nil
+                lastPolledAt = nil
+                return state
+            }
         }
         guard refreshPolicy.shouldPoll(lastState: state, lastPolledAt: lastPolledAt) else {
             return state
@@ -772,6 +854,9 @@ public final class AppleScriptMediaController: MediaControlling, MediaErrorRepor
     }
 
     public func perform(_ command: MediaCommand) async {
+        // Pressing a player control is the user reaching for media.
+        Self.mayAskForAutomation = true
+        awaitingAutomationConsent = false
         // A card can outlive its player by up to one poll. Pressing a control
         // on it must not reopen an app the user just quit; the card's open
         // action is the deliberate way to launch a player.
@@ -788,6 +873,34 @@ public final class AppleScriptMediaController: MediaControlling, MediaErrorRepor
         // A user action is the one situation in which an idle poll must not
         // wait for its backoff interval before the notch reflects the result.
         lastPolledAt = nil
+    }
+
+    /// Whether a poll may run, given TCC's answer for this player. Only an
+    /// undecided permission is held back, and only until the user reaches for
+    /// media; a granted or refused one polls as before (a refusal is what
+    /// surfaces the "Allow NotchFlow to control…" line).
+    nonisolated static func mayPoll(permission: OSStatus, mayAsk: Bool) -> Bool {
+        permission != OSStatus(errAEEventWouldRequireUserConsent) || mayAsk
+    }
+
+    /// Granted or refused: the answer is on record and does not change unless
+    /// the user goes to System Settings.
+    nonisolated static func isAutomationDecided(_ permission: OSStatus) -> Bool {
+        permission == noErr || permission == OSStatus(errAEEventNotPermitted)
+    }
+
+    /// TCC's Automation answer for the running player, never asking the user.
+    /// `procNotFound` when it quit in the meantime, which polls as usual (the
+    /// script's own `is running` guard then sends nothing).
+    nonisolated private static func automationPermission(bundleIdentifier: String) -> OSStatus {
+        guard let app = NSRunningApplication.runningApplications(withBundleIdentifier: bundleIdentifier).first else {
+            return OSStatus(procNotFound)
+        }
+        let target = NSAppleEventDescriptor(processIdentifier: app.processIdentifier)
+        return AEDeterminePermissionToAutomateTarget(target.aeDesc,
+                                                     AEEventClass(typeWildCard),
+                                                     AEEventID(typeWildCard),
+                                                     false)
     }
 
     nonisolated private static func playbackResult(_ source: String, playerName: String) -> PlaybackResult {

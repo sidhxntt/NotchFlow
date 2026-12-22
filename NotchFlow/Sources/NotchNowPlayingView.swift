@@ -29,6 +29,9 @@ struct NotchNowPlayingView: View {
         )
         .onDisappear { model.setPanelControlInteraction(false) }
         .task {
+            // The Media tab on screen is the user reaching for media: only now
+            // may a Music or Spotify poll raise macOS's Automation dialog.
+            capabilities.allowMediaAutomationPrompt()
             await capabilities.refresh()
         }
     }
