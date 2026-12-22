@@ -1624,18 +1624,36 @@ final class NotchModel: ObservableObject {
     /// means "the selected provider", which is every regenerate-with pick.
     var regenOverrideProvider: Provider?
 
+    /// The pinned backend each pinned answer ran on (a prompt shortcut's pin or a
+    /// "regenerate with" pick), keyed by answer turn id. Retry and Regenerate read
+    /// it so a pinned round re-runs on its pin. In memory only.
+    var roundPins: [UUID: ModelPin] = [:]
+
     /// Shared tail of retry/regenerate: drop the newest Q/A pair, lift the question
     /// back into the input, and re-run `submit()` so a fresh answer streams into a
     /// clean pair. No-op when there's no question to re-run. A non-nil `model` runs
     /// this one regeneration on that model only (XII-135).
+    ///
+    /// The re-run is the same question, so it keeps what the question carried:
+    /// its images, its hidden bubble (a prompt shortcut's envelope), the pinned
+    /// backend it ran on, and, for a thread's first question, the thread id, so
+    /// the round replaces its Recent row instead of adding a duplicate.
     func resubmitLastQuestion(model: String? = nil) {
         guard let lastUser = turns.last(where: { $0.role == "user" }) else { return }
         let question = lastUser.text
+        let previousAnswerID = turns.last?.role == "assistant" ? turns.last?.id : nil
         if turns.last?.role == "assistant" { turns.removeLast() }
         if turns.last?.role == "user" { turns.removeLast() }
-        regenOverrideModel = model
+        let previousPin = previousAnswerID.flatMap { roundPins.removeValue(forKey: $0) }
+        if let model {
+            // A "regenerate with" pick names one of the selected provider's models.
+            armModelPin(ModelPin(provider: APIKeyStore.selectedProvider, model: model))
+        } else {
+            armModelPin(previousPin)
+        }
+        askComposeImages = lastUser.imageFiles.compactMap { Self.historyImage(named: $0) }
         text = question
-        submit()
+        submit(hideUserBubble: lastUser.hidesUserBubble, keepThreadID: turns.isEmpty)
     }
 
     // MARK: - History images

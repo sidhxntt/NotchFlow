@@ -96,6 +96,8 @@ extension NotchModel {
                                   pin: ModelPin? = nil,
                                   origin: HistoryItem.Origin? = nil) -> UUID? {
         guard LicenseService.shared.state.allowsProductServices else { return nil }
+        // No Chat with Agentic mode off: start nothing, so no empty window opens.
+        guard NotchCapabilityStore.shared.agenticModeEnabled else { return nil }
         let instruction = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         let context = selectedText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !instruction.isEmpty else { return nil }
