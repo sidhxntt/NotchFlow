@@ -43,6 +43,7 @@
 		A100AA03 /* AgentModelContextWindow.swift in Sources */ = {isa = PBXBuildFile; fileRef = A100AA04 /* AgentModelContextWindow.swift */; };
 		A100AC01 /* AIActivityProjectContext.swift in Sources */ = {isa = PBXBuildFile; fileRef = A100AC02 /* AIActivityProjectContext.swift */; };
 		A100AC03 /* AgentSessionOrigin.swift in Sources */ = {isa = PBXBuildFile; fileRef = A100AC04 /* AgentSessionOrigin.swift */; };
+		A100AC0B /* LabelColumnWidths.swift in Sources */ = {isa = PBXBuildFile; fileRef = A100AC0C /* LabelColumnWidths.swift */; };
 		A100AC09 /* PickerShortcutTarget.swift in Sources */ = {isa = PBXBuildFile; fileRef = A100AC0A /* PickerShortcutTarget.swift */; };
 		A100AC07 /* AnswerShortcutPolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = A100AC08 /* AnswerShortcutPolicy.swift */; };
 		A100AC05 /* ComposePillFace.swift in Sources */ = {isa = PBXBuildFile; fileRef = A100AC06 /* ComposePillFace.swift */; };
@@ -278,6 +279,7 @@
 		A100AA04 /* AgentModelContextWindow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Capabilities/AgentModelContextWindow.swift; sourceTree = "<group>"; };
 		A100AC02 /* AIActivityProjectContext.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Capabilities/AIActivityProjectContext.swift; sourceTree = "<group>"; };
 		A100AC04 /* AgentSessionOrigin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Capabilities/AgentSessionOrigin.swift; sourceTree = "<group>"; };
+		A100AC0C /* LabelColumnWidths.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Capabilities/LabelColumnWidths.swift; sourceTree = "<group>"; };
 		A100AC0A /* PickerShortcutTarget.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Capabilities/PickerShortcutTarget.swift; sourceTree = "<group>"; };
 		A100AC08 /* AnswerShortcutPolicy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Capabilities/AnswerShortcutPolicy.swift; sourceTree = "<group>"; };
 		A100AC06 /* ComposePillFace.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Capabilities/ComposePillFace.swift; sourceTree = "<group>"; };
@@ -566,6 +568,7 @@
 				A100AA04 /* AgentModelContextWindow.swift */,
 				A100AC02 /* AIActivityProjectContext.swift */,
 				A100AC04 /* AgentSessionOrigin.swift */,
+				A100AC0C /* LabelColumnWidths.swift */,
 				A100AC0A /* PickerShortcutTarget.swift */,
 				A100AC08 /* AnswerShortcutPolicy.swift */,
 				A100AC06 /* ComposePillFace.swift */,
@@ -1053,6 +1056,7 @@
 				A100AA03 /* AgentModelContextWindow.swift in Sources */,
 				A100AC01 /* AIActivityProjectContext.swift in Sources */,
 				A100AC03 /* AgentSessionOrigin.swift in Sources */,
+				A100AC0B /* LabelColumnWidths.swift in Sources */,
 				A100AC09 /* PickerShortcutTarget.swift in Sources */,
 				A100AC07 /* AnswerShortcutPolicy.swift in Sources */,
 				A100AC05 /* ComposePillFace.swift in Sources */,

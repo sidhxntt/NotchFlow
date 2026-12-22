@@ -143,6 +143,7 @@ final class WhatsNewService: ObservableObject {
                 "Short agent sessions are read properly: a finished run shows Done with its real context instead of Working and then Closed, and their token usage reaches Stats. A run you started from the notch no longer shows up a second time after you open it.",
                 "⌘R regenerates an answer straight away, even while the follow-up field has the cursor, and keeps anything you had typed there. ⌘C copies the answer when the field is empty, and your own selection otherwise.",
                 "⌘⇧I opens a model picker wherever you are: the agent's model and effort in agent mode, recent models in Ask, and the full model list in Capture or on an answer.",
+                "Settings switches no longer cover their own labels after you move between pages.",
             ],
             others: [
                 "Settings → About links the Terms of Service, Acceptable Use and Pricing pages beside the Privacy Policy, shows the support address with a Copy button, and lists every third-party licence under Acknowledgements.",

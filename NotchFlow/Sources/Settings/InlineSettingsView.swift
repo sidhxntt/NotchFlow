@@ -368,12 +368,14 @@ struct InlineSettingsView: View {
     @State var recordingShortcut: EditableShortcut?
     @State var shortcutHints: [EditableShortcut: String] = [:]
 
-    /// The open pane's shared label column width (see `LabelColumnWidthKey`).
-    /// Zero means "not measured yet" — rows fall back to their own width for the
-    /// one frame before the measurement lands. Reset on every pane switch: each
-    /// category has its own set of labels, and General's longest must not stretch
-    /// Appearance's column.
-    @State var labelColumnWidth: CGFloat = 0
+    /// Each pane's label column width (see `LabelColumnWidthKey`), keyed by the
+    /// pane that measured it, so General's longest label never stretches
+    /// Appearance's column and Agent's shorter one never squeezes Media's.
+    @State var labelColumnWidths = LabelColumnWidths()
+
+    /// The open pane's column, or 0 before its labels have been measured, when
+    /// rows fall back to their own width for one frame.
+    var labelColumnWidth: CGFloat { labelColumnWidths.width(for: section.rawValue) ?? 0 }
 
     /// Whether the General pane's folded Advanced block is open.
     @State var advancedSectionOpen = false
@@ -629,9 +631,9 @@ struct InlineSettingsView: View {
     }
 
     struct LabelColumnWidthKey: PreferenceKey {
-        static let defaultValue: CGFloat = 0
-        static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
-            value = max(value, nextValue())
+        static let defaultValue = LabelColumnWidths()
+        static func reduce(value: inout LabelColumnWidths, nextValue: () -> LabelColumnWidths) {
+            value.merge(nextValue())
         }
     }
 
@@ -822,8 +824,9 @@ struct InlineSettingsView: View {
             .onPreferenceChange(PaneViewportHeightKey.self) { height in
                 if abs(height - paneViewportHeight) > 0.5 { paneViewportHeight = height }
             }
-            .onPreferenceChange(LabelColumnWidthKey.self) { width in
-                if abs(width - labelColumnWidth) > 0.5 { labelColumnWidth = width }
+            .onPreferenceChange(LabelColumnWidthKey.self) { measured in
+                let next = labelColumnWidths.adopting(measured)
+                if next != labelColumnWidths { labelColumnWidths = next }
             }
             .scrollIndicators(.never)
             // In the notch: one fixed height for every pane (see
@@ -875,10 +878,6 @@ struct InlineSettingsView: View {
             .onChange(of: section) {
                 paneScrolledOffTop = false
                 statsHover = nil
-                // The new pane measures its own longest label; keeping the old
-                // pane's number would indent the first frame by a width no row
-                // here asked for.
-                labelColumnWidth = 0
             }
         }
     }

@@ -84,7 +84,8 @@ extension InlineSettingsView {
         .background(
             GeometryReader { g in
                 Color.clear.preference(key: LabelColumnWidthKey.self,
-                                       value: aligned ? g.size.width : 0)
+                                       value: aligned ? LabelColumnWidths([section.rawValue: g.size.width])
+                                                      : LabelColumnWidths())
             }
         )
         // `nil` keeps the row at its own width until the first measurement.
