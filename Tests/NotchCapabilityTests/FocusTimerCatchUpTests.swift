@@ -30,6 +30,22 @@ final class FocusTimerCatchUpTests: XCTestCase {
         XCTAssertNil(store.transition, "a boundary hours ago is not announced")
     }
 
+    /// Before Start, and after a session ends, the readout shows the focus
+    /// block that Start would run, not 00:00.
+    func testAReadyTimerReadsTheChosenFocusDuration() {
+        let start = Date(timeIntervalSinceReferenceDate: 20_000_000)
+        let store = FocusTimerStore(defaults: makeDefaults(#function), now: start)
+        store.focusMinutes = 50
+        XCTAssertEqual(store.remaining(at: start), 50 * 60)
+
+        store.start(at: start)
+        XCTAssertEqual(store.remaining(at: start.addingTimeInterval(60)), 49 * 60)
+
+        store.refresh(at: start.addingTimeInterval(3 * 3600))
+        XCTAssertEqual(store.phase, .ready)
+        XCTAssertEqual(store.remaining(at: start.addingTimeInterval(3 * 3600)), 50 * 60)
+    }
+
     /// The same after a relaunch: the restored store reconciles in its init.
     func testARelaunchAfterTheBreakEndedRestoresAFinishedSession() {
         let defaults = makeDefaults(#function)
