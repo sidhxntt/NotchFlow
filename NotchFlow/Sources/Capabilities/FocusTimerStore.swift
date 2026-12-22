@@ -236,6 +236,16 @@ public final class FocusTimerStore: ObservableObject {
         return max(0, pausedSeconds ?? 0)
     }
 
+    /// The whole seconds the card's countdown shows: rounded up, the way a
+    /// countdown reads (a fresh 60-minute block shows 60:00, the last second
+    /// 00:01), and never more than the phase's own length. The card used to
+    /// truncate against a clock that only moved when its timer fired, so a
+    /// stale clock read past the block ("60:03" just after Start).
+    public func displaySeconds(at now: Date = .now) -> Int {
+        let total = duration(for: phase == .ready ? .focus : phase)
+        return Int(min(total, remaining(at: now)).rounded(.up))
+    }
+
     /// How far through the CURRENT phase the session is, 0…1 — the lap the
     /// resting notch's border traces, so one lap always means one phase.
     /// A paused session reads its frozen `pausedSeconds`, so the border holds

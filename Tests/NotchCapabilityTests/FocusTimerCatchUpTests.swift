@@ -46,6 +46,32 @@ final class FocusTimerCatchUpTests: XCTestCase {
         XCTAssertEqual(store.remaining(at: start.addingTimeInterval(3 * 3600)), 50 * 60)
     }
 
+    /// UAT-02: the card's countdown never reads past the block, even against a
+    /// clock older than the Start, and Pause and Resume show the same second.
+    func testTheCountdownNeverExceedsTheBlockAndHoldsAcrossPause() {
+        let start = Date(timeIntervalSinceReferenceDate: 20_000_000)
+        let store = FocusTimerStore(defaults: makeDefaults(#function), now: start)
+        store.focusMinutes = 60
+        store.start(at: start)
+
+        XCTAssertEqual(store.displaySeconds(at: start), 3600)
+        XCTAssertEqual(store.displaySeconds(at: start.addingTimeInterval(-3)), 3600,
+                       "a stale clock must not read 60:03")
+        XCTAssertEqual(store.displaySeconds(at: start.addingTimeInterval(0.2)), 3600)
+        XCTAssertEqual(store.displaySeconds(at: start.addingTimeInterval(1.2)), 3599)
+
+        let pausedAt = start.addingTimeInterval(4.4)
+        store.pause(at: pausedAt)
+        let paused = store.displaySeconds(at: pausedAt.addingTimeInterval(30))
+        XCTAssertEqual(paused, 3596)
+
+        let resumedAt = pausedAt.addingTimeInterval(60)
+        store.resume(at: resumedAt)
+        XCTAssertEqual(store.displaySeconds(at: resumedAt), paused)
+        XCTAssertEqual(store.displaySeconds(at: resumedAt.addingTimeInterval(-5)), 3600,
+                       "clamped to the block even for a clock from before Resume")
+    }
+
     /// The same after a relaunch: the restored store reconciles in its init.
     func testARelaunchAfterTheBreakEndedRestoresAFinishedSession() {
         let defaults = makeDefaults(#function)

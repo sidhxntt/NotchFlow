@@ -5,7 +5,10 @@ struct FocusTimerOverlayView: View {
     let close: () -> Void
     @State private var now = Date()
 
-    private let timer = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
+    /// Held in state so it survives parent redraws. As a plain `let`, every
+    /// redraw built a new publisher and `onReceive` resubscribed to it, so while
+    /// media or system activity kept the panel redrawing the ticks were lost.
+    @State private var timer = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
     // Flexible columns with square cells: the squares grow to consume the
     // tracker's width, so the gaps stay at the 3pt spacing on any panel width.
     private let columns = Array(repeating: GridItem(.flexible(minimum: 4), spacing: 3),
@@ -50,9 +53,14 @@ struct FocusTimerOverlayView: View {
                 VStack(alignment: .leading, spacing: 1) {
                     Text(store.phase == .break ? "Break" : "Focus timer")
                         .font(.sf(10, weight: .semibold)).foregroundStyle(Tokens.text3)
-                    Text(readout)
-                        .font(.system(size: 23, weight: .bold, design: .rounded).monospacedDigit())
-                        .foregroundStyle(Tokens.text1)
+                    // Its own clock: sampled twice a second and read at the
+                    // moment it draws, so a Start or Resume shows the true value
+                    // at once and a late tick cannot skip a second.
+                    TimelineView(.periodic(from: .now, by: 0.5)) { _ in
+                        Text(readout(at: .now))
+                            .font(.system(size: 23, weight: .bold, design: .rounded).monospacedDigit())
+                            .foregroundStyle(Tokens.text1)
+                    }
                 }
                 Spacer(minLength: 2)
                 // Padding and capsule INSIDE the label: applied outside the
@@ -154,8 +162,8 @@ struct FocusTimerOverlayView: View {
         PomodoroDurationPresets.contains(current, in: presets) ? presets : (presets + [current]).sorted()
     }
 
-    private var readout: String {
-        let seconds = Int(store.remaining(at: now))
+    private func readout(at date: Date) -> String {
+        let seconds = store.displaySeconds(at: date)
         return String(format: "%02d:%02d", seconds / 60, seconds % 60)
     }
 
