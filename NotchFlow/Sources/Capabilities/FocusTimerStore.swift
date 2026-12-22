@@ -264,6 +264,11 @@ public final class FocusTimerStore: ObservableObject {
         persist()
     }
 
+    /// The streak line under "Day streak": "1 focused day", "3 focused days".
+    public static func streakText(days: Int) -> String {
+        days == 1 ? "1 focused day" : "\(days) focused days"
+    }
+
     public func currentStreak(at now: Date = .now) -> Int {
         let today = calendar.startOfDay(for: now)
         var day: Date

@@ -91,7 +91,7 @@ struct FocusTimerOverlayView: View {
         VStack(alignment: .leading, spacing: 7) {
             Text("Day streak")
                 .font(.sf(12, weight: .bold)).foregroundStyle(Tokens.text1)
-            Text("\(store.currentStreak(at: now)) focused days")
+            Text(FocusTimerStore.streakText(days: store.currentStreak(at: now)))
                 .font(.sf(10.5, weight: .semibold)).foregroundStyle(Tokens.accent)
             LazyVGrid(columns: columns, alignment: .leading, spacing: 3) {
                 ForEach(trackerDays, id: \.self) { day in

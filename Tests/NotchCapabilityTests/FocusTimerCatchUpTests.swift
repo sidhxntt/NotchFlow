@@ -72,6 +72,13 @@ final class FocusTimerCatchUpTests: XCTestCase {
                        "clamped to the block even for a clock from before Resume")
     }
 
+    /// UAT-13: one day is singular.
+    func testTheStreakLineIsSingularForOneDay() {
+        XCTAssertEqual(FocusTimerStore.streakText(days: 1), "1 focused day")
+        XCTAssertEqual(FocusTimerStore.streakText(days: 0), "0 focused days")
+        XCTAssertEqual(FocusTimerStore.streakText(days: 3), "3 focused days")
+    }
+
     /// The same after a relaunch: the restored store reconciles in its init.
     func testARelaunchAfterTheBreakEndedRestoresAFinishedSession() {
         let defaults = makeDefaults(#function)
