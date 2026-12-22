@@ -47,8 +47,16 @@ struct ContentView: View {
                             capabilities.endIncomingFileDrag()
                             model.openPanel(on: metrics.displayID)
                             var shelfItems: [NotchShelfItem] = []
+                            // A folder starts an agent task only when one can
+                            // run: with agentic mode off or no agent CLI
+                            // installed, `enterAgentCompose` would drop it on
+                            // the floor, so it joins the File tray like any
+                            // other item instead.
+                            let agentTakesFolders = capabilities.agenticModeEnabled
+                                && !AgentEngine.available.isEmpty
                             for item in items {
-                                if let url = item.url,
+                                if agentTakesFolders,
+                                   let url = item.url,
                                    url.isFileURL,
                                    !capabilities.shouldAddToShelf(url: url, target: .chatNotch) {
                                     model.handleAgentFolderDrop(url)

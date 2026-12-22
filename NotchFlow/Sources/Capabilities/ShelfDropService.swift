@@ -297,12 +297,24 @@ public enum TemporaryShelfStorage {
     /// only takes the row away now and the file a while after.
     public static let removalGracePeriod: TimeInterval = 10 * 60
 
+    /// Deletes the staged file, then each folder above it inside the tray
+    /// folder that is left empty. Only empty folders go: a conversion of a
+    /// staged drop writes `<item>/converted/…`, and that output is a tray row
+    /// of its own that must outlive the original's removal. (An item folder
+    /// that ends up holding only outputs nobody references is caught by the
+    /// launch sweep.)
     public static func remove(_ url: URL, after delay: TimeInterval = removalGracePeriod) {
         guard isStaged(url) else { return }
-        let itemDirectory = url.deletingLastPathComponent()
+        let root = directory.resolvingSymlinksInPath().path
         let delete = {
-            try? FileManager.default.removeItem(at: url)
-            try? FileManager.default.removeItem(at: itemDirectory)
+            let fm = FileManager.default
+            try? fm.removeItem(at: url)
+            var folder = url.deletingLastPathComponent()
+            while folder.resolvingSymlinksInPath().path.hasPrefix(root + "/"),
+                  (try? fm.contentsOfDirectory(atPath: folder.path))?.isEmpty == true {
+                try? fm.removeItem(at: folder)
+                folder = folder.deletingLastPathComponent()
+            }
         }
         if delay <= 0 {
             delete()
@@ -334,7 +346,9 @@ public enum TemporaryShelfStorage {
         }
     }
 
-    static func isStaged(_ url: URL) -> Bool {
+    /// Whether `url` lives inside NotchFlow's own tray folder: a staged drop,
+    /// or a conversion output written beside one.
+    public static func isStaged(_ url: URL) -> Bool {
         url.resolvingSymlinksInPath().path.hasPrefix(directory.resolvingSymlinksInPath().path + "/")
     }
 }
