@@ -182,4 +182,31 @@ final class MediaPlayerScriptTests: XCTestCase {
         let script = AppleScriptMediaController.commandScript(for: .appleMusic, command: .setVolume(3))
         XCTAssertTrue(script.contains("set sound volume to 100"))
     }
+
+    // MARK: - First launch raises no Automation prompt (UTL-04)
+
+    private let wouldAsk = OSStatus(-1744)   // errAEEventWouldRequireUserConsent
+    private let refused = OSStatus(-1743)    // errAEEventNotPermitted
+    private let quit = OSStatus(-600)        // procNotFound
+
+    func testAnUndecidedPlayerIsNotPolledUntilTheUserReachesForMedia() {
+        XCTAssertFalse(AppleScriptMediaController.mayPoll(permission: wouldAsk, mayAsk: false),
+                       "polling would raise the Automation dialog at launch")
+        XCTAssertTrue(AppleScriptMediaController.mayPoll(permission: wouldAsk, mayAsk: true))
+    }
+
+    func testADecidedPlayerPollsAsBefore() {
+        for permission in [OSStatus(noErr), refused, quit] {
+            XCTAssertTrue(AppleScriptMediaController.mayPoll(permission: permission, mayAsk: false),
+                          "\(permission) asks nothing, so the poll runs")
+        }
+    }
+
+    func testOnlyAGrantOrARefusalIsOnRecord() {
+        XCTAssertTrue(AppleScriptMediaController.isAutomationDecided(OSStatus(noErr)))
+        XCTAssertTrue(AppleScriptMediaController.isAutomationDecided(refused))
+        XCTAssertFalse(AppleScriptMediaController.isAutomationDecided(wouldAsk))
+        XCTAssertFalse(AppleScriptMediaController.isAutomationDecided(quit),
+                       "a player that quit says nothing about the permission")
+    }
 }

@@ -47,9 +47,9 @@ Or hand it to **Claude Code / Codex**:
 
 Every new installation begins with a full **seven-day trial** (seven consecutive 24-hour periods from its first successful launch). When the trial ends, NotchFlow blocks every product feature until a valid license is activated.
 
-Choose **Buy License** in the blocked screen or the License section of Settings → About to purchase through Dodo Payments. Dodo Payments emails your license key after payment succeeds; enter that key in NotchFlow to activate this Mac. You can enter the same key again to restore a purchase on another permitted personal Mac.
+Choose **Buy License** in the blocked screen or the License section of Settings → About to purchase through Dodo Payments. Dodo Payments emails your license key after payment succeeds; enter that key in NotchFlow to activate this Mac. To move the license to another Mac, deactivate it in Settings → About on the old Mac and enter the same key on the new one.
 
-A valid paid NotchFlow license is **perpetual**: it keeps the product available forever and includes all future NotchFlow updates. It is not a subscription. NotchFlow has no separate product account; Dodo Payments, as merchant of record, processes the purchase and delivers the license key. Each license activates on one Mac at a time; deactivate it in Settings → About to move it to another Mac.
+A valid paid NotchFlow license is **perpetual**: it keeps the product available forever and includes all future NotchFlow updates. It is not a subscription. NotchFlow has no separate product account; Dodo Payments, as merchant of record, processes the purchase and delivers the license key. Each license activates NotchFlow on one Mac at a time.
 
 ## Ask, capture, or hand off
 
@@ -143,13 +143,21 @@ NotchFlow does not operate a user-data backend. AI prompts and deliberately adde
 
 **Why does NotchFlow ask for system permissions?**
 
-Each permission backs one feature, and macOS asks the first time you use it: Notes automation (filing notes into Apple Notes), System Events automation (starting the screen saver), Reminders, Calendar (upcoming events), notifications, Accessibility (selected-text context and the resting notch's call and notification cues), Location (the temperature under the clock), and the camera (the webcam preview). Settings → Global → System permissions shows the status of Reminders, Notes, notifications, Accessibility, and Location; the others are listed in System Settings → Privacy & Security.
+Each permission backs one feature, and macOS asks the first time you use it: Notes automation (filing notes into Apple Notes), Music and Spotify automation (the notch player, asked when you first open the Media tab or use its controls), System Events automation (starting the screen saver), Reminders, Calendar (upcoming events), notifications, Accessibility (selected-text context and the resting notch's call and notification cues), Location (the temperature under the clock), and the camera (the webcam preview). Settings → Global → System permissions shows the status of Reminders, Notes, notifications, Accessibility, and Location; the others are listed in System Settings → Privacy & Security.
 
 **How do I uninstall NotchFlow?**
 
 1. While NotchFlow is still installed, open Settings → Agent and choose **Remove terminal hooks** (with agentic mode off, the same button is on Settings → Global), so Claude Code and Codex stop calling NotchFlow's approval hook. If you hold a licence you want to use on another Mac, deactivate it in Settings → About.
 2. Quit NotchFlow and drag `NotchFlow.app` from `/Applications` to the Trash.
-3. To remove the data it keeps, run `./scripts/uninstall.sh` from this repository. On its own it only lists what it would remove; add `--delete` to remove it. That covers `~/Library/Application Support/NotchFlow` (history, attached images, agent run logs, File tray copies, diagnostics), `~/Library/Caches/com.notchflow.app`, the app's preferences, and its Keychain items (API keys, licence, trial). Older builds kept history in `~/Library/Application Support/Notch`; add `--include-legacy` to remove NotchFlow's files there too.
+3. To remove the data it keeps, download and run the uninstall script:
+
+   ```bash
+   curl -fsSLO https://raw.githubusercontent.com/sidhxntt/notchflow/main/scripts/uninstall.sh
+   bash uninstall.sh            # lists what it would remove
+   bash uninstall.sh --delete   # removes it
+   ```
+
+   That covers `~/Library/Application Support/NotchFlow` (history, attached images, agent run logs, File tray copies, diagnostics), `~/Library/Caches/com.notchflow.app`, the app's preferences, and its Keychain items (API keys, licence, trial). Older builds kept history in `~/Library/Application Support/Notch`; add `--include-legacy` to remove NotchFlow's files there too.
 4. If NotchFlow opened at login, remove it in System Settings → General → Login Items.
 
 ## Developers

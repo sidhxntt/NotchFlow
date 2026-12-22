@@ -742,7 +742,15 @@ extension InlineSettingsView {
         model.fullClose()
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.28) {
             NSApp.activate(ignoringOtherApps: true)
-            IntroAnimation.shared.play(on: screen) {
+            IntroAnimation.shared.play(on: screen, veiled: {
+                // As on first run (AppDelegate): an island left up behind the
+                // full-screen veil wedges AppKit's key window, and the prompt
+                // the replay lands on would open unfocused.
+                for case let panel as NotchPanel in NSApp.windows
+                where panel.screen?.displayID == screen.displayID {
+                    panel.orderOut(nil)
+                }
+            }) {
                 withAnimation(.spring(response: 0.46, dampingFraction: 0.78)) {
                     model.mode = .idle
                     model.openPanel(on: screen.displayID)

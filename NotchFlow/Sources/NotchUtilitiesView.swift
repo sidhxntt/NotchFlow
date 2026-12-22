@@ -59,13 +59,11 @@ struct NotchUtilitiesView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         // Only while this pane is on screen: weather nobody is looking at is a
-        // network request nobody asked for. The service itself no-ops when the
-        // reading is still fresh, so reopening the pane costs nothing.
-        .task { await utilities.refreshWeather() }
-        // The calendar too: the pane is where the list is looked at, so it is
-        // re-read each time the pane appears rather than trusted from launch.
-        // It is also the one place allowed to ask for Calendar access (UTL-04).
-        .task { await utilities.refreshCalendar(askIfNeeded: true) }
+        // network request nobody asked for, and the calendar is re-read each
+        // time the pane appears rather than trusted from launch. This is also the
+        // one place allowed to ask for Calendar and Location (UTL-04), one
+        // dialog per appearance (see `refreshForPane`).
+        .task { await utilities.refreshForPane() }
     }
 
     /// One calm line under the header — never a stale or half-empty list. The

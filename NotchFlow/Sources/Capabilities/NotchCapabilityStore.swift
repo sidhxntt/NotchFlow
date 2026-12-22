@@ -713,6 +713,11 @@ public final class NotchCapabilityStore: ObservableObject {
         connectedAudioDevice = accessorySettler.device
     }
 
+    /// See `MediaCapabilityService.allowAutomationPrompt`.
+    public func allowMediaAutomationPrompt() {
+        mediaService.allowAutomationPrompt()
+    }
+
     public func performMedia(_ command: MediaCommand) async {
         await mediaService.perform(command)
         media = mediaService.state

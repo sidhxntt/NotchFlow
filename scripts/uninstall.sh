@@ -12,8 +12,9 @@
 #   Keychain, service com.notchflow.app.secure  API keys, licence, trial start
 #
 # It never edits ~/.claude/settings.json or ~/.codex/hooks.json. Remove the
-# terminal hooks from inside the app first (Settings, "Remove terminal hooks"),
-# while it is still installed; this script only warns if entries remain.
+# terminal hooks from inside the app first (Settings → Agent, or Settings →
+# Global in Generic mode: "Remove terminal hooks"), while it is still
+# installed; this script only warns if entries remain.
 #
 # ~/Library/Application Support/Notch is where older NotchFlow builds kept
 # history. Another app built on the same upstream project can use that folder
@@ -87,7 +88,7 @@ info "Keychain: every generic password with service ${KEYCHAIN_SERVICES[*]}"
 
 for hooks in "$HOME_DIR/.claude/settings.json" "$HOME_DIR/.codex/hooks.json"; do
   if [ -f "$hooks" ] && grep -qi 'notchflow' "$hooks"; then
-    warn "$hooks still mentions NotchFlow. Remove the hooks in NotchFlow Settings (\"Remove terminal hooks\") before deleting the app, or edit the file by hand."
+    warn "$hooks still mentions NotchFlow. Remove the hooks in NotchFlow Settings → Agent, or Settings → Global in Generic mode (\"Remove terminal hooks\"), before deleting the app, or edit the file by hand."
   fi
 done
 warn "If NotchFlow opens at login, also remove it in System Settings → General → Login Items."
@@ -104,10 +105,15 @@ if [ "$ASSUME_YES" -ne 1 ]; then
   case "$answer" in y|Y|yes|YES) ;; *) echo "Nothing removed."; exit 0 ;; esac
 fi
 
-for p in "${paths[@]}"; do
-  rm -rf -- "$p"
-  echo "removed $p"
-done
+# Guarded: on macOS's bash 3.2, expanding an empty array under `set -u` is a
+# fatal "unbound variable", which stopped --delete before it reached the
+# preferences and the Keychain whenever no folders were left to remove.
+if [ "${#paths[@]}" -gt 0 ]; then
+  for p in "${paths[@]}"; do
+    rm -rf -- "$p"
+    echo "removed $p"
+  done
+fi
 if [ "$INCLUDE_LEGACY" -eq 1 ] && [ -d "$LEGACY" ] && [ -z "$(ls -A "$LEGACY")" ]; then
   rmdir "$LEGACY" && echo "removed empty $LEGACY"
 fi

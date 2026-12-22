@@ -289,6 +289,9 @@ extension NotchBody {
     private var setupModelRow: some View {
         Button {
             withAnimation(.spring(response: 0.42, dampingFraction: 0.78)) {
+                // The provider and key live on the Chat page; without this the
+                // pane opens on whichever page was used last.
+                model.settingsSection = "Model"
                 model.openSettings()
             }
         } label: {
@@ -367,6 +370,7 @@ extension NotchBody {
         Button {
             withAnimation(.spring(response: 0.42, dampingFraction: 0.78)) {
                 if askError.needsSetup {
+                    model.settingsSection = "Model"
                     model.openSettings()
                 } else {
                     model.retryLastAsk()
