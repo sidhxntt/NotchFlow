@@ -32,6 +32,7 @@ extension QuickNoteStore {
 struct QuickNoteOverlayView: View {
     @ObservedObject var store: QuickNoteStore
     let close: () -> Void
+    @FocusState private var editorFocused: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
@@ -49,6 +50,7 @@ struct QuickNoteOverlayView: View {
                 .accessibilityLabel("Close Quick Note")
             }
             TextEditor(text: $store.draft)
+                .focused($editorFocused)
                 .font(.sf(12, weight: .regular))
                 .scrollContentBackground(.hidden)
                 .padding(6)
@@ -77,6 +79,9 @@ struct QuickNoteOverlayView: View {
         }
         .padding(11)
         .background(Color.white.opacity(0.065), in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+        // The cursor starts in the editor like the other cards' fields, on the
+        // next run-loop turn so a card it replaces has let go of the keyboard.
+        .onAppear { DispatchQueue.main.async { editorFocused = true } }
         // Closing the card or folding the panel is the end of the thought: file
         // it now instead of waiting out the autosave pause.
         .onDisappear { store.flushPendingSave() }

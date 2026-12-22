@@ -42,7 +42,10 @@ struct CalculatorOverlayView: View {
         }
         .padding(11)
         .background(Color.white.opacity(0.065), in: RoundedRectangle(cornerRadius: 13, style: .continuous))
-        .onAppear { fieldFocused = true }
+        // On the next run-loop turn: set during the appear, the focus is lost
+        // when this card replaces another card's field (UAT-10), because that
+        // field has not let go of the keyboard yet.
+        .onAppear { DispatchQueue.main.async { fieldFocused = true } }
     }
 
     // MARK: - Header

@@ -48,6 +48,7 @@ All notable user-facing changes to NotchFlow are documented here.
 - ⌘⇧I opens a model picker wherever you are: the agent's model and effort in agent mode, recent models in Ask, and the full model list in Capture or on an answer.
 - Settings switches no longer cover their own labels after you move between pages.
 - Quick reminder says Saved after a save, until you start typing the next one.
+- Calculator, Converter, Quick reminder and Quick note open with the cursor in their field, including when you switch from another card.
 
 ### Other
 
