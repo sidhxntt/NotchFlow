@@ -357,7 +357,7 @@ extension InlineSettingsView {
         VStack(alignment: .leading, spacing: 6) {
             settingRow(label: L("general.selectionContext"),
                        info: L("general.selectionContext.hint")) {
-                Toggle("", isOn: Binding(
+                Toggle(L("general.selectionContext"), isOn: Binding(
                     get: { model.selectionContextEnabled },
                     set: { Haptics.levelChange(); model.selectionContextEnabled = $0 }
                 ))
@@ -403,7 +403,7 @@ extension InlineSettingsView {
         settingRow(label: L("appearance.liveActivity"),
                    info: L("appearance.liveActivity.hint"),
                    aligned: true) {
-            Toggle("", isOn: Binding(
+            Toggle(L("appearance.liveActivity"), isOn: Binding(
                 get: { model.liveActivityEnabled },
                 set: { Haptics.levelChange(); model.liveActivityEnabled = $0 }
             ))
@@ -422,7 +422,7 @@ extension InlineSettingsView {
         settingRow(label: L("appearance.handwritten"),
                    info: L("appearance.handwritten.hint"),
                    aligned: true) {
-            Toggle("", isOn: Binding(
+            Toggle(L("appearance.handwritten"), isOn: Binding(
                 get: { model.handwrittenAnswers },
                 set: { Haptics.levelChange(); model.handwrittenAnswers = $0 }
             ))

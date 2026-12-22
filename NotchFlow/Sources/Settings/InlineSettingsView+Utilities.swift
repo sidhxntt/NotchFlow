@@ -18,7 +18,7 @@ extension InlineSettingsView {
         settingRow(label: "Agentic mode",
                    // SET-07: say where past conversations go while it is off.
                    info: "Show Chat and Agent alongside Media and Utilities. When it is off, past conversations stay in History, in the menu bar menu.") {
-            Toggle("", isOn: agenticModeBinding)
+            Toggle("Agentic mode", isOn: agenticModeBinding)
                 .labelsHidden()
                 .toggleStyle(.switch)
                 .controlSize(.mini)
@@ -95,7 +95,7 @@ extension InlineSettingsView {
             settingRow(label: "Show in closed notch",
                        info: "Let a playing track show beside the closed notch. Off keeps media in the opened notch's Media tab.",
                        aligned: true) {
-                Toggle("", isOn: Binding(
+                Toggle("Show in closed notch", isOn: Binding(
                     get: { mediaInClosedNotch },
                     set: {
                         Haptics.levelChange()
@@ -290,7 +290,7 @@ extension InlineSettingsView {
         SettingsLocalState(UserDefaults.standard.object(forKey: CalculatorPreferences.showsKeypadKey) as? Bool ?? true) { shows in
             settingRow(label: "Keypad",
                        info: "Show the tap keypad beside the display. With it off the Calculator is just the field: type a sum and press Return.") {
-                Toggle("", isOn: Binding(
+                Toggle("Keypad", isOn: Binding(
                     get: { shows.wrappedValue },
                     set: {
                         Haptics.levelChange()
@@ -312,7 +312,7 @@ extension InlineSettingsView {
         SettingsLocalState(CalculatorTapeSettingsState.current) { tape in
             settingRow(label: "Keep a tape",
                        info: "Return or = saves the last \(CalculatorHistory.limit) results on this Mac so you can tap one to reuse it.") {
-                Toggle("", isOn: Binding(
+                Toggle("Keep a tape", isOn: Binding(
                     get: { tape.wrappedValue.enabled },
                     set: {
                         Haptics.levelChange()

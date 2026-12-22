@@ -331,7 +331,7 @@ extension InlineSettingsView {
     /// again to confirm") lives in the ⓘ beside the title.
     var copySenseRow: some View {
         settingRow(label: L("general.copySense"), info: L("general.copySense.hint")) {
-            Toggle("", isOn: Binding(
+            Toggle(L("general.copySense"), isOn: Binding(
                 get: { model.copySenseEnabled },
                 set: { Haptics.levelChange(); model.copySenseEnabled = $0 }
             ))
@@ -347,7 +347,7 @@ extension InlineSettingsView {
     /// user to restore later from Utilities.
     var clipboardHistoryRow: some View {
         settingRow(label: "Clipboard history", info: "Keep recent copied text, files, and images while NotchFlow runs. Pinned text is also saved on this Mac, so it stays after a restart. Nothing is uploaded.") {
-            Toggle("", isOn: Binding(
+            Toggle("Clipboard history", isOn: Binding(
                 get: { clipboardHistory.isEnabled },
                 set: { Haptics.levelChange(); clipboardHistory.isEnabled = $0 }
             ))
