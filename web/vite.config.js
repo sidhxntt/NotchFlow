@@ -5,7 +5,7 @@ import { sitePages } from './scripts/site-pages.mjs'
 
 // The reading pages beside the landing page. Each is `<name>/index.html`, built
 // by Vite like the landing page, so they share its fonts and base path.
-const pages = ['privacy', 'help', 'changelog']
+const pages = ['privacy', 'help', 'changelog', 'pricing', 'terms', 'acceptable-use']
 
 // https://vite.dev/config/
 // GitHub Pages serves `<name>/index.html` at `/<name>/`. Vite's dev and preview

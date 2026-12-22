@@ -70,7 +70,7 @@ import GlassSlide from "./GlassSlide";
 type Drawing = "tray" | "playing" | "calendar" | "pomodoro" | "utilities";
 type Step = { title: string; text: string; view?: Drawing };
 type Stat = { value: number; decimals?: number; suffix?: string; label: string };
-type Links = { github: string; privacy: string; changelog: string; help: string };
+type Links = { github: string; privacy: string; changelog: string; help: string; pricing: string; terms: string; acceptableUse: string };
 
 export type AskelProps = {
   brand?: string;
@@ -106,7 +106,10 @@ export type AskelProps = {
 
 /* ------------------------------------------------------------------ content */
 const REPO = "https://github.com/sidhxntt/notchflow";
-const LINKS: Links = { github: REPO, privacy: "privacy/", changelog: "changelog/", help: "help/" };
+const LINKS: Links = {
+  github: REPO, privacy: "privacy/", changelog: "changelog/", help: "help/",
+  pricing: "pricing/", terms: "terms/", acceptableUse: "acceptable-use/",
+};
 const EXT = { target: "_blank", rel: "noreferrer" } as const;
 
 /* the features index; every drawing is an example, with made-up files, shows and events */
@@ -783,7 +786,7 @@ export default function Askel({
               <a href="#how">How it works</a>
               <a href="#features">Features</a>
               <a href="#agents">Agents</a>
-              <a href="#pricing">Pricing</a>
+              <a href={L.pricing}>Pricing</a>
               <a href={L.changelog}>Changelog</a>
               <a href={L.help}>Help</a>
             </nav>
@@ -1264,6 +1267,11 @@ export default function Askel({
             <div className="ask-endcard ask-rv" style={{ "--d": 1 } as CSSProperties}>
               <GlassSlide marks={PRICE.map(([n]) => n)} slides={PRICE.map(([, label]) => label)} autoplay={autoplay} sound={sound} />
             </div>
+            {/* the price in words, always visible: the slides above rotate */}
+            <p className="ask-price ask-rv" style={{ "--d": 2 } as CSSProperties}>
+              <b>$9.99 USD, paid once</b> after a free 7-day trial. All updates included, 1 Mac, 14-day refund.{" "}
+              <a href={L.pricing}>See pricing</a>
+            </p>
             <div className="ask-endctas ask-rv" style={{ "--d": 2 } as CSSProperties}>
               <button type="button" className="ask-pill ask-pill-w ask-pill-l" onClick={() => press("start")}>
                 {cta}
@@ -1281,9 +1289,12 @@ export default function Askel({
               <Mark className="ask-fmark" src={logo} /> {brand}
             </span>
             <nav aria-label="Footer">
-              <a href={L.privacy}>Privacy</a>
+              <a href={L.pricing}>Pricing</a>
               <a href={L.help}>Help</a>
               <a href={L.changelog}>Changelog</a>
+              <a href={L.terms}>Terms</a>
+              <a href={L.acceptableUse}>Acceptable Use</a>
+              <a href={L.privacy}>Privacy</a>
               <a href={L.github} {...EXT}>GitHub</a>
             </nav>
             <span className="ask-fcopy">&copy; 2026 {brand}</span>
@@ -1756,6 +1767,9 @@ const CSS = `
 .ask-endctas .ask-pill-o{color:#2f4257;box-shadow:inset 0 0 0 1px rgba(47,66,87,.6)}
 .ask-endctas .ask-pill-o:hover{color:#1d2b3a;box-shadow:inset 0 0 0 1px rgba(29,43,58,.85)}
 .ask-endcard{width:370px;margin-top:2.8cqi;zoom:1.15}
+.ask-price{margin:1.6cqi auto 0;max-width:min(92%,44em);font-size:max(13px,.9cqi);line-height:1.5;color:#2f4257;text-align:center;text-wrap:balance}
+.ask-price b{font-weight:600;color:#1d2b3a}
+.ask-price a{color:#1d2b3a;text-decoration:underline;text-underline-offset:3px;white-space:nowrap}
 @container ask (min-width: 1500px){.ask-endcard{zoom:1.4}}
 @container ask (max-width: 640px){.ask-endcard{zoom:1}}
 @container ask (max-width: 456px){.ask-endcard{zoom:.94}}
@@ -1888,7 +1902,8 @@ const CSS = `
   .ask-endimg{left:-90%;width:280%;bottom:0}
   .ask-foot{left:5cqi;right:5cqi;bottom:4cqi;font-size:3cqi;flex-wrap:wrap;gap:1cqi 3cqi}
   .ask-fcopy{display:none}
-  .ask-foot nav{gap:4.4cqi}
+  .ask-foot nav{flex-wrap:wrap;gap:1.6cqi 4.4cqi}
+  .ask-foot nav a{white-space:nowrap}
   .ask-fmark{width:4cqi}
   .ask-fmark.ask-logo{width:6.6cqi;margin:-1.2cqi -.8cqi -1.2cqi -1.6cqi}
 }

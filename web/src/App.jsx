@@ -64,7 +64,10 @@ export default function App() {
       tour={false}
       sound={false}
       logo={baseAsset('icon.png')}
-      links={{ privacy: baseAsset('privacy/'), help: baseAsset('help/'), changelog: baseAsset('changelog/') }}
+      links={{
+        privacy: baseAsset('privacy/'), help: baseAsset('help/'), changelog: baseAsset('changelog/'),
+        pricing: baseAsset('pricing/'), terms: baseAsset('terms/'), acceptableUse: baseAsset('acceptable-use/'),
+      }}
       hills={picture('hills')}
       front={picture('front')}
       ridge={picture('ridge')}

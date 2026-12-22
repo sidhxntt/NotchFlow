@@ -1,6 +1,6 @@
 # NotchFlow Privacy Policy
 
-Effective date: 2026-11-22
+Effective date: 2026-12-22
 
 <!--
 Deployment requirement: this file is the source for the public policy published at
@@ -23,6 +23,8 @@ how to remove it.
 - **Keys in the Keychain.** API keys and your license are stored in the macOS Keychain.
 - **No tracking.** No analytics, advertising or tracking code in the app.
 - **You decide for agents.** NotchFlow never approves an agent's request on your behalf.
+  With Respect auto mode on, an agent you put in its own auto mode decides as it
+  would without NotchFlow.
 
 ## Data stored on your Mac
 
@@ -87,7 +89,9 @@ are.
 - **Claude Code:** one `PermissionRequest` entry in `~/.claude/settings.json`,
   and the script `~/.claude/notchflow/notchflow-hook.py`. The first change keeps
   a copy of your original file as `settings.notchflow-backup.json`, and a
-  settings file that cannot be read is never rewritten.
+  settings file that cannot be read is never rewritten. NotchFlow also removes a
+  `PreToolUse` entry that versions before 1.6 added, which sent every command of
+  every session to the notch.
 
 The hooks pass the session ID, working folder, tool name and the command or
 file path in question to NotchFlow over a local socket on your Mac. Nothing
@@ -96,6 +100,13 @@ asks in the terminal as usual. To stop this entirely, choose Settings → Agent 
 Remove terminal hooks. It removes NotchFlow's entries and scripts and leaves
 every other hook as it was. Do this before deleting the app: moving NotchFlow to
 the Trash cannot clean up files in another tool's folder.
+
+With Settings → Agent → Respect auto mode on (the default), NotchFlow does not
+answer for a session that its CLI is set to decide itself, such as Claude Code
+in auto mode or Codex with auto-review: the hook ends without an answer and the
+CLI's own reviewer decides. To tell, NotchFlow reads the session's permission
+mode from the hook, and for Codex the session's approval setting from its local
+transcript. Nothing about this leaves your Mac.
 
 ## Permissions
 
@@ -143,6 +154,12 @@ includes future NotchFlow updates. An already activated license may remain
 available while offline; validation is retried when a network connection is
 available so a refunded, disabled or deactivated license can be reflected.
 
+Licenses are sold for $9.99 USD, once, through Dodo Payments, the merchant of
+record. A purchase can be refunded within 14 days. Prices, what a license
+includes and the refund terms are on the Pricing page
+(<https://sidhxntt.github.io/NotchFlow/pricing/>) and in the Terms of Service
+(<https://sidhxntt.github.io/NotchFlow/terms/>).
+
 ## Retention and deletion
 
 Local history is kept until you delete individual items or use the app's Clear
@@ -163,9 +180,14 @@ service.
 
 ## Support and changes
 
-For a privacy question or help with deletion, open a support request at
+NotchFlow is made by Siddhant Gupta. For a privacy question or help with
+deletion, email <siddhantg2002@gmail.com> or open a support request at
 <https://github.com/sidhxntt/NotchFlow/issues>. Do not post API keys, license
 keys, payment details or private prompt content in a public issue.
+
+Use of NotchFlow is also covered by the Terms of Service
+(<https://sidhxntt.github.io/NotchFlow/terms/>) and the Acceptable Use Policy
+(<https://sidhxntt.github.io/NotchFlow/acceptable-use/>).
 
 We will update this policy before a material change to the app's data
 practices. The effective date at the top identifies the current version, and

@@ -72,7 +72,10 @@ export function renderChangelog(md) {
       </article>`).join('\n')
 }
 
-const pages = [['help', 'Help'], ['changelog', 'Changelog'], ['privacy', 'Privacy']]
+const pages = [
+  ['pricing', 'Pricing'], ['help', 'Help'], ['changelog', 'Changelog'],
+  ['terms', 'Terms'], ['acceptable-use', 'Acceptable Use'], ['privacy', 'Privacy'],
+]
 
 // Every secondary page sits one folder below the site root, so `../` reaches
 // the landing page at any base path (`/` locally, `/NotchFlow/` on Pages).
@@ -84,7 +87,7 @@ function nav(current) {
         <a href="../#how">How it works</a>
         <a href="../#features">Features</a>
         <a href="../#agents">Agents</a>
-        <a href="../#pricing">Pricing</a>
+        ${link('pricing', 'Pricing')}
         ${link('changelog', 'Changelog')}
         ${link('help', 'Help')}
       </nav>
