@@ -138,6 +138,7 @@ final class WhatsNewService: ObservableObject {
                 "NotchFlow no longer asks for access to Music or Spotify before you use media.",
                 "Codex tasks no longer hang when Codex asks to use an MCP tool.",
                 "Settings say what each switch really does, saved API keys can be removed, and the keyboard shortcut and terminal hooks stay reachable in Generic mode.",
+                "In agent mode the prompt says Agent and names the engine, and shows the project folder, model and effort before you press Return. Click the folder to change it, or the pill to go back to Ask.",
             ],
             others: [
                 "Settings → About links the Terms of Service, Acceptable Use and Pricing pages beside the Privacy Policy, shows the support address with a Copy button, and lists every third-party licence under Acknowledgements.",

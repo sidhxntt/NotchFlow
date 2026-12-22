@@ -47,12 +47,9 @@ struct BucketTogglePill: View {
         wordPad + iconSlot + labelBoxWidth(title, spelled: spelled) + wordTrailPad
     }
 
-    /// Where Enter sends the line right now, as far as the Ask half is concerned.
-    /// An armed Agent bucket owns the line, so this half shows the face you'd get
-    /// BACK by tapping it — the pinned mode, which is exactly what leaving the
-    /// bucket restores (`setAgentBucket(false)`). It used to hard-code Ask, so a
-    /// pinned Capture turned back into a speech bubble the moment Agent was armed
-    /// and the half advertised a destination that tapping it wouldn't give you.
+    /// Where Enter sends the line when no agent is armed: Ask, or Capture's
+    /// note/reminder. While an agent is armed this is the face the pill's way
+    /// out returns to (`setAgentBucket(false)` restores the pinned mode).
     static func destination(_ model: NotchModel) -> NotchModel.Panel {
         model.agentComposeActive ? (NotchModel.storedSubmitMode ?? .chat)
                                  : model.effectiveSubmitPanel
@@ -60,40 +57,69 @@ struct BucketTogglePill: View {
 
     private var destination: NotchModel.Panel { Self.destination(model) }
 
-    /// The Ask half's word — the destination *spelled out*: "Ask",
-    /// "Capture · Note", "Capture · Reminder · Daily". This is the panel's one
+    /// The face the pill shows. An armed agent owns the line, so the pill says
+    /// Agent and names the engine; it used to keep the Ask or Capture face it
+    /// would return to, which read "Ask" (or "Capture Codex") in agent mode.
+    private var face: ComposePillFace {
+        ComposePillFace.resolve(agentArmed: model.agentComposeActive,
+                                engine: model.agentArmedEngine.displayName,
+                                captureDestination: destination != .chat)
+    }
+
+    /// The pill's word — the destination *spelled out*: "Ask",
+    /// "Capture · Reminder · Daily", "Agent · Codex". This is the panel's one
     /// place where the routing shows itself; there is no ghost trailing the caret
     /// any more. Capture's two leaves share the noun and differ only in the dimmer
     /// suffix, so the pair reads as one destination with two landing places rather
     /// than two modes to pick between.
-    static func askWord(_ model: NotchModel) -> String {
-        switch destination(model) {
-        case .chat:              return L("hint.ask")
-        case .note, .reminder:   return L("hint.capture") + model.submitLabelSuffix
+    private var word: String {
+        switch face {
+        case .ask:                return L("hint.ask")
+        case .capture:            return L("hint.capture") + model.submitLabelSuffix
+        case .agent(let engine):  return L("hint.agent") + " · " + engine
         }
     }
 
-    private var askWord: String { Self.askWord(model) }
-
-    /// …and its mark: bubble for Ask, one pencil for both faces of Capture. The
-    /// bell used to sit on Remind, and a second mark is exactly what made the two
-    /// look like separate modes — whether it rings is the suffix's job to say, not
-    /// a different icon's.
-    private var askMark: LucideIcons.Mark {
-        switch destination {
-        case .chat:              return LucideIcons.messageCircle
-        case .note, .reminder:   return LucideIcons.pencilLine
+    /// …and its mark: bubble for Ask, one pencil for both faces of Capture, the
+    /// code bracket for Agent. The bell used to sit on Remind, and a second mark
+    /// is exactly what made the two look like separate modes — whether it rings
+    /// is the suffix's job to say, not a different icon's.
+    private var mark: LucideIcons.Mark {
+        switch face {
+        case .ask:      return LucideIcons.messageCircle
+        case .capture:  return LucideIcons.pencilLine
+        case .agent:    return LucideIcons.codeXml
         }
+    }
+
+    /// What a roll is keyed on: the face category, so changing only the
+    /// recurrence suffix or the engine cross-fades the word instead of rolling it.
+    private var swapKey: String {
+        switch face {
+        case .ask:     return "ask"
+        case .capture: return "capture"
+        case .agent:   return "agent"
+        }
+    }
+
+    private var tint: Color {
+        if case .agent = face { return Tokens.agentTint }
+        return destination.intentTint
     }
 
     var body: some View {
-        let ask = askWord
-        // `swapKey` is the destination CATEGORY, not the word: it rolls between
-        // Ask and Capture faces without turning the chat composer into an Agent
-        // mode selector.
-        BucketWord(title: ask, icon: askMark, active: true,
-                   swapKey: destination == .reminder ? .note : destination) {
-            model.toggleSubmitPanel()
+        let ask = word
+        BucketWord(title: ask, icon: mark, active: true, swapKey: swapKey) {
+            // In agent mode the pill is the way out: Tab is inert there
+            // (`toggleSubmitPanel` returns early), so it leaves the bucket and
+            // lands back on the pinned Ask or Capture face.
+            if model.agentComposeActive {
+                withAnimation(.spring(response: 0.34, dampingFraction: 0.82)) {
+                    model.setAgentBucket(false)
+                }
+            } else {
+                model.toggleSubmitPanel()
+            }
         }
         // Horizontal only (the words still stretch to the pill's 30pt height):
         // pins the row to exactly the width `wordWidth` computes, so a parent that
@@ -132,7 +158,7 @@ struct BucketTogglePill: View {
         // The glass takes the destination's colour, so Capture ambers the capsule
         // the way the ghost tints its word.
         .glassCapsule(in: Capsule(), brighter: false,
-                      tint: destination.intentTint)
+                      tint: tint)
         // Fast and all but critically damped. A 30pt switch is not a panel: the
         // old 0.34/0.82 took ~300ms and arrived with a visible bounce, where the
         // tab bar this is modelled on settles a comparable move in ~175ms flat.
@@ -169,7 +195,7 @@ private struct BucketWord: View {
     /// `title` so the bell doesn't somersault when only the recurrence suffix
     /// changes; that edit stays a quiet cross-fade inside the word (see
     /// `contentTransition` below).
-    var swapKey: NotchModel.Panel?
+    var swapKey: String?
     var action: () -> Void
 
     @State private var hovering = false
