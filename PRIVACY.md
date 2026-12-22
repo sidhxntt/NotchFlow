@@ -158,7 +158,9 @@ Licenses are sold for $9.99 USD, once, through Dodo Payments, the merchant of
 record. A purchase can be refunded within 14 days. Prices, what a license
 includes and the refund terms are on the Pricing page
 (<https://sidhxntt.github.io/NotchFlow/pricing/>) and in the Terms of Service
-(<https://sidhxntt.github.io/NotchFlow/terms/>).
+(<https://sidhxntt.github.io/NotchFlow/terms/>). NotchFlow 1.5 and earlier sold
+and checked licenses through Lemon Squeezy instead, which received the same
+license data in the same way.
 
 ## Retention and deletion
 
