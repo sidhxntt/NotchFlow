@@ -377,7 +377,8 @@ final class AgentSessionActivityStore: ObservableObject {
     private nonisolated static func importRecentCodexUsage(now: Date) async {
         let root = FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent(".codex/sessions", isDirectory: true)
-        let oldest = now.addingTimeInterval(-8 * 24 * 60 * 60)
+        // The meter's own cutoff, so an event this offers is one it still keeps.
+        let oldest = TokenUsageHorizon.oldestCountable(now: now)
         for file in recentCodexFiles(root, since: oldest, now: now).sorted(by: { $0.modifiedAt > $1.modifiedAt }) {
             let url = file.url
             // Two bounds, both load-bearing on a long-lived session.
@@ -395,13 +396,28 @@ final class AgentSessionActivityStore: ObservableObject {
             // changed, so the mtime check above can never skip it. Only events
             // newer than the newest one already taken from this file are worth
             // offering to the ledger.
-            let alreadyImportedThrough = importedCodexUsageThrough(url)
+            let sessionID = url.deletingPathExtension().lastPathComponent
+            // The persisted through-date, or — when it is missing (first run
+            // after an update, or the defaults write was lost) — the newest
+            // event the meter already counted from this session under any
+            // identifier, so a changed identifier scheme can't count it again.
+            let alreadyImportedThrough = max(
+                importedCodexUsageThrough(url),
+                TokenMeter.shared.newestCountedDate(identifierPrefix: "codex:\(sessionID):") ?? .distantPast)
                 // `session_meta` is the rollout's first line, which a tail read
                 // of a long rollout does not reach; the facts read the head.
                 let facts = codexFacts(url, modifiedAt: file.fileModifiedAt)
-                // Only sessions someone worked in, in a folder of their own.
-                if let facts, facts.background || !AgentSessionOrigin.isUserFolder(facts.cwd) { continue }
-                let sessionID = url.deletingPathExtension().lastPathComponent
+                // Only sessions someone worked in, in a folder of their own —
+                // which includes the `codex exec` agents NotchFlow launched
+                // itself, though the roster leaves those out (see
+                // `AgentSessionOrigin.countsCodexUsage`).
+                if let facts {
+                    let launched = TokenMeter.shared.isNotchFlowCodexSession(facts.identity.id)
+                        || TokenMeter.shared.isNotchFlowCodexSession(facts.identity.parentID)
+                    guard AgentSessionOrigin.countsCodexUsage(background: facts.background,
+                                                              launchedByNotchFlow: launched,
+                                                              cwd: facts.cwd) else { continue }
+                }
                 let project = projectKey(for: facts?.cwd) ?? lines(data).first(where: { $0["type"] as? String == "session_meta" })
                     .flatMap { $0["payload"] as? [String: Any] }
                     .flatMap { projectKey(for: string($0["cwd"])) }
@@ -431,7 +447,7 @@ final class AgentSessionActivityStore: ObservableObject {
     private nonisolated static func importRecentClaudeUsage(now: Date) async {
         let root = FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent(".claude/projects", isDirectory: true)
-        let oldest = now.addingTimeInterval(-8 * 24 * 60 * 60)
+        let oldest = TokenUsageHorizon.oldestCountable(now: now)
         guard let files = FileManager.default.enumerator(at: root,
             includingPropertiesForKeys: [.contentModificationDateKey, .isRegularFileKey],
             options: [.skipsHiddenFiles]) else { return }
@@ -541,7 +557,17 @@ final class AgentSessionActivityStore: ObservableObject {
     /// The newest event timestamp already taken from this rollout. Everything at
     /// or before it is in the ledger under an identifier the ledger would only
     /// deduplicate, so re-offering it is pure cost.
-    private nonisolated(unsafe) static var importedCodexUsageThroughDate: [String: Date] = [:]
+    ///
+    /// Persisted: kept in memory only, every relaunch re-read each rollout's
+    /// tail and re-offered every event in it, leaving the identifiers as the
+    /// only thing between those events and the total. Entries are dropped once
+    /// their date is past the identifier retention window, when nothing that
+    /// old can be offered anyway.
+    private nonisolated(unsafe) static var importedCodexUsageThroughDate: [String: Date] = {
+        let stored = UserDefaults.standard.dictionary(forKey: codexImportedThroughKey) as? [String: Double] ?? [:]
+        return stored.mapValues { Date(timeIntervalSince1970: $0) }
+    }()
+    private nonisolated static let codexImportedThroughKey = "stats.tokens.codexImportedThrough.v1"
 
     private nonisolated static func importedCodexUsageThrough(_ url: URL) -> Date {
         codexFactsLock.lock(); defer { codexFactsLock.unlock() }
@@ -549,8 +575,17 @@ final class AgentSessionActivityStore: ObservableObject {
     }
 
     private nonisolated static func noteCodexUsageImported(_ url: URL, through date: Date) {
-        codexFactsLock.lock(); defer { codexFactsLock.unlock() }
+        codexFactsLock.lock()
+        guard importedCodexUsageThroughDate[url.path] != date else {
+            codexFactsLock.unlock()
+            return
+        }
         importedCodexUsageThroughDate[url.path] = date
+        let oldest = Date().addingTimeInterval(-TokenUsageHorizon.identifierRetention)
+        importedCodexUsageThroughDate = importedCodexUsageThroughDate.filter { $0.value >= oldest }
+        let stored = importedCodexUsageThroughDate.mapValues(\.timeIntervalSince1970)
+        codexFactsLock.unlock()
+        UserDefaults.standard.set(stored, forKey: codexImportedThroughKey)
     }
 
     private nonisolated static func codexFacts(_ url: URL, modifiedAt: Date) -> CodexFileFacts? {

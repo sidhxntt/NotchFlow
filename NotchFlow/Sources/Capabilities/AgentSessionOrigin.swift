@@ -31,6 +31,20 @@ public enum AgentSessionOrigin {
         return originator?.lowercased() == "codex_exec"
     }
 
+    /// Whether a Codex rollout's usage belongs in Stats' token figure.
+    ///
+    /// The roster's rule, with one exemption that applies to usage only:
+    /// NotchFlow starts its own Codex agents with `codex exec`, so their
+    /// rollouts say `source: "exec"` like any script's. Those runs are the
+    /// user's work, and the rollout is the one place their usage is recorded
+    /// (the run's stream reports session totals, which a resumed round would
+    /// count again), so a session NotchFlow launched, or a sub-agent of one,
+    /// is counted while still staying out of the activity roster.
+    public static func countsCodexUsage(background: Bool, launchedByNotchFlow: Bool,
+                                        cwd: String?, home: String = NSHomeDirectory()) -> Bool {
+        (!background || launchedByNotchFlow) && isUserFolder(cwd, home: home)
+    }
+
     /// A folder on the user's machine they would call their own: not inside a
     /// hidden folder in their home (`~/.claude-mem`, `~/.codex`, `~/.cache`…,
     /// where tools keep their own working directories), and not a temporary

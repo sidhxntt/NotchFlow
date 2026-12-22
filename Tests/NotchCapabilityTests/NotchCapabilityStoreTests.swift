@@ -986,7 +986,9 @@ final class NotchCapabilityStoreTests: XCTestCase {
         let events = CodexTranscriptUsage.incrementalEvents(in: transcript, identifierPrefix: "rollout")
 
         XCTAssertEqual(events.count, 1)
-        XCTAssertEqual(events[0].id, "rollout:2")
+        // Timestamp (epoch ms) plus the cumulative totals: stable however much
+        // of the file was read.
+        XCTAssertEqual(events[0].id, "rollout:1788077100000-140-16")
         XCTAssertEqual(events[0].input, 40)
         XCTAssertEqual(events[0].output, 6)
     }

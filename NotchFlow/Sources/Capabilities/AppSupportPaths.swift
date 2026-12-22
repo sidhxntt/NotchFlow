@@ -61,8 +61,8 @@ public struct TokenLedger: Sendable {
         let handle = try FileHandle(forWritingTo: url)
         defer { try? handle.close() }
         try handle.seekToEnd()
-        handle.write(record)
-        handle.write(Data([0x0A]))
+        // One write, so a record and its commit newline land together.
+        handle.write(record + Data([0x0A]))
         try handle.synchronize()
     }
 
