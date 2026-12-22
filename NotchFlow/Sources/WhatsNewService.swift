@@ -115,6 +115,7 @@ final class WhatsNewService: ObservableObject {
             ],
             improvements: [
                 "AI activity counts each session once, shows the right provider's context, and leaves out background and plugin sessions you never worked in.",
+                "Stats count tokens accurately: Claude replies are counted once, Codex tasks you start from the notch are included, totals no longer creep up over time, and each message lands on the day you sent it.",
                 "Typing in Hindi or Hinglish is handled safely, and reminders understand kal, aaj and parso.",
                 "The calculator reads numbers the way people write them: grouping commas, percents and powers.",
                 "Pinned clipboard text now survives a restart.",
