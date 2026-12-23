@@ -356,7 +356,11 @@ public enum AgentSessionStatus: String, Equatable, Sendable {
     }
 
     public func resolved(terminal: AgentSessionTerminal?) -> AgentSessionStatus {
-        guard let terminal else { return self }
+        // A plan that was accepted and is now being carried out is work, not a
+        // finished plan: `planReady` is settled, so leaving it here made the
+        // implementing turn read Done. The completed check returns once the
+        // turn actually ends.
+        guard let terminal else { return self == .planReady ? .working : self }
         switch terminal {
         case .completed:
             return self == .planning || self == .planReady ? .planReady : .done
@@ -429,7 +433,10 @@ public enum AgentGoalStatus: Equatable, Sendable {
         case "active": self = .active
         case "complete", "completed": self = .completed
         case "paused": self = .paused
-        case "blocked": self = .blocked
+        // Codex stops a goal at a usage or token budget (`usageLimited`,
+        // `budgetLimited`): it cannot go on by itself, like a blocked goal.
+        case "blocked", "usagelimited", "budgetlimited", "usage_limited", "budget_limited":
+            self = .blocked
         default: return nil
         }
     }

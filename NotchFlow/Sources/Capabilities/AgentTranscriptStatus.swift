@@ -460,10 +460,52 @@ public enum CodexTranscriptStatus {
     /// whether a turn has *stalled* depends on how long ago that was. A scanner
     /// that re-reads a large rollout every half second only to re-derive the
     /// same two booleans is doing all of the work and none of the thinking.
+    ///
+    /// A `task_complete` carrying an `error` (`usage_limit_exceeded`, say) is a
+    /// turn that failed, not one that finished: it reads Closed, never a green
+    /// Done.
     public static func signals(in entries: [[String: Any]]) -> (completed: Bool, aborted: Bool) {
         let turn = activeTurn(in: entries)
-        return (completed: turn.contains { event($0, is: "task_complete") },
-                aborted: turn.contains { event($0, is: "turn_aborted") })
+        let completions = turn.filter { event($0, is: "task_complete") }
+        let failed = completions.contains { failedCompletion($0) }
+        return (completed: completions.contains { !failedCompletion($0) },
+                aborted: failed || turn.contains { event($0, is: "turn_aborted") })
+    }
+
+    private static func failedCompletion(_ item: [String: Any]) -> Bool {
+        guard let payload = item["payload"] as? [String: Any], let error = payload["error"] else { return false }
+        return !(error is NSNull)
+    }
+
+    /// The session is waiting on the user's answer: the newest turn called
+    /// `request_user_input` and no `function_call_output` with that `call_id`
+    /// has come back. Codex persists neither the request event nor a hook for
+    /// it, so this is the only witness.
+    public static func awaitsAnswer(in entries: [[String: Any]]) -> Bool {
+        var pending = Set<String>()
+        for item in activeTurn(in: entries) where item["type"] as? String == "response_item" {
+            guard let payload = item["payload"] as? [String: Any],
+                  let callID = nonEmpty(payload["call_id"]) else { continue }
+            switch payload["type"] as? String {
+            case "function_call" where payload["name"] as? String == "request_user_input":
+                pending.insert(callID)
+            case "function_call_output":
+                pending.remove(callID)
+            default:
+                continue
+            }
+        }
+        return !pending.isEmpty
+    }
+
+    /// Whether the newest turn runs with no approvals at all
+    /// (`approval_policy: never`, which `--yolo` and full-auto `exec` use).
+    public static func neverAsks(in entries: [[String: Any]]) -> Bool {
+        for item in entries.reversed() where item["type"] as? String == "turn_context" {
+            guard let payload = item["payload"] as? [String: Any] else { continue }
+            return payload["approval_policy"] as? String == "never"
+        }
+        return false
     }
 
     public static func terminal(in entries: [[String: Any]],
@@ -482,6 +524,7 @@ public enum CodexTranscriptStatus {
                   let collaboration = payload["collaboration_mode"] as? [String: Any] else { return nil }
             return collaboration["mode"] as? String
         }
+        if awaitsAnswer(in: entries) { return .question }
         if modes.last == "plan" { return .planning }
         if modes.last != nil, modes.dropLast().last == "plan" { return .planReady }
         return .working

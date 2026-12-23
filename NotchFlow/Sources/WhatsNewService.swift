@@ -150,6 +150,9 @@ final class WhatsNewService: ObservableObject {
                 "Dropping a folder while you write an agent task keeps you in agent mode and shows the new folder, instead of switching to the File tray.",
                 "Each row in the Agent tab keeps its session number while other runs start and finish.",
                 "VoiceOver names every switch in Settings.",
+                "A Claude Code session stays Working while its background agents or a workflow run, instead of showing Done as soon as it hands the work off.",
+                "A session carrying out a plan you accepted shows Working, not Done, until it finishes.",
+                "Codex sessions: a question waiting for your answer shows as a Question, a turn that hit its usage limit shows Closed instead of Done, a goal stopped at a limit no longer shows as just set, and sessions that never ask for approval show the Auto badge.",
             ],
             others: [
                 "Settings → About links the Terms of Service, Acceptable Use and Pricing pages beside the Privacy Policy, shows the support address with a Copy button, and lists every third-party licence under Acknowledgements.",

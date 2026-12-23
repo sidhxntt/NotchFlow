@@ -508,6 +508,11 @@ final class AgentSessionActivityStore: ObservableObject {
         let id: String; let parent: String?; let child: Bool
         /// An auto-review thread: kept in the hierarchy, left out of the badge.
         var reviewer = false
+        /// The turn facts the status came from, so it can be re-resolved once
+        /// the session's live children are known.
+        var activity: AgentSessionStatus = .working
+        var completed = false
+        var aborted = false
         let state: AgentSessionState
     }
     private struct CodexSessionSnapshot {
@@ -534,6 +539,15 @@ final class AgentSessionActivityStore: ObservableObject {
             var state = record.state
             state.subagentCount = hierarchy.activeSubagentCount(for: record.id,
                                                                 activeIDs: activeChildIDs)
+            // Children still working: the parent waiting on them (`wait_agent`
+            // is often silent for minutes) is not stalled, and a turn that
+            // ended while they run is not done.
+            if state.subagentCount > 0 {
+                state.status = record.activity
+                    .resolved(terminal: AgentSessionTerminal.inferred(
+                        completed: record.completed, aborted: record.aborted, inactiveFor: 0))
+                    .holdingOpen(activeSubagents: state.subagentCount)
+            }
             return state
         }
         return .init(sessions: sessions, hierarchy: hierarchy, transcriptsFound: files.count)
@@ -653,7 +667,8 @@ final class AgentSessionActivityStore: ObservableObject {
             cwd: string(meta["cwd"]),
             goal: CodexTranscriptStatus.goal(in: tailEntries),
             autoApprovals: AgentAutoModePolicy.isCodexAutoReview(
-                CodexTranscriptStatus.approvalsReviewer(in: tailEntries)),
+                CodexTranscriptStatus.approvalsReviewer(in: tailEntries))
+                || CodexTranscriptStatus.neverAsks(in: tailEntries),
             background: AgentSessionOrigin.isBackgroundCodex(source: meta["source"],
                                                              originator: string(meta["originator"])),
             launchedByNotchFlow: AgentSessionOrigin.isNotchFlowCodex(originator: string(meta["originator"])))
@@ -681,11 +696,14 @@ final class AgentSessionActivityStore: ObservableObject {
         // Only this part depends on the clock, so it is recomputed every tick
         // even on a cache hit: a turn that was working ten seconds ago may have
         // stalled since without the file changing at all.
+        // An open question is waiting on the user, not stalled: it never ages
+        // into Closed.
+        let idle = facts.activity == .question ? 0 : max(0, now.timeIntervalSince(modifiedAt))
         let resolvedStatus = facts.activity.resolved(terminal: AgentSessionTerminal.inferred(
-            completed: facts.completed, aborted: facts.aborted,
-            inactiveFor: max(0, now.timeIntervalSince(modifiedAt))))
+            completed: facts.completed, aborted: facts.aborted, inactiveFor: idle))
         return .init(id: id, parent: identity.parentID, child: identity.isSubagent,
                      reviewer: identity.isApprovalReviewer,
+                     activity: facts.activity, completed: facts.completed, aborted: facts.aborted,
                      state: .init(id: id, source: .codex, status: resolvedStatus,
                                   contextUsed: used,
                                   contextWindow: used.map { _ in
@@ -893,9 +911,12 @@ final class AgentSessionActivityStore: ObservableObject {
         // Launching background agents or a Workflow ends the root turn at once,
         // so its own transcript reads Done while they run. Hold it open until
         // they finish.
+        // While delegated work is live, the root's own silence is waiting, not
+        // a stall (a foreground agent call can run for many minutes).
+        let delegated = children + runningWorkflows
         let resolvedStatus = facts.reading
-            .resolved(inactiveFor: max(0, now.timeIntervalSince(modifiedAt)))
-            .holdingOpen(activeSubagents: children + runningWorkflows)
+            .resolved(inactiveFor: delegated > 0 ? 0 : max(0, now.timeIntervalSince(modifiedAt)))
+            .holdingOpen(activeSubagents: delegated)
         let workingDirectory = facts.workingDirectory
         let model = facts.model
         // A Claude transcript never records its window, so it is derived from
