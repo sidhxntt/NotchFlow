@@ -859,14 +859,43 @@ final class AgentSessionActivityStore: ObservableObject {
         let subdir = url.deletingLastPathComponent()
             .appendingPathComponent(url.deletingPathExtension().lastPathComponent, isDirectory: true)
             .appendingPathComponent("subagents", isDirectory: true)
-        let children = recentFiles(subdir, now: now, predicate: { _ in true })
-            .count { child in
-                guard let childFacts = claudeFacts(child.url, modifiedAt: child.fileModifiedAt) else { return false }
-                return !childFacts.reading
-                    .resolved(inactiveFor: max(0, now.timeIntervalSince(child.modifiedAt)))
-                    .isSettled
+        // "Still working" is read from the child's meta file first: a background
+        // agent waiting on a long command looks stalled to the transcript rule.
+        // Workflow agents sit one level deeper, in `subagents/workflows/wf_<id>/`,
+        // and end with their run's record in `<root>/workflows/wf_<id>.json`.
+        let runRecords = subdir.deletingLastPathComponent().appendingPathComponent("workflows", isDirectory: true)
+        let childFiles = recentFiles(subdir, now: now, predicate: { _ in true })
+        var runEnded: [String: Bool] = [:]
+        var newestRunWrite: [String: Date] = [:]
+        for child in childFiles {
+            guard let run = ClaudeSubagentActivity.workflowRunID(forTranscript: child.url) else { continue }
+            if runEnded[run] == nil {
+                runEnded[run] = FileManager.default.fileExists(
+                    atPath: runRecords.appendingPathComponent(run + ".json").path)
             }
-        let resolvedStatus = facts.reading.resolved(inactiveFor: max(0, now.timeIntervalSince(modifiedAt)))
+            newestRunWrite[run] = max(newestRunWrite[run] ?? .distantPast, child.modifiedAt)
+        }
+        let children = childFiles.count { child in
+            guard let childFacts = claudeFacts(child.url, modifiedAt: child.fileModifiedAt) else { return false }
+            let meta = (try? Data(contentsOf: ClaudeSubagentActivity.metaURL(forTranscript: child.url)))
+                .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+            let run = ClaudeSubagentActivity.workflowRunID(forTranscript: child.url)
+            return ClaudeSubagentActivity.isWorking(
+                meta: meta, reading: childFacts.reading,
+                inactiveFor: max(0, now.timeIntervalSince(child.modifiedAt)),
+                workflowRunEnded: run.flatMap { runEnded[$0] } ?? false)
+        }
+        let runningWorkflows = newestRunWrite.count { run, newest in
+            ClaudeSubagentActivity.workflowRunHoldsOpen(
+                recordExists: runEnded[run] ?? false,
+                newestAgentWriteAge: max(0, now.timeIntervalSince(newest)))
+        }
+        // Launching background agents or a Workflow ends the root turn at once,
+        // so its own transcript reads Done while they run. Hold it open until
+        // they finish.
+        let resolvedStatus = facts.reading
+            .resolved(inactiveFor: max(0, now.timeIntervalSince(modifiedAt)))
+            .holdingOpen(activeSubagents: children + runningWorkflows)
         let workingDirectory = facts.workingDirectory
         let model = facts.model
         // A Claude transcript never records its window, so it is derived from
@@ -878,6 +907,7 @@ final class AgentSessionActivityStore: ObservableObject {
         }
         return .init(id: id, source: .claude, status: resolvedStatus,
                      contextUsed: used, contextWindow: window, subagentCount: children,
+                     runningWorkflows: runningWorkflows,
                      projectName: projectName(for: workingDirectory), modelName: model,
                      workingDirectory: workingDirectory,
                      planSummary: facts.planSummary,

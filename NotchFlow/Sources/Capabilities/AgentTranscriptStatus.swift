@@ -277,6 +277,69 @@ public enum ClaudeTranscriptStatus {
 
 }
 
+/// Whether one Claude child agent (`<root>/subagents/agent-<id>.jsonl`) is
+/// still doing work its root session delegated.
+///
+/// Claude Code writes `agent-<id>.meta.json` beside each child and adds
+/// `"finished": true` to it once the agent is done. That is a better witness
+/// than the child's transcript: a background agent waiting on a long command,
+/// or on a background job of its own, goes quiet for many minutes, and the
+/// transcript stall rule would call it closed while it is still running.
+public enum ClaudeSubagentActivity {
+
+    /// How long an unfinished child may stay silent and still count. A CLI
+    /// killed mid-run never writes `finished`, so its children must not hold
+    /// the root session open past this.
+    public static let quietBackgroundLimit: TimeInterval = 60 * 60
+
+    public static func isWorking(meta: [String: Any]?, reading: AgentTranscriptReading,
+                                 inactiveFor idle: TimeInterval, workflowRunEnded: Bool = false) -> Bool {
+        // A Workflow's agents never get `finished`; their run's own record is
+        // what ends them (`workflowRunHoldsOpen`). Within a live run, the
+        // transcript decides, so a finished agent leaves the badge at once.
+        if isWorkflowAgent(meta) {
+            return !workflowRunEnded && !reading.resolved(inactiveFor: idle).isSettled
+        }
+        if meta?["finished"] as? Bool == true { return false }
+        // The user pressed escape inside the child: it is not coming back.
+        if reading.terminal == .interrupted { return false }
+        if !reading.resolved(inactiveFor: idle).isSettled { return true }
+        // The transcript reads settled (answered, or quiet past the stall
+        // bound), but the meta says the agent has not finished.
+        return meta != nil && idle < quietBackgroundLimit
+    }
+
+    /// The meta file Claude Code keeps beside a child transcript.
+    public static func metaURL(forTranscript url: URL) -> URL {
+        url.deletingPathExtension().appendingPathExtension("meta.json")
+    }
+
+    public static func isWorkflowAgent(_ meta: [String: Any]?) -> Bool {
+        meta?["inWorkflowRun"] as? Bool == true
+    }
+
+    /// A Workflow run in progress keeps its root session Working even while
+    /// none of its agents is writing (between phases, or every agent inside one
+    /// long command). Claude Code writes the run's record,
+    /// `<root>/workflows/wf_<id>.json`, only when the run ends — completed,
+    /// failed or killed — and its agents' transcripts live in
+    /// `<root>/subagents/workflows/wf_<id>/`. A run whose record never came
+    /// (the CLI was killed) stops counting after `quietBackgroundLimit`.
+    public static func workflowRunHoldsOpen(recordExists: Bool, newestAgentWriteAge: TimeInterval?) -> Bool {
+        guard !recordExists, let age = newestAgentWriteAge else { return false }
+        return age < quietBackgroundLimit
+    }
+
+    /// The run a workflow agent's transcript belongs to: the `wf_<id>` folder
+    /// it sits in under `subagents/workflows/`.
+    public static func workflowRunID(forTranscript url: URL) -> String? {
+        let run = url.deletingLastPathComponent()
+        guard run.deletingLastPathComponent().lastPathComponent == "workflows",
+              run.lastPathComponent.hasPrefix("wf_") else { return nil }
+        return run.lastPathComponent
+    }
+}
+
 /// Reads turn-terminal events out of a Codex rollout transcript.
 ///
 /// Codex nests both events one level down, inside an `event_msg` envelope:

@@ -346,6 +346,15 @@ public enum AgentSessionStatus: String, Equatable, Sendable {
     /// Turn terminal events override the provisional activity state. A completed
     /// plan retains its distinct completed-plan presentation; an aborted or
     /// stale uncompleted turn is explicitly shown as interrupted.
+    /// A session whose own turn ended while agents it delegated are still
+    /// running is not done: Claude Code ends the turn the moment it launches
+    /// background agents, and resumes when they report. Only an ordinary
+    /// completion is held open; a closed session or a finished plan keeps its
+    /// own presentation.
+    public func holdingOpen(activeSubagents: Int) -> AgentSessionStatus {
+        self == .done && activeSubagents > 0 ? .working : self
+    }
+
     public func resolved(terminal: AgentSessionTerminal?) -> AgentSessionStatus {
         guard let terminal else { return self }
         switch terminal {
@@ -732,6 +741,10 @@ public struct AgentSessionState: Equatable, Identifiable, Sendable {
     public var contextUsed: Int?
     public var contextWindow: Int?
     public var subagentCount: Int
+    /// Claude Workflow runs this session started that have not ended. Not part
+    /// of the badge (that counts agents), but the session is not done while
+    /// one runs.
+    public var runningWorkflows: Int
     /// The plan this session is presenting, when its transcript records one.
     /// Only the agent's own proposal — never the user's prompt.
     public var planSummary: String?
@@ -749,7 +762,8 @@ public struct AgentSessionState: Equatable, Identifiable, Sendable {
 
     public init(id: String, source: AgentApprovalSource, status: AgentSessionStatus,
                 contextUsed: Int? = nil, contextWindow: Int? = nil,
-                subagentCount: Int = 0, projectName: String? = nil, modelName: String? = nil,
+                subagentCount: Int = 0, runningWorkflows: Int = 0,
+                projectName: String? = nil, modelName: String? = nil,
                 workingDirectory: String? = nil, planSummary: String? = nil,
                 goal: AgentGoal? = nil, autoApprovals: Bool = false,
                 lastActivityAt: Date? = nil) {
@@ -760,6 +774,7 @@ public struct AgentSessionState: Equatable, Identifiable, Sendable {
         self.workingDirectory = workingDirectory
         self.contextUsed = contextUsed; self.contextWindow = contextWindow
         self.subagentCount = max(0, subagentCount)
+        self.runningWorkflows = max(0, runningWorkflows)
         self.planSummary = planSummary
         self.goal = goal
     }
@@ -813,6 +828,10 @@ public struct AgentSessionState: Equatable, Identifiable, Sendable {
             status = .planReady
             return
         }
+        // The Stop hook fires when the root turn ends, which it does as soon as
+        // background agents are launched. While any of them is still working
+        // the session is not done (`AgentSessionStatus.holdingOpen`).
+        if next == .done && subagentCount + runningWorkflows > 0 { return }
         // A completion marker is allowed to land. Whether it is still *timely*
         // is not this function's decision — `AgentSessionActivityStore` drops
         // markers a later scan has already superseded, so anything reaching
