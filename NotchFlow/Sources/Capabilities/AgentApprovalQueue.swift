@@ -744,6 +744,9 @@ public struct AgentSessionState: Equatable, Identifiable, Sendable {
     /// The complete workspace path is retained for identity reconciliation;
     /// the UI continues to show only `projectName`.
     public let workingDirectory: String?
+    /// The folder the session was started in, which names its project. The
+    /// working directory follows the agent's own `cd` and may be a subfolder.
+    public let launchDirectory: String?
     public var status: AgentSessionStatus
     public var contextUsed: Int?
     public var contextWindow: Int?
@@ -751,7 +754,7 @@ public struct AgentSessionState: Equatable, Identifiable, Sendable {
     /// Claude Workflow runs this session started that have not ended. Not part
     /// of the badge (that counts agents), but the session is not done while
     /// one runs.
-    public var runningWorkflows: Int
+    public var workflows: [ClaudeWorkflowRun]
     /// The plan this session is presenting, when its transcript records one.
     /// Only the agent's own proposal — never the user's prompt.
     public var planSummary: String?
@@ -769,9 +772,10 @@ public struct AgentSessionState: Equatable, Identifiable, Sendable {
 
     public init(id: String, source: AgentApprovalSource, status: AgentSessionStatus,
                 contextUsed: Int? = nil, contextWindow: Int? = nil,
-                subagentCount: Int = 0, runningWorkflows: Int = 0,
+                subagentCount: Int = 0, workflows: [ClaudeWorkflowRun] = [],
                 projectName: String? = nil, modelName: String? = nil,
-                workingDirectory: String? = nil, planSummary: String? = nil,
+                workingDirectory: String? = nil, launchDirectory: String? = nil,
+                planSummary: String? = nil,
                 goal: AgentGoal? = nil, autoApprovals: Bool = false,
                 lastActivityAt: Date? = nil) {
         self.id = id; self.source = source; self.status = status; self.projectName = projectName
@@ -779,9 +783,10 @@ public struct AgentSessionState: Equatable, Identifiable, Sendable {
         self.lastActivityAt = lastActivityAt
         self.modelName = modelName
         self.workingDirectory = workingDirectory
+        self.launchDirectory = launchDirectory ?? workingDirectory
         self.contextUsed = contextUsed; self.contextWindow = contextWindow
         self.subagentCount = max(0, subagentCount)
-        self.runningWorkflows = max(0, runningWorkflows)
+        self.workflows = workflows
         self.planSummary = planSummary
         self.goal = goal
     }
@@ -838,7 +843,7 @@ public struct AgentSessionState: Equatable, Identifiable, Sendable {
         // The Stop hook fires when the root turn ends, which it does as soon as
         // background agents are launched. While any of them is still working
         // the session is not done (`AgentSessionStatus.holdingOpen`).
-        if next == .done && subagentCount + runningWorkflows > 0 { return }
+        if next == .done && subagentCount + workflows.count > 0 { return }
         // A completion marker is allowed to land. Whether it is still *timely*
         // is not this function's decision — `AgentSessionActivityStore` drops
         // markers a later scan has already superseded, so anything reaching

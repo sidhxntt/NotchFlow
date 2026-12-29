@@ -10,7 +10,7 @@ import Foundation
 /// folds such a name into the one path that ends with it, and leaves it alone
 /// when there is no such path or more than one.
 public enum AIActivityProject {
-    public static let externalSessions = "External sessions"
+    public static let externalSessions = "No project"
 
     public static func display(_ project: String?) -> String {
         project ?? externalSessions
@@ -34,6 +34,35 @@ public enum AIActivityProject {
             }
         }
         return path
+    }
+
+    /// The folder a Claude session was started in, given any folder it was in.
+    ///
+    /// A transcript records the session's *current* folder on every line, and
+    /// that moves when the agent runs `cd`, so a session in NotchBrain showed
+    /// up as a project called "2026-12-20-answer-accuracy". The transcript
+    /// itself stays where it was created, under a folder named after the launch
+    /// folder with every character but ASCII letters and digits written as `-`.
+    /// That name cannot be decoded, but it can be compared with each folder
+    /// above the recorded one. Nil when none matches: the session had moved
+    /// outside its launch folder by then.
+    public static func launchFolder(claudeFolder: String, from path: String) -> String? {
+        guard path.hasPrefix("/") else { return nil }
+        var folder = (path as NSString).standardizingPath
+        while folder != "/" {
+            if claudeFolderName(for: folder) == claudeFolder { return folder }
+            folder = (folder as NSString).deletingLastPathComponent
+        }
+        return nil
+    }
+
+    private static func claudeFolderName(for path: String) -> String {
+        String(path.utf16.map { unit -> Character in
+            switch unit {
+            case 0x30...0x39, 0x41...0x5A, 0x61...0x7A: Character(UnicodeScalar(UInt8(unit)))
+            default: "-"
+            }
+        })
     }
 
     /// The main repository of a linked git worktree, read from the worktree's

@@ -653,6 +653,35 @@ func onlyUserFoldersCount() {
     #expect(!AgentSessionOrigin.isUserFolder("  ", home: home))
 }
 
+@Test("a Claude session someone started counts wherever it runs")
+func interactiveClaudeCountsInAnyFolder() {
+    let home = "/Users/someone"
+    let scratch = "/private/tmp/claude-501/-Users-someone-App/9460d1f3-6a6d-43e2-ae03-98283132c5e3/scratchpad/trial"
+    let hidden = "/Users/someone/.claude-mem/observer-sessions/-123"
+    #expect(AgentSessionOrigin.isUserClaude(entrypoint: "cli", cwd: scratch, home: home))
+    #expect(AgentSessionOrigin.isUserClaude(entrypoint: "cli", cwd: "/Users/someone/.dotfiles", home: home))
+    #expect(!AgentSessionOrigin.isUserClaude(entrypoint: "sdk-cli", cwd: scratch, home: home))
+    #expect(!AgentSessionOrigin.isUserClaude(entrypoint: "sdk-cli", cwd: hidden, home: home))
+    #expect(!AgentSessionOrigin.isUserClaude(entrypoint: "sdk-cli", cwd: "/Users/someone/App", home: home))
+    // No record of who started it: the folder decides, as before.
+    #expect(!AgentSessionOrigin.isUserClaude(entrypoint: nil, cwd: hidden, home: home))
+    #expect(!AgentSessionOrigin.isUserClaude(entrypoint: nil, cwd: scratch, home: home))
+    #expect(AgentSessionOrigin.isUserClaude(entrypoint: nil, cwd: "/Users/someone/App", home: home))
+    #expect(!AgentSessionOrigin.isUserClaude(entrypoint: "cli", cwd: nil, home: home))
+}
+
+@Test("a folder in a Claude session's scratchpad names the session that owns it")
+func scratchpadNamesItsOwner() {
+    let id = "9460d1f3-6a6d-43e2-ae03-98283132c5e3"
+    #expect(AgentSessionOrigin.scratchpadOwner(of: "/private/tmp/claude-501/-Users-someone-App/\(id)/scratchpad/trial/api")
+            == .init(projectFolder: "-Users-someone-App", sessionID: id))
+    #expect(AgentSessionOrigin.scratchpadOwner(of: "/tmp/claude-501/-Users-someone-App/\(id)/scratchpad")
+            == .init(projectFolder: "-Users-someone-App", sessionID: id))
+    #expect(AgentSessionOrigin.scratchpadOwner(of: "/private/tmp/claude-501/-Users-someone-App/\(id)/tasks") == nil)
+    #expect(AgentSessionOrigin.scratchpadOwner(of: "/private/tmp/claude-501/-Users-someone-App/notes/scratchpad") == nil)
+    #expect(AgentSessionOrigin.scratchpadOwner(of: "/Users/someone/scratchpad/App") == nil)
+}
+
 // MARK: - UAT-03: a short NotchFlow Codex run
 
 /// The records a two-second `run pwd` task wrote through Codex 0.179's

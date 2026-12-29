@@ -139,3 +139,66 @@ func transcriptSchemaDriftIsDiagnosed() {
     #expect(AgentTranscriptDiscovery.message(transcriptsFound: 4, recognizedSessions: 1) == nil)
     #expect(AgentTranscriptDiscovery.message(transcriptsFound: 0, recognizedSessions: 0) == nil)
 }
+
+/// Polls: file-system events arrive on their own schedule.
+private func eventually(_ condition: () -> Bool) async -> Bool {
+    for _ in 0..<60 {
+        if condition() { return true }
+        try? await Task.sleep(for: .milliseconds(100))
+    }
+    return condition()
+}
+
+@Test("the index notices new, changed, moved-in and deleted transcripts without a new walk")
+func indexFollowsFileSystemEvents() async throws {
+    let root = try makeTree()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let old = try write(root, day: "a", name: "old.jsonl", modifiedAt: Date().addingTimeInterval(-7200))
+    let index = AgentTranscriptIndex(root: root)
+    func names() -> [String] {
+        index.recent(since: Date().addingTimeInterval(-3600)).map { $0.url.lastPathComponent }.sorted()
+    }
+    #expect(names().isEmpty)
+
+    let new = try write(root, day: "b/deep", name: "new.jsonl", modifiedAt: Date())
+    _ = try write(root, day: "b", name: "notes.txt", modifiedAt: Date())
+    #expect(await eventually { names() == ["new.jsonl"] })
+
+    try Data("{}\n{}".utf8).write(to: old)
+    #expect(await eventually { names() == ["new.jsonl", "old.jsonl"] })
+
+    let outside = try makeTree()
+    defer { try? FileManager.default.removeItem(at: outside) }
+    _ = try write(outside, day: "c", name: "moved.jsonl", modifiedAt: Date())
+    try FileManager.default.moveItem(at: outside.appendingPathComponent("c"), to: root.appendingPathComponent("c"))
+    #expect(await eventually { names() == ["moved.jsonl", "new.jsonl", "old.jsonl"] })
+
+    try FileManager.default.removeItem(at: new)
+    #expect(await eventually { names() == ["moved.jsonl", "old.jsonl"] })
+}
+
+@Test("the index finds a CLI's folder created after it started")
+func indexWaitsForItsRoot() async throws {
+    let root = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("nf-late-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let index = AgentTranscriptIndex(root: root)
+    #expect(index.recent(since: .distantPast).isEmpty)
+    _ = try write(root, day: "a", name: "first.jsonl", modifiedAt: Date())
+    #expect(index.recent(since: .distantPast).count == 1)
+}
+
+@Test("a head read stops at its limit")
+func headReadIsBounded() throws {
+    let root = try makeTree()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let url = try write(root, day: "a", name: "x.jsonl", modifiedAt: Date(), contents: "0123456789")
+    #expect(AgentTranscriptFiles.read(url, limit: 4, tail: false) == Data("0123".utf8))
+    #expect(AgentTranscriptFiles.read(url, limit: 4, tail: true) == Data("6789".utf8))
+}
+
+@Test("a plugin's run is recognised from raw bytes, and quoted text does not match")
+func backgroundRunRecognisedWithoutParsing() {
+    #expect(AgentSessionOrigin.isBackgroundClaude(transcript: Data(#"{"type":"user","entrypoint":"sdk-cli"}"#.utf8)))
+    #expect(!AgentSessionOrigin.isBackgroundClaude(transcript: Data(#"{"text":"\"entrypoint\":\"sdk-cli\"","entrypoint":"cli"}"#.utf8)))
+    #expect(!AgentSessionOrigin.isBackgroundClaude(transcript: Data("{}".utf8)))
+}

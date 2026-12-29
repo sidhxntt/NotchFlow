@@ -277,6 +277,23 @@ final class TokenMeter: @unchecked Sendable {
         persist(appending: event, snapshot: savedEvents, compacted: compacted)
     }
 
+    /// Files every stored event of one session under `project`. An importer
+    /// calls it with the folder the session was started in, which moves events
+    /// recorded under a subfolder the session had stepped into at the time.
+    func assign(project: String, toEventsWithPrefix prefix: String) {
+        lock.lock()
+        var changed = false
+        for index in events.indices where events[index].project != project {
+            guard let identifier = events[index].identifier, identifier.hasPrefix(prefix) else { continue }
+            events[index].project = project
+            projectless.remove(identifier)
+            changed = true
+        }
+        let savedEvents = events
+        lock.unlock()
+        if changed { persist(events: savedEvents) }
+    }
+
     var reading: Reading {
         lock.lock(); defer { lock.unlock() }
         return Reading(total: total, since: since, sinceVersion: sinceVersion)

@@ -122,7 +122,86 @@ private func workflowMeta() -> [String: Any] {
 }
 
 @Test func stopHookDoneMarkerDoesNotSettleASessionWithARunningWorkflow() {
-    var state = AgentSessionState(id: "s1", source: .claude, status: .working, runningWorkflows: 1)
+    var state = AgentSessionState(id: "s1", source: .claude, status: .working,
+                                  workflows: [.init(id: "wf_1", name: nil, journal: .init())])
     state.apply(status: .done)
     #expect(state.status == .working)
+}
+
+/// The records Claude Code writes to `subagents/workflows/wf_<id>/journal.jsonl`,
+/// keys shortened and results dropped.
+private let journalLines = """
+{"type":"launched"}
+{"type":"started","key":"v2:1","agentId":"a1","label":"m1:foundation","phase":"Foundation"}
+{"type":"result","key":"v2:1","agentId":"a1","result":{"status":"complete"}}
+{"type":"started","key":"v2:2","agentId":"a2","label":"m2:batch","phase":"Build"}
+{"type":"started","key":"v2:3","agentId":"a3","label":"m3:simulator","phase":"Build"}
+{"type":"failed","key":"v2:2","agentId":"a2"}
+"""
+
+@Test func workflowPhaseCountsOnlyItsOwnAgents() {
+    let journal = ClaudeWorkflowJournal(data: Data(journalLines.utf8))
+    #expect(journal.runningCount == 1)
+    // Foundation's finished agent is not in Build's count; a failed one has ended.
+    #expect(journal.activePhases == [.init(title: "Build", running: 1, ended: 1)])
+}
+
+@Test func aStepRunningTenAgentsShowsTen() {
+    var lines = [#"{"type":"started","agentId":"f1","phase":"Foundation"}"#,
+                 #"{"type":"result","agentId":"f1"}"#]
+    lines += (1...10).map { #"{"type":"started","agentId":"b\#($0)","phase":"Build"}"# }
+    let plan = ["Foundation", "Build", "Integrate"]
+    func run() -> ClaudeWorkflowRun {
+        .init(id: "wf_1", name: "ship", plannedPhases: plan,
+              journal: .init(data: Data(lines.joined(separator: "\n").utf8)))
+    }
+    #expect(run().phaseLines == ["Step 2/3 Build · 10 running · 0/10 done"])
+    #expect(run().runningAgents == 10)
+    lines += (1...4).map { #"{"type":"result","agentId":"b\#($0)"}"# }
+    #expect(run().phaseLines == ["Step 2/3 Build · 6 running · 4/10 done"])
+    #expect(run().runningAgents == 6)
+    lines += (5...10).map { #"{"type":"result","agentId":"b\#($0)"}"# }
+    #expect(run().phaseLines == ["Step 2/3 Build · 10/10 done"]) // between steps
+    #expect(run().runningAgents == 0)
+}
+
+@Test func overlappingPhasesEachGetTheirOwnLine() {
+    let lines = journalLines + "\n" + #"{"type":"started","agentId":"r1","phase":"Review"}"#
+    let run = ClaudeWorkflowRun(id: "wf_1", name: "ship", plannedPhases: ["Foundation", "Build"],
+                                journal: .init(data: Data(lines.utf8)))
+    // Review is not in the plan, so it has no step number.
+    #expect(run.phaseLines == ["Step 2/2 Build · 1 running · 1/2 done", "Review · 1 running · 0/1 done"])
+    #expect(run.runningAgents == 2)
+}
+
+@Test func aRunWithNoAgentsYetIsJustItsName() {
+    #expect(ClaudeWorkflowRun(id: "wf_1", name: nil, journal: .init()).summary == "Workflow")
+}
+
+@Test func plannedPhasesAreReadFromTheScriptsMeta() {
+    let script = """
+    export const meta = {
+      name: 'ship', description: 'a [draft] plan',
+      phases: [
+        { title: 'Foundation', detail: 'title: not this [one]' },
+        { title: "Bob's build" },
+        { detail: 'x', title: 'Fix \\'em' },
+      ],
+    }
+    const x = [{ title: 'Other' }]
+    """
+    #expect(ClaudeWorkflowRun.plannedPhases(inScript: script) == ["Foundation", "Bob's build", "Fix 'em"])
+    #expect(ClaudeWorkflowRun.plannedPhases(inScript: "export const meta = { name: 'x' }") == [])
+}
+
+@Test func workflowNameComesFromItsSavedScript() {
+    let files = ["other-wf_111-aaa.js", "build-all-milestones-wf_385c82c4-ef1.js"]
+    #expect(ClaudeWorkflowRun.name(runID: "wf_385c82c4-ef1", scriptFiles: files) == "build-all-milestones")
+    #expect(ClaudeWorkflowRun.name(runID: "wf_999", scriptFiles: files) == nil)
+}
+
+@Test func theWorkflowJournalIsNotAnAgent() {
+    let run = URL(fileURLWithPath: "/p/-proj/abc/subagents/workflows/wf_1")
+    #expect(ClaudeSubagentActivity.agentID(forTranscript: run.appendingPathComponent("journal.jsonl")) == nil)
+    #expect(ClaudeSubagentActivity.agentID(forTranscript: run.appendingPathComponent("agent-a4e3.jsonl")) == "a4e3")
 }

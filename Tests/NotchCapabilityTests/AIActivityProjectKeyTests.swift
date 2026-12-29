@@ -28,6 +28,25 @@ final class AIActivityProjectKeyTests: XCTestCase {
         XCTAssertEqual(AIActivityProject.key(forWorkingDirectory: "/Users/a/NotchFlow"), "/Users/a/NotchFlow")
     }
 
+    func testASessionThatMovedIntoASubfolderKeepsTheFolderItWasStartedIn() {
+        XCTAssertEqual(AIActivityProject.launchFolder(claudeFolder: "-Users-a-Notch-Brain",
+                                                      from: "/Users/a/Notch Brain/.superpowers/sdd/2026-12-20-answer-accuracy"),
+                       "/Users/a/Notch Brain")
+        XCTAssertEqual(AIActivityProject.launchFolder(claudeFolder: "-Users-a-App", from: "/Users/a/App"), "/Users/a/App")
+        // Started in a subfolder on purpose: that subfolder is the project.
+        XCTAssertEqual(AIActivityProject.launchFolder(claudeFolder: "-Users-a-App-temp-my-app",
+                                                      from: "/Users/a/App/temp/my-app/frontend"),
+                       "/Users/a/App/temp/my-app")
+        XCTAssertEqual(AIActivityProject.launchFolder(claudeFolder: "-Users-a-App--claude-worktrees-x",
+                                                      from: "/Users/a/App/.claude/worktrees/x/cli"),
+                       "/Users/a/App/.claude/worktrees/x")
+    }
+
+    func testAFolderOutsideTheLaunchFolderDoesNotNameIt() {
+        XCTAssertNil(AIActivityProject.launchFolder(claudeFolder: "-Users-a-Portfolio", from: "/Users/a/NotchFlow/web"))
+        XCTAssertNil(AIActivityProject.launchFolder(claudeFolder: "-Users-a-App", from: ""))
+    }
+
     func testAWorktreeGitFileNamesItsRepository() {
         XCTAssertEqual(AIActivityProject.repositoryRoot(fromGitFile: "gitdir: /Users/a/repo/.git/worktrees/feature\n",
                                                         worktree: "/Users/a/elsewhere/feature"),

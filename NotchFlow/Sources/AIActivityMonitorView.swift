@@ -19,7 +19,7 @@ struct AIActivityMonitorView: View {
     private static let listHeight: CGFloat = 122
 
     var body: some View {
-        TimelineView(.periodic(from: .now, by: 0.5)) { _ in
+        TimelineView(.periodic(from: .now, by: 2)) { _ in
             let entries = projectEntries.filter { visibility.isVisible($0.id) }
             let selected = entries.first(where: { $0.id == selectedID }) ?? entries.first
             let selectedProvider = pickedProvider ?? selected.flatMap(Self.defaultProvider) ?? "Codex"
@@ -53,7 +53,7 @@ struct AIActivityMonitorView: View {
         // Usage recorded before background runs were filtered out still names
         // their folders (`~/.claude-mem/observer-sessions/-123`); those are
         // not the user's projects. Keys without a path (legacy bare names,
-        // "External sessions") are kept as they were.
+        // "No project") are kept as they were.
         let history = TokenMeter.shared.projectActivities().filter {
             !$0.project.contains("/") || AgentSessionOrigin.isUserFolder($0.project)
         }
@@ -78,7 +78,7 @@ struct AIActivityMonitorView: View {
             live[project] = list
         }
         for session in sessions.sessions {
-            add(AIActivityProject.display(AgentSessionActivityStore.projectKey(for: session.workingDirectory)),
+            add(AIActivityProject.display(AgentSessionActivityStore.projectKey(for: session.launchDirectory)),
                 .init(provider: Self.usageProvider(for: session.source.displayName), sessionID: session.id,
                       used: session.contextUsed, window: session.contextWindow,
                       lastActivityAt: session.lastActivityAt))
@@ -135,8 +135,12 @@ struct AIActivityMonitorView: View {
                                 Text(entry.providers.joined(separator: " · ")).font(.sf(9.5, weight: .medium)).foregroundStyle(Tokens.text3).lineLimit(1)
                             }
                             Spacer(minLength: 4)
-                            Text("\(entry.sessionCount) \(entry.sessionCount == 1 ? "session" : "sessions")")
-                                .font(.sf(9.5, weight: .semibold)).foregroundStyle(Tokens.text3).lineLimit(1)
+                            // Answers given in the notch itself count tokens
+                            // but have no session to count.
+                            if entry.sessionCount > 0 {
+                                Text("\(entry.sessionCount) \(entry.sessionCount == 1 ? "session" : "sessions")")
+                                    .font(.sf(9.5, weight: .semibold)).foregroundStyle(Tokens.text3).lineLimit(1)
+                            }
                         }
                         .padding(.vertical, 6).padding(.horizontal, 7)
                         .frame(maxWidth: .infinity, alignment: .leading)

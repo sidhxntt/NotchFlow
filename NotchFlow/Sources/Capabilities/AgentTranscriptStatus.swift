@@ -295,8 +295,9 @@ public enum ClaudeSubagentActivity {
     public static func isWorking(meta: [String: Any]?, reading: AgentTranscriptReading,
                                  inactiveFor idle: TimeInterval, workflowRunEnded: Bool = false) -> Bool {
         // A Workflow's agents never get `finished`; their run's own record is
-        // what ends them (`workflowRunHoldsOpen`). Within a live run, the
-        // transcript decides, so a finished agent leaves the badge at once.
+        // what ends them (`workflowRunHoldsOpen`). A live run is counted from
+        // its journal (`ClaudeWorkflowJournal`); this is the answer for a run
+        // that has none, where the transcript decides.
         if isWorkflowAgent(meta) {
             return !workflowRunEnded && !reading.resolved(inactiveFor: idle).isSettled
         }
@@ -312,6 +313,15 @@ public enum ClaudeSubagentActivity {
     /// The meta file Claude Code keeps beside a child transcript.
     public static func metaURL(forTranscript url: URL) -> URL {
         url.deletingPathExtension().appendingPathExtension("meta.json")
+    }
+
+    /// The id in an agent's transcript name (`agent-<id>.jsonl`). Nil for the
+    /// other file that shares the folder, a Workflow run's `journal.jsonl`,
+    /// which would otherwise be counted as one more working agent each time an
+    /// agent starts or ends.
+    public static func agentID(forTranscript url: URL) -> String? {
+        let name = url.deletingPathExtension().lastPathComponent
+        return name.hasPrefix("agent-") ? String(name.dropFirst("agent-".count)) : nil
     }
 
     public static func isWorkflowAgent(_ meta: [String: Any]?) -> Bool {
@@ -337,6 +347,134 @@ public enum ClaudeSubagentActivity {
         guard run.deletingLastPathComponent().lastPathComponent == "workflows",
               run.lastPathComponent.hasPrefix("wf_") else { return nil }
         return run.lastPathComponent
+    }
+}
+
+/// A Claude Workflow run's own log, `subagents/workflows/wf_<id>/journal.jsonl`:
+/// one `started` record per agent (with its phase), then a `result` or `failed`
+/// record when that agent ends.
+public struct ClaudeWorkflowJournal: Equatable, Sendable {
+    private var started: [(id: String, phase: String?)] = []
+    private var ended = Set<String>()
+
+    public init() {}
+
+    public init(data: Data) {
+        var seen = Set<String>()
+        for line in String(decoding: data, as: UTF8.self).split(separator: "\n") {
+            guard let item = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
+                  let id = item["agentId"] as? String else { continue }
+            switch item["type"] as? String {
+            case "started":
+                if seen.insert(id).inserted { started.append((id, item["phase"] as? String)) }
+            case "result", "failed":
+                ended.insert(id)
+            default: break
+            }
+        }
+    }
+
+    public struct Phase: Equatable, Sendable {
+        public let title: String?
+        public let running: Int
+        public let ended: Int
+        public var started: Int { running + ended }
+    }
+
+    /// Agents started and not yet ended, across the whole run.
+    public var runningCount: Int { started.count { !ended.contains($0.id) } }
+
+    /// The phases with an agent running, in the order they began. A script can
+    /// overlap phases, so there may be several. Between phases, when nothing is
+    /// running, the last one to start an agent.
+    public var activePhases: [Phase] {
+        var order: [String?] = []
+        var counts: [String?: (running: Int, ended: Int)] = [:]
+        for agent in started {
+            if counts[agent.phase] == nil { order.append(agent.phase); counts[agent.phase] = (0, 0) }
+            if ended.contains(agent.id) { counts[agent.phase]!.ended += 1 } else { counts[agent.phase]!.running += 1 }
+        }
+        let phases = order.map { Phase(title: $0, running: counts[$0]!.running, ended: counts[$0]!.ended) }
+        let active = phases.filter { $0.running > 0 }
+        if !active.isEmpty { return active }
+        guard let last = started.last?.phase else { return Array(phases.suffix(1)) }
+        return phases.filter { $0.title == last }
+    }
+
+    public static func == (a: Self, b: Self) -> Bool {
+        a.ended == b.ended && a.started.elementsEqual(b.started) { $0.id == $1.id && $0.phase == $1.phase }
+    }
+}
+
+/// One Workflow run in progress, as the session's row describes it.
+public struct ClaudeWorkflowRun: Equatable, Identifiable, Sendable {
+    public let id: String
+    public let name: String
+    /// One line per active phase, counting that phase's agents only:
+    /// "Step 2/3 Build · 4 running · 6/10 done".
+    public let phaseLines: [String]
+    /// This run's share of the session's sub-agent badge. The phase lines count
+    /// the same agents, so the two always agree.
+    public let runningAgents: Int
+
+    public init(id: String, name: String?, plannedPhases: [String] = [], journal: ClaudeWorkflowJournal) {
+        self.id = id
+        self.name = name ?? "Workflow"
+        runningAgents = journal.runningCount
+        phaseLines = journal.activePhases.map { phase in
+            var parts: [String] = []
+            if let title = phase.title, !title.isEmpty {
+                // A script may start a phase its plan does not list.
+                parts.append(plannedPhases.firstIndex(of: title)
+                    .map { "Step \($0 + 1)/\(plannedPhases.count) \(title)" } ?? title)
+            }
+            if phase.running > 0 { parts.append("\(phase.running) running") }
+            parts.append("\(phase.ended)/\(phase.started) done")
+            return parts.joined(separator: " · ")
+        }
+    }
+
+    public var summary: String { ([name] + phaseLines).joined(separator: ", ") }
+
+    /// The phase titles a script's `meta` declares, in order. `meta` must be a
+    /// plain literal, so its `phases` array can be read without running it.
+    public static func plannedPhases(inScript script: String) -> [String] {
+        guard let start = script.range(of: #"\bphases\s*:\s*\["#, options: .regularExpression) else { return [] }
+        var titles: [String] = []
+        var quote: Character?
+        var escaped = false
+        var text = ""
+        var key = ""
+        var depth = 1
+        for character in script[start.upperBound...] {
+            if let open = quote {
+                if escaped { text.append(character); escaped = false }
+                else if character == "\\" { escaped = true }
+                else if character == open {
+                    quote = nil
+                    if key.hasSuffix("title:") { titles.append(text) }
+                    key = ""
+                } else { text.append(character) }
+                continue
+            }
+            switch character {
+            case "'", "\"", "`": quote = character; text = ""
+            case "[": depth += 1
+            case "]":
+                depth -= 1
+                if depth == 0 { return titles }
+            case _ where character.isWhitespace: break
+            default: key.append(character)
+            }
+        }
+        return []
+    }
+
+    /// Claude Code saves a run's script as `workflows/scripts/<name>-wf_<id>.js`.
+    public static func name(runID: String, scriptFiles: [String]) -> String? {
+        let suffix = "-\(runID).js"
+        return scriptFiles.first { $0.hasSuffix(suffix) && $0.count > suffix.count }
+            .map { String($0.dropLast(suffix.count)) }
     }
 }
 

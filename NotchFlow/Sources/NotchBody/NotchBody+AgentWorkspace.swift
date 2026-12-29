@@ -704,6 +704,26 @@ extension NotchBody {
             .fixedSize(horizontal: true, vertical: false)
         }
 
+            if !session.workflows.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(session.workflows) { run in
+                        Label(run.name, systemImage: "arrow.triangle.branch")
+                            .font(.sf(10, weight: .medium))
+                            .foregroundStyle(Tokens.text2)
+                            .lineLimit(1)
+                        ForEach(Array(run.phaseLines.enumerated()), id: \.offset) { _, line in
+                            Text(line)
+                                .font(.sf(10, weight: .medium).monospacedDigit())
+                                .foregroundStyle(Tokens.text3)
+                                .lineLimit(1)
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                // Under the row's title, as `agentSessionPrompt` is.
+                .padding(.leading, 66)
+            }
+
             if let prompt = agentSessionPromptText(session, marker: marker) {
                 agentSessionPrompt(prompt, options: marker?.options ?? [])
             }
@@ -797,6 +817,7 @@ extension NotchBody {
         if session.autoApprovals {
             parts.append(session.source == .codex ? "Auto-review" : "Auto mode")
         }
+        parts += session.workflows.map { "Workflow \($0.summary)" }
         if let prompt = agentSessionPromptText(session, marker: marker) {
             parts.append(prompt)
         }

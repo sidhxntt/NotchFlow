@@ -219,7 +219,7 @@ final class AgentSessionActivityStore: ObservableObject {
             usageImportInFlight = true
         }
         Task.detached(priority: .utility) { [weak self] in
-            let snapshot = Self.scanExternalSessions(now: now)
+            let snapshot = autoreleasepool { Self.scanExternalSessions(now: now) }
             await MainActor.run {
                 guard let self else { return }
                 self.scanInFlight = false
@@ -397,11 +397,9 @@ final class AgentSessionActivityStore: ObservableObject {
     /// They are cumulative per session, so `CodexTranscriptUsage` converts them
     /// to timestamped deltas before they enter the local ledger.
     private nonisolated static func importRecentCodexUsage(now: Date) async {
-        let root = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent(".codex/sessions", isDirectory: true)
         // The meter's own cutoff, so an event this offers is one it still keeps.
         let oldest = TokenUsageHorizon.oldestCountable(now: now)
-        for file in recentCodexFiles(root, since: oldest, now: now).sorted(by: { $0.modifiedAt > $1.modifiedAt }) {
+        for file in recentCodexFiles(since: oldest, now: now).sorted(by: { $0.modifiedAt > $1.modifiedAt }) {
             let url = file.url
             // Two bounds, both load-bearing on a long-lived session.
             //
@@ -467,41 +465,47 @@ final class AgentSessionActivityStore: ObservableObject {
     }
 
     private nonisolated static func importRecentClaudeUsage(now: Date) async {
-        let root = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent(".claude/projects", isDirectory: true)
         let oldest = TokenUsageHorizon.oldestCountable(now: now)
-        guard let files = FileManager.default.enumerator(at: root,
-            includingPropertiesForKeys: [.contentModificationDateKey, .isRegularFileKey],
-            options: [.skipsHiddenFiles]) else { return }
-        let candidates = files.compactMap { item -> (url: URL, modifiedAt: Date)? in
-            guard let url = item as? URL, url.pathExtension == "jsonl", !url.path.contains("/subagents/"),
-                  let values = try? url.resourceValues(forKeys: [.contentModificationDateKey, .isRegularFileKey]),
-                  values.isRegularFile == true, let modifiedAt = values.contentModificationDate,
-                  modifiedAt >= oldest else { return nil }
-            return (url, modifiedAt)
-        }.sorted { $0.modifiedAt > $1.modifiedAt }
-        for candidate in candidates {
-            let url = candidate.url
-            guard url.pathExtension == "jsonl", !url.path.contains("/subagents/"),
-                  let data = read(url, limit: 4 * 1024 * 1024, tail: true)
-            else { continue }
-            let entries = lines(data)
-            // Usage is shown per project, and only for sessions someone worked
-            // in: a plugin's background runs are not the user's projects.
-            let cwd = entries.compactMap { string($0["cwd"]) }.first
-            guard !AgentSessionOrigin.isBackgroundClaude(entrypoint: entries.compactMap { string($0["entrypoint"]) }.first),
-                  AgentSessionOrigin.isUserFolder(cwd) else { continue }
-            let sessionID = entries.compactMap { string($0["sessionId"]) ?? string($0["session_id"]) }.first
-                ?? url.deletingPathExtension().lastPathComponent
-            let project = projectKey(for: cwd)
-            for event in ClaudeTranscriptUsage.events(in: data, identifierPrefix: "claude:\(sessionID)")
-            where event.timestamp >= oldest && event.timestamp <= now {
-                TokenMeter.shared.record(input: event.input, output: event.output, provider: "Claude",
-                                         recordedAt: event.timestamp, identifier: event.id, project: project)
-            }
-            try? await Task.sleep(for: .milliseconds(250))
-            await Task.yield()
+        for file in claudeTranscripts.recent(since: oldest, now: now)
+        where !file.url.path.contains("/subagents/") {
+            // An unchanged transcript has nothing new to offer, and a machine
+            // with plugins has thousands of them.
+            guard !importedClaudeUsage(file.url, modifiedAt: file.fileModifiedAt) else { continue }
+            let counted = autoreleasepool { importClaudeUsage(file.url, oldest: oldest, now: now) }
+            try? await Task.sleep(for: .milliseconds(counted ? 250 : 5))
         }
+    }
+
+    /// False when the transcript is not one someone worked in.
+    private nonisolated static func importClaudeUsage(_ url: URL, oldest: Date, now: Date) -> Bool {
+        guard let data = read(url, limit: 4 * 1024 * 1024, tail: true),
+              !AgentSessionOrigin.isBackgroundClaude(transcript: data) else { return false }
+        let entries = lines(data)
+        // Usage is shown per project, and only for sessions someone worked
+        // in: a plugin's background runs are not the user's projects.
+        let cwd = claudeLaunchFolder(url, entries: entries)
+        guard AgentSessionOrigin.isUserClaude(entrypoint: entries.compactMap { string($0["entrypoint"]) }.first,
+                                              cwd: cwd) else { return false }
+        let sessionID = entries.compactMap { string($0["sessionId"]) ?? string($0["session_id"]) }.first
+            ?? url.deletingPathExtension().lastPathComponent
+        let project = projectKey(for: cwd)
+        if let project { TokenMeter.shared.assign(project: project, toEventsWithPrefix: "claude:\(sessionID):") }
+        for event in ClaudeTranscriptUsage.events(in: data, identifierPrefix: "claude:\(sessionID)")
+        where event.timestamp >= oldest && event.timestamp <= now {
+            TokenMeter.shared.record(input: event.input, output: event.output, provider: "Claude",
+                                     recordedAt: event.timestamp, identifier: event.id, project: project)
+        }
+        return true
+    }
+
+    private nonisolated(unsafe) static var importedClaudeUsageAt: [String: Date] = [:]
+
+    /// `importedCodexUsage`, for Claude: records the date as a side effect.
+    private nonisolated static func importedClaudeUsage(_ url: URL, modifiedAt: Date) -> Bool {
+        claudeFactsLock.lock(); defer { claudeFactsLock.unlock() }
+        if importedClaudeUsageAt[url.path] == modifiedAt { return true }
+        importedClaudeUsageAt[url.path] = modifiedAt
+        return false
     }
 
     private struct CodexRecord {
@@ -521,8 +525,7 @@ final class AgentSessionActivityStore: ObservableObject {
         let transcriptsFound: Int
     }
     private nonisolated static func codexSessions(now: Date) -> CodexSessionSnapshot {
-        let root = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".codex/sessions", isDirectory: true)
-        let files = recentCodexFiles(root, since: now.addingTimeInterval(-AgentSessionObservation.activeFileWindow), now: now)
+        let files = recentCodexFiles(since: now.addingTimeInterval(-AgentSessionObservation.activeFileWindow), now: now)
             .filter { $0.url.lastPathComponent.hasPrefix("rollout-") }
             .sorted { $0.modifiedAt > $1.modifiedAt }
         let records = files.compactMap { parseCodex($0.url, modifiedAt: $0.modifiedAt,
@@ -641,7 +644,7 @@ final class AgentSessionActivityStore: ObservableObject {
         codexFactsLock.unlock()
         if let cached, cached.stamp == stamp { return cached.facts }
 
-        guard let head = read(url, limit: 64 * 1024, tail: false),
+        guard let head = read(url, limit: 256 * 1024, tail: false),
               let meta = lines(head).first(where: { $0["type"] as? String == "session_meta" })?["payload"] as? [String: Any],
               let identity = CodexTranscriptStatus.identity(in: meta) else { return nil }
         let tailData = read(url, limit: 1024 * 1024, tail: true) ?? Data()
@@ -725,23 +728,35 @@ final class AgentSessionActivityStore: ObservableObject {
         let used: Int?
         let reading: AgentTranscriptReading
         let workingDirectory: String?
+        let launchDirectory: String?
         let model: String?
         let planSummary: String?
         let autoApprovals: Bool
         /// How the session was started (`cli`, `claude-vscode`, `sdk-cli`…).
         let entrypoint: String?
 
-        /// A person working in one of their own folders, not a plugin's
-        /// worker or a script.
+        /// A session someone is working in, not a plugin's worker or a script.
         var isUserSession: Bool {
-            !AgentSessionOrigin.isBackgroundClaude(entrypoint: entrypoint)
-                && AgentSessionOrigin.isUserFolder(workingDirectory)
+            AgentSessionOrigin.isUserClaude(entrypoint: entrypoint, cwd: workingDirectory)
         }
     }
 
     private nonisolated(unsafe) static var claudeFactsCache: [String: (stamp: String, facts: ClaudeFileFacts, lastUsed: Date)] = [:]
     private nonisolated static let claudeFactsLock = NSLock()
     private nonisolated static let claudeFactsCacheCapacity = 512
+    private nonisolated static let claudeFactsUnusedLifetime: TimeInterval = 60
+
+    /// Transcripts of plugin runs, which are never shown. How a session was
+    /// started does not change, so once recognised a file is not read again;
+    /// a busy plugin writes to hundreds of them.
+    private nonisolated(unsafe) static var backgroundClaudeTranscripts = Set<String>()
+
+    private nonisolated static func withoutBackgroundRuns(_ files: [AgentTranscriptFiles.Entry]) -> [AgentTranscriptFiles.Entry] {
+        claudeFactsLock.lock()
+        let background = backgroundClaudeTranscripts
+        claudeFactsLock.unlock()
+        return files.filter { !background.contains($0.url.path) }
+    }
 
     private nonisolated static func claudeFacts(_ url: URL, modifiedAt: Date) -> ClaudeFileFacts? {
         let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? -1
@@ -756,6 +771,12 @@ final class AgentSessionActivityStore: ObservableObject {
         claudeFactsLock.unlock()
 
         guard let data = read(url, limit: 160 * 1024, tail: true) else { return nil }
+        if AgentSessionOrigin.isBackgroundClaude(transcript: data) {
+            claudeFactsLock.lock()
+            backgroundClaudeTranscripts.insert(url.path)
+            claudeFactsLock.unlock()
+            return nil
+        }
         let entries = lines(data)
         var used: Int?
         for item in entries.reversed() {
@@ -772,6 +793,7 @@ final class AgentSessionActivityStore: ObservableObject {
             used: used,
             reading: ClaudeTranscriptStatus.reading(in: entries),
             workingDirectory: entries.reversed().compactMap { string($0["cwd"]) }.first,
+            launchDirectory: claudeLaunchFolder(url, entries: entries),
             model: ClaudeTranscriptStatus.modelName(in: entries),
             planSummary: ClaudeTranscriptStatus.planSummary(in: entries),
             autoApprovals: AgentAutoModePolicy.isClaudeAuto(ClaudeTranscriptStatus.permissionMode(in: entries)),
@@ -780,12 +802,78 @@ final class AgentSessionActivityStore: ObservableObject {
         claudeFactsLock.lock()
         claudeFactsCache[url.path] = (stamp, facts, Date())
         if claudeFactsCache.count > claudeFactsCacheCapacity {
-            let stale = claudeFactsCache.sorted { $0.value.lastUsed < $1.value.lastUsed }
-                .prefix(claudeFactsCache.count - claudeFactsCacheCapacity)
-            stale.forEach { claudeFactsCache.removeValue(forKey: $0.key) }
+            // Only what recent scans no longer ask for. A plugin can leave more
+            // than `capacity` transcripts in the window, and evicting ones the
+            // next scan needs made every scan read and parse all of them again.
+            let cutoff = Date().addingTimeInterval(-claudeFactsUnusedLifetime)
+            claudeFactsCache = claudeFactsCache.filter { $0.value.lastUsed >= cutoff }
         }
         claudeFactsLock.unlock()
         return facts
+    }
+
+    private nonisolated(unsafe) static var claudeLaunchFolders: [String: String] = [:]
+
+    /// The folder a Claude session was started in (`AIActivityProject.launchFolder`),
+    /// found from the entries already read, else from the start of the file for
+    /// a session that has since moved elsewhere. Remembered per transcript,
+    /// because it never changes. Falls back to the newest recorded folder.
+    private nonisolated static func claudeLaunchFolder(_ url: URL, entries: [[String: Any]]) -> String? {
+        claudeFactsLock.lock()
+        let known = claudeLaunchFolders[url.path]
+        claudeFactsLock.unlock()
+        if let known { return known }
+        let claudeFolder = url.deletingLastPathComponent().lastPathComponent
+        func match(_ entries: [[String: Any]]) -> String? {
+            entries.lazy.compactMap { string($0["cwd"]) }
+                .compactMap { AIActivityProject.launchFolder(claudeFolder: claudeFolder, from: $0) }.first
+        }
+        // Child transcripts sit in a `subagents` folder that names no project.
+        guard !url.path.contains("/subagents/") else { return entries.reversed().compactMap { string($0["cwd"]) }.first }
+        var found = match(entries)
+        if found == nil, let handle = try? FileHandle(forReadingFrom: url) {
+            defer { try? handle.close() }
+            found = (try? handle.read(upToCount: 1024 * 1024)).flatMap { match(lines($0)) }
+        }
+        guard let found else { return entries.reversed().compactMap { string($0["cwd"]) }.first }
+        claudeFactsLock.lock()
+        claudeLaunchFolders[url.path] = found
+        claudeFactsLock.unlock()
+        return found
+    }
+
+    private nonisolated(unsafe) static var workflowJournalCache: [String: (modifiedAt: Date, journal: ClaudeWorkflowJournal)] = [:]
+
+    /// A live run's journal, parsed again only when the file changes: it holds
+    /// every agent's full result, and the roster rescans every two seconds.
+    private nonisolated static func workflowJournal(_ url: URL, modifiedAt: Date) -> ClaudeWorkflowJournal? {
+        claudeFactsLock.lock()
+        let cached = workflowJournalCache[url.path]
+        claudeFactsLock.unlock()
+        if let cached, cached.modifiedAt == modifiedAt { return cached.journal }
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        let journal = ClaudeWorkflowJournal(data: data)
+        claudeFactsLock.lock()
+        workflowJournalCache[url.path] = (modifiedAt, journal)
+        claudeFactsLock.unlock()
+        return journal
+    }
+
+    private nonisolated(unsafe) static var workflowPhasesCache: [String: [String]] = [:]
+
+    /// The steps a run's saved script declares. Read once: the copy saved for a
+    /// run is what that run started from.
+    private nonisolated static func workflowPhases(_ script: URL) -> [String] {
+        claudeFactsLock.lock()
+        let cached = workflowPhasesCache[script.path]
+        claudeFactsLock.unlock()
+        if let cached { return cached }
+        guard let text = try? String(contentsOf: script, encoding: .utf8) else { return [] }
+        let phases = ClaudeWorkflowRun.plannedPhases(inScript: text)
+        claudeFactsLock.lock()
+        workflowPhasesCache[script.path] = phases
+        claudeFactsLock.unlock()
+        return phases
     }
 
     private struct ClaudeSessionSnapshot {
@@ -794,16 +882,27 @@ final class AgentSessionActivityStore: ObservableObject {
     }
 
     private nonisolated static func claudeSessions(now: Date) -> ClaudeSessionSnapshot {
-        let root = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude/projects", isDirectory: true)
-        let files = recentFiles(root, now: now, predicate: { !$0.path.contains("/subagents/") })
-            .sorted { $0.modifiedAt > $1.modifiedAt }
+        let recent = claudeTranscripts.recent(
+            since: now.addingTimeInterval(-AgentSessionObservation.activeFileWindow), now: now)
+        // A child transcript is anywhere under `<root session>/subagents/`.
+        var files: [AgentTranscriptFiles.Entry] = []
+        var children: [String: [AgentTranscriptFiles.Entry]] = [:]
+        for file in recent {
+            if let range = file.url.path.range(of: "/subagents/") {
+                children[String(file.url.path[..<range.lowerBound]), default: []].append(file)
+            } else {
+                files.append(file)
+            }
+        }
+        files = withoutBackgroundRuns(files)
         let configuredModel = claudeConfiguredModel()
         let proven = claudeProvenWindows(files: files, now: now)
-        return .init(sessions: files.compactMap { parseClaude($0.url, modifiedAt: $0.modifiedAt,
+        let sessions = files.compactMap { parseClaude($0.url, modifiedAt: $0.modifiedAt,
                                                               cacheModifiedAt: $0.fileModifiedAt, now: now,
+                                                              childFiles: children[$0.url.deletingPathExtension().path] ?? [],
                                                               configuredModel: configuredModel,
-                                                              provenWindows: proven) },
-                     transcriptsFound: files.count)
+                                                              provenWindows: proven) }
+        return .init(sessions: sessions, transcriptsFound: withoutBackgroundRuns(files).count)
     }
 
     /// The long-context tier each Claude model has proven on this machine.
@@ -821,7 +920,8 @@ final class AgentSessionActivityStore: ObservableObject {
 
     private nonisolated static func claudeProvenWindows(files: [AgentTranscriptFiles.Entry], now: Date) -> [String: Int] {
         let defaults = UserDefaults.standard
-        var stored = (defaults.dictionary(forKey: provenWindowsKey) as? [String: [String: Double]]) ?? [:]
+        let saved = (defaults.dictionary(forKey: provenWindowsKey) as? [String: [String: Double]]) ?? [:]
+        var stored = saved
         stored = stored.filter { now.timeIntervalSince1970 - ($0.value["at"] ?? 0) < provenWindowLifetime }
         for file in files {
             guard let facts = claudeFacts(file.url, modifiedAt: file.fileModifiedAt),
@@ -831,7 +931,12 @@ final class AgentSessionActivityStore: ObservableObject {
             let known = Int(stored[model]?["window"] ?? 0)
             stored[model] = ["window": Double(max(known, tier)), "at": now.timeIntervalSince1970]
         }
-        defaults.set(stored, forKey: provenWindowsKey)
+        // Saved when something was learned, or hourly to keep it from expiring,
+        // rather than on every scan.
+        let isCurrent = saved.count == stored.count && stored.allSatisfy { model, value in
+            saved[model]?["window"] == value["window"] && (value["at"] ?? 0) - (saved[model]?["at"] ?? 0) < 60 * 60
+        }
+        if !isCurrent { defaults.set(stored, forKey: provenWindowsKey) }
         return stored.compactMapValues { $0["window"].map(Int.init) }
     }
 
@@ -861,6 +966,7 @@ final class AgentSessionActivityStore: ObservableObject {
 
     private nonisolated static func parseClaude(_ url: URL, modifiedAt: Date,
                                                  cacheModifiedAt: Date, now: Date,
+                                                 childFiles: [AgentTranscriptFiles.Entry],
                                                  configuredModel: String?,
                                                  provenWindows: [String: Int] = [:]) -> AgentSessionState? {
         // The newest entry carrying a session id, not literally the last line:
@@ -882,8 +988,10 @@ final class AgentSessionActivityStore: ObservableObject {
         // Workflow agents sit one level deeper, in `subagents/workflows/wf_<id>/`,
         // and end with their run's record in `<root>/workflows/wf_<id>.json`.
         let runRecords = subdir.deletingLastPathComponent().appendingPathComponent("workflows", isDirectory: true)
-        let childFiles = recentFiles(subdir, now: now, predicate: { _ in true })
+        // `childFiles` includes each run's journal, whose writes are activity
+        // too; only the `agent-` files are counted as agents below.
         var runEnded: [String: Bool] = [:]
+        var journals: [String: ClaudeWorkflowJournal] = [:]
         var newestRunWrite: [String: Date] = [:]
         for child in childFiles {
             guard let run = ClaudeSubagentActivity.workflowRunID(forTranscript: child.url) else { continue }
@@ -892,28 +1000,45 @@ final class AgentSessionActivityStore: ObservableObject {
                     atPath: runRecords.appendingPathComponent(run + ".json").path)
             }
             newestRunWrite[run] = max(newestRunWrite[run] ?? .distantPast, child.modifiedAt)
+            if runEnded[run] == false, child.url.lastPathComponent == "journal.jsonl" {
+                journals[run] = workflowJournal(child.url, modifiedAt: child.fileModifiedAt)
+            }
         }
-        let children = childFiles.count { child in
+        let ownChildren = childFiles.count { child in
+            guard ClaudeSubagentActivity.agentID(forTranscript: child.url) != nil else { return false }
+            let run = ClaudeSubagentActivity.workflowRunID(forTranscript: child.url)
+            // Counted from the journal below, with the run's own line.
+            if let run, journals[run] != nil { return false }
             guard let childFacts = claudeFacts(child.url, modifiedAt: child.fileModifiedAt) else { return false }
             let meta = (try? Data(contentsOf: ClaudeSubagentActivity.metaURL(forTranscript: child.url)))
                 .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
-            let run = ClaudeSubagentActivity.workflowRunID(forTranscript: child.url)
             return ClaudeSubagentActivity.isWorking(
                 meta: meta, reading: childFacts.reading,
                 inactiveFor: max(0, now.timeIntervalSince(child.modifiedAt)),
                 workflowRunEnded: run.flatMap { runEnded[$0] } ?? false)
         }
-        let runningWorkflows = newestRunWrite.count { run, newest in
+        let liveRuns = newestRunWrite.filter { run, newest in
             ClaudeSubagentActivity.workflowRunHoldsOpen(
                 recordExists: runEnded[run] ?? false,
                 newestAgentWriteAge: max(0, now.timeIntervalSince(newest)))
+        }.keys.sorted()
+        let scriptsFolder = runRecords.appendingPathComponent("scripts", isDirectory: true)
+        let scripts = liveRuns.isEmpty ? [] : (try? FileManager.default.contentsOfDirectory(
+            atPath: scriptsFolder.path)) ?? []
+        let workflows = liveRuns.map { run in
+            let name = ClaudeWorkflowRun.name(runID: run, scriptFiles: scripts)
+            return ClaudeWorkflowRun(
+                id: run, name: name,
+                plannedPhases: name.map { workflowPhases(scriptsFolder.appendingPathComponent("\($0)-\(run).js")) } ?? [],
+                journal: journals[run] ?? .init())
         }
+        let children = ownChildren + workflows.reduce(0) { $0 + $1.runningAgents }
         // Launching background agents or a Workflow ends the root turn at once,
         // so its own transcript reads Done while they run. Hold it open until
         // they finish.
         // While delegated work is live, the root's own silence is waiting, not
         // a stall (a foreground agent call can run for many minutes).
-        let delegated = children + runningWorkflows
+        let delegated = children + workflows.count
         let resolvedStatus = facts.reading
             .resolved(inactiveFor: delegated > 0 ? 0 : max(0, now.timeIntervalSince(modifiedAt)))
             .holdingOpen(activeSubagents: delegated)
@@ -928,9 +1053,9 @@ final class AgentSessionActivityStore: ObservableObject {
         }
         return .init(id: id, source: .claude, status: resolvedStatus,
                      contextUsed: used, contextWindow: window, subagentCount: children,
-                     runningWorkflows: runningWorkflows,
-                     projectName: projectName(for: workingDirectory), modelName: model,
-                     workingDirectory: workingDirectory,
+                     workflows: workflows,
+                     projectName: projectName(for: facts.launchDirectory), modelName: model,
+                     workingDirectory: workingDirectory, launchDirectory: facts.launchDirectory,
                      planSummary: facts.planSummary,
                      autoApprovals: facts.autoApprovals,
                      lastActivityAt: modifiedAt)
@@ -944,18 +1069,15 @@ final class AgentSessionActivityStore: ObservableObject {
     /// `YYYY/MM/DD` folders to open: a session created weeks ago and still
     /// running lives in an old folder with a current mtime, and the folder-span
     /// version could never see it. See that type for the full account.
-    private nonisolated static func recentCodexFiles(_ root: URL, since: Date, now: Date) -> [AgentTranscriptFiles.Entry] {
-        AgentTranscriptFiles.recent(in: root, since: since, now: now)
+    private nonisolated static func recentCodexFiles(since: Date, now: Date) -> [AgentTranscriptFiles.Entry] {
+        codexTranscripts.recent(since: since, now: now)
     }
 
-    private nonisolated static func recentFiles(_ root: URL, now: Date, predicate: (URL) -> Bool) -> [AgentTranscriptFiles.Entry] {
-        AgentTranscriptFiles.recent(
-            in: root,
-            since: now.addingTimeInterval(-AgentSessionObservation.activeFileWindow),
-            now: now,
-            matching: predicate
-        )
-    }
+    private nonisolated static let codexTranscripts = AgentTranscriptIndex(
+        root: FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".codex/sessions", isDirectory: true))
+    private nonisolated static let claudeTranscripts = AgentTranscriptIndex(
+        root: FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude/projects", isDirectory: true))
+
     private nonisolated static func read(_ url: URL, limit: Int, tail: Bool) -> Data? {
         AgentTranscriptFiles.read(url, limit: limit, tail: tail)
     }
@@ -974,9 +1096,12 @@ final class AgentSessionActivityStore: ObservableObject {
     /// main repository when that directory is a linked git worktree (OBS-05).
     /// The worktree's own `.git` file names its repository; once the worktree
     /// is deleted, `AIActivityProject.key` still recognises the usual layouts.
+    ///
+    /// A session opened in another Claude session's scratchpad belongs to that
+    /// session's project, wherever its transcript says that is.
     nonisolated static func projectKey(for workingDirectory: String?) -> String? {
-        guard let raw = workingDirectory?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !raw.isEmpty else { return nil }
+        let raw = scratchpadProject(for: workingDirectory ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !raw.isEmpty else { return nil }
         let path = (raw as NSString).standardizingPath
         guard path != "/" else { return nil }
         if let contents = try? String(contentsOfFile: path + "/.git", encoding: .utf8),
@@ -985,5 +1110,35 @@ final class AgentSessionActivityStore: ObservableObject {
         }
         return AIActivityProject.key(forWorkingDirectory: path)
     }
+
+    private nonisolated(unsafe) static var scratchpadProjects: [String: String] = [:]
+
+    /// The folder of the session that owns the scratchpad `path` is in, or
+    /// `path` itself when it is in none or the owner's transcript is gone.
+    /// Remembered per owner: it is asked on every scan and every redraw of the
+    /// AI activity view.
+    private nonisolated static func scratchpadProject(for path: String) -> String {
+        var folder = path
+        // A scratchpad session can itself have a scratchpad.
+        for _ in 0..<4 {
+            guard let owner = AgentSessionOrigin.scratchpadOwner(of: folder) else { break }
+            claudeFactsLock.lock()
+            let known = scratchpadProjects[owner.sessionID]
+            claudeFactsLock.unlock()
+            if let known { folder = known; continue }
+            let transcript = FileManager.default.homeDirectoryForCurrentUser
+                .appendingPathComponent(".claude/projects", isDirectory: true)
+                .appendingPathComponent(owner.projectFolder, isDirectory: true)
+                .appendingPathComponent(owner.sessionID + ".jsonl")
+            guard let data = read(transcript, limit: 160 * 1024, tail: true),
+                  let cwd = claudeLaunchFolder(transcript, entries: lines(data)) else { break }
+            claudeFactsLock.lock()
+            scratchpadProjects[owner.sessionID] = cwd
+            claudeFactsLock.unlock()
+            folder = cwd
+        }
+        return folder
+    }
+
     private nonisolated static func number(_ value: Any?) -> Int? { if let value = value as? Int { return value }; return (value as? NSNumber)?.intValue }
 }
