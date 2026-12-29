@@ -597,18 +597,12 @@ private struct CollapsedAgentStatusEars: View {
 
             Color.clear.frame(width: notchWidth)
 
-            // The pulse re-rasterises the notch layer for as long as it runs, and
-            // this ear now stays up for a whole session rather than a few
-            // seconds, so it is honoured only when the user has not asked for
-            // less motion — the expanded status icon already makes the same
-            // concession.
-            Image(systemName: icon)
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(color)
-                .frame(width: earRight)
-                .symbolEffect(.pulse, options: .repeating,
-                              isActive: !reduceMotion
-                                  && (session.status == .working || session.status == .planning))
+            // This ear stays up for a whole session, so its pulse must cost
+            // nothing while it runs (see `LayerPulseSymbol`).
+            LayerPulseSymbol(name: icon, color: NSColor(color),
+                             pulses: !reduceMotion
+                                 && (session.status == .working || session.status == .planning))
+                .frame(width: earRight, height: 20)
         }
         .frame(minHeight: 22)
     }
@@ -660,29 +654,114 @@ private struct CollapsedNowPlayingEars: View {
 
 /// A tiny moving equalizer is clearer than static text in the resting notch:
 /// it says audio is actively playing without competing with the physical notch.
-private struct PlaybackPulse: View {
-    @State private var pulsing = false
+private struct PlaybackPulse: NSViewRepresentable {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    var body: some View {
-        HStack(alignment: .center, spacing: 2) {
-            bar(restingHeight: 7, activeHeight: 15, delay: 0)
-            bar(restingHeight: 13, activeHeight: 6, delay: 0.12)
-            bar(restingHeight: 9, activeHeight: 17, delay: 0.24)
-        }
-        .frame(height: 20)
-        .onAppear { pulsing = true }
-        .onDisappear { pulsing = false }
+    func makeNSView(context: Context) -> EqualizerView { EqualizerView() }
+    func updateNSView(_ view: EqualizerView, context: Context) { view.moves = !reduceMotion }
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: EqualizerView, context: Context) -> CGSize? {
+        EqualizerView.size
     }
 
-    private func bar(restingHeight: CGFloat, activeHeight: CGFloat, delay: Double) -> some View {
-        Capsule()
-            .fill(Color.green.opacity(0.92))
-            .frame(width: 2.5, height: pulsing ? activeHeight : restingHeight)
-            .animation(
-                .easeInOut(duration: 0.46)
-                    .repeatForever(autoreverses: true)
-                    .delay(delay),
-                value: pulsing)
+    final class EqualizerView: NSView {
+        static let size = CGSize(width: 11.5, height: 20)
+        private static let bars: [(resting: CGFloat, active: CGFloat, delay: Double)] =
+            [(7, 15, 0), (13, 6, 0.12), (9, 17, 0.24)]
+        private let layers = bars.map { _ in CALayer() }
+        var moves = true { didSet { if moves != oldValue { animate() } } }
+
+        init() {
+            super.init(frame: CGRect(origin: .zero, size: Self.size))
+            wantsLayer = true
+            for (index, bar) in layers.enumerated() {
+                bar.backgroundColor = NSColor.systemGreen.withAlphaComponent(0.92).cgColor
+                bar.cornerRadius = 1.25
+                bar.frame = CGRect(x: CGFloat(index) * 4.5, y: (Self.size.height - Self.bars[index].resting) / 2,
+                                   width: 2.5, height: Self.bars[index].resting)
+                layer?.addSublayer(bar)
+            }
+        }
+
+        required init?(coder: NSCoder) { nil }
+
+        // A layer drops its animations when its view leaves the window.
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            animate()
+        }
+
+        private func animate() {
+            for (bar, shape) in zip(layers, Self.bars) {
+                bar.removeAnimation(forKey: "pulse")
+                guard moves, window != nil else { continue }
+                bar.add(.restingPulse("bounds.size.height", from: shape.resting, to: shape.active,
+                                      duration: 0.46, delay: shape.delay, fps: 20), forKey: "pulse")
+            }
+        }
+    }
+}
+
+/// An SF Symbol that breathes, for the folded notch.
+///
+/// SwiftUI's own repeating effects redraw the island in this process on every
+/// display frame: with an agent at work that was 60 or 120 GPU passes a second,
+/// all day, for three dots. Core Animation runs this one in the window server
+/// from a single commit, at a rate that suits something this small.
+private struct LayerPulseSymbol: NSViewRepresentable {
+    let name: String
+    let color: NSColor
+    let pulses: Bool
+
+    func makeNSView(context: Context) -> SymbolView { SymbolView() }
+    func updateNSView(_ view: SymbolView, context: Context) {
+        view.show(name: name, color: color, pulses: pulses)
+    }
+
+    final class SymbolView: NSImageView {
+        private var shown: (name: String, color: NSColor)?
+        private var pulses = false
+
+        func show(name: String, color: NSColor, pulses: Bool) {
+            wantsLayer = true
+            if shown?.name != name || shown?.color != color {
+                shown = (name, color)
+                let style = NSImage.SymbolConfiguration(pointSize: 12, weight: .semibold)
+                    .applying(.init(paletteColors: [color]))
+                image = NSImage(systemSymbolName: name, accessibilityDescription: nil)?
+                    .withSymbolConfiguration(style)
+            }
+            guard pulses != self.pulses else { return }
+            self.pulses = pulses
+            animate()
+        }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            animate()
+        }
+
+        private func animate() {
+            layer?.removeAnimation(forKey: "pulse")
+            guard pulses, window != nil else { return }
+            layer?.add(.restingPulse("opacity", from: 1, to: 0.35, duration: 0.9, delay: 0, fps: 12), forKey: "pulse")
+        }
+    }
+}
+
+private extension CAAnimation {
+    /// A back-and-forth that repeats until removed, at a low frame rate.
+    static func restingPulse(_ keyPath: String, from: CGFloat, to: CGFloat, duration: Double,
+                             delay: Double, fps: Float) -> CAAnimation {
+        let animation = CABasicAnimation(keyPath: keyPath)
+        animation.fromValue = from
+        animation.toValue = to
+        animation.duration = duration
+        animation.timeOffset = delay
+        animation.autoreverses = true
+        animation.repeatCount = .infinity
+        animation.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        animation.preferredFrameRateRange = CAFrameRateRange(minimum: 8, maximum: fps, preferred: fps)
+        return animation
     }
 }
 

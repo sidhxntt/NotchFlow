@@ -1,3 +1,4 @@
+import CoreServices
 import Foundation
 
 /// Makes schema drift visible without treating a machine with no CLI history as
@@ -72,7 +73,9 @@ public enum AgentTranscriptFiles {
     }
 
     private static let timestamps = TimestampCache()
-    private static let tailLimit = 64 * 1024
+    /// The newest record is nearly always in the last few kilobytes; the longer
+    /// tail is for a transcript that ends in one very long record.
+    private static let timestampTails = [8 * 1024, 64 * 1024]
 
     /// Every `.jsonl` under `root`, at any depth, with an effective activity
     /// timestamp at or after `since`. The effective timestamp is the newest
@@ -109,8 +112,8 @@ public enum AgentTranscriptFiles {
         return results.sorted { $0.modifiedAt > $1.modifiedAt }
     }
 
-    /// Reads a transcript: the whole file, or with `tail` its last `limit`
-    /// bytes (the whole file when it is smaller than that).
+    /// Reads up to `limit` bytes of a transcript: its start, or with `tail` its
+    /// end (the whole file when it is smaller than that).
     ///
     /// The scanner's own copy of this seeked to the end to learn the size and
     /// only moved back when the file was larger than `limit`. A smaller file was
@@ -123,26 +126,26 @@ public enum AgentTranscriptFiles {
         if tail, let size = try? handle.seekToEnd() {
             try? handle.seek(toOffset: size > UInt64(limit) ? size - UInt64(limit) : 0)
         }
-        return try? handle.readToEnd()
+        return try? handle.read(upToCount: limit) ?? Data()
     }
 
-    private static func effectiveTimestamp(fileModifiedAt: Date, recordTimestamp: Date?, now: Date) -> Date {
+    fileprivate static func effectiveTimestamp(fileModifiedAt: Date, recordTimestamp: Date?, now: Date) -> Date {
         let mtime = min(fileModifiedAt, now)
         guard let recordTimestamp else { return mtime }
         return min(max(mtime, recordTimestamp), now)
     }
 
-    private static func newestTimestamp(in url: URL) -> Date? {
-        guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
-        defer { try? handle.close() }
-        guard let size = try? handle.seekToEnd() else { return nil }
-        if size > UInt64(tailLimit) {
-            try? handle.seek(toOffset: size - UInt64(tailLimit))
-        } else {
-            try? handle.seek(toOffset: 0)
+    fileprivate static func newestTimestamp(in url: URL) -> Date? {
+        for limit in timestampTails {
+            guard let data = read(url, limit: limit, tail: true) else { return nil }
+            if let timestamp = newestTimestamp(in: data) { return timestamp }
+            if data.count < limit { return nil }
         }
-        guard let data = try? handle.readToEnd() else { return nil }
-        return String(decoding: data, as: UTF8.self)
+        return nil
+    }
+
+    private static func newestTimestamp(in data: Data) -> Date? {
+        String(decoding: data, as: UTF8.self)
             .split(separator: "\n")
             .reversed()
             .lazy
@@ -158,5 +161,136 @@ public enum AgentTranscriptFiles {
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         return formatter.date(from: text) ?? ISO8601DateFormatter().date(from: text)
+    }
+}
+
+/// The transcripts under one folder, kept current from file-system events.
+///
+/// The roster looks every two seconds. Walking the tree each time meant asking
+/// the disk about every transcript the CLIs ever wrote (4,900 on one machine,
+/// most of them months old) to learn that a handful had changed, which alone
+/// kept a core 15% busy around the clock. This walks once and afterwards only
+/// looks at files macOS reports as changed.
+public final class AgentTranscriptIndex: @unchecked Sendable {
+    private struct File {
+        let fileModifiedAt: Date
+        let size: Int
+        let recordTimestamp: Date?
+    }
+
+    /// A full walk still runs this often, in case an event was ever missed.
+    private static let fullWalkInterval: TimeInterval = 15 * 60
+
+    private let root: URL
+    private let lock = NSLock()
+    private let queue = DispatchQueue(label: "com.notchflow.transcript-index", qos: .utility)
+    private var files: [String: File] = [:]
+    private var changed = Set<String>()
+    private var needsWalk = true
+    private var walkedAt = Date.distantPast
+    private var stream: FSEventStreamRef?
+
+    public init(root: URL) {
+        // Events name real paths, so the index is kept in those too.
+        self.root = root.resolvingSymlinksInPath()
+    }
+
+    deinit {
+        guard let stream else { return }
+        FSEventStreamStop(stream)
+        FSEventStreamInvalidate(stream)
+        FSEventStreamRelease(stream)
+    }
+
+    /// The same answer as `AgentTranscriptFiles.recent`, newest first.
+    public func recent(since: Date, now: Date = Date()) -> [AgentTranscriptFiles.Entry] {
+        lock.lock(); defer { lock.unlock() }
+        update(now: now)
+        return files.compactMap { path, file -> AgentTranscriptFiles.Entry? in
+            let modifiedAt = AgentTranscriptFiles.effectiveTimestamp(
+                fileModifiedAt: file.fileModifiedAt, recordTimestamp: file.recordTimestamp, now: now)
+            guard modifiedAt >= since else { return nil }
+            return .init(url: URL(fileURLWithPath: path, isDirectory: false),
+                         modifiedAt: modifiedAt, fileModifiedAt: file.fileModifiedAt)
+        }.sorted { $0.modifiedAt > $1.modifiedAt }
+    }
+
+    /// Called with `lock` held.
+    private func update(now: Date) {
+        // Watching starts before the walk, so a write during it is not missed.
+        if stream == nil { startWatching() }
+        if stream == nil || needsWalk || abs(now.timeIntervalSince(walkedAt)) > Self.fullWalkInterval {
+            walk()
+            walkedAt = now
+            needsWalk = false
+            changed.removeAll()
+            return
+        }
+        for path in changed { files[path] = read(path, known: files[path]) }
+        changed.removeAll()
+    }
+
+    private func walk() {
+        var found: [String: File] = [:]
+        let walker = FileManager.default.enumerator(
+            at: root, includingPropertiesForKeys: [.contentModificationDateKey, .fileSizeKey, .isRegularFileKey],
+            options: [.skipsHiddenFiles])
+        while let url = autoreleasepool(invoking: { walker?.nextObject() as? URL }) {
+            guard url.pathExtension == "jsonl" else { continue }
+            autoreleasepool { found[url.path] = read(url.path, known: files[url.path]) }
+        }
+        files = found
+    }
+
+    private func read(_ path: String, known: File?) -> File? {
+        let url = URL(fileURLWithPath: path, isDirectory: false)
+        guard let values = try? url.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey, .isRegularFileKey]),
+              values.isRegularFile == true, let modifiedAt = values.contentModificationDate else { return nil }
+        let size = values.fileSize ?? 0
+        if let known, known.fileModifiedAt == modifiedAt, known.size == size { return known }
+        return File(fileModifiedAt: modifiedAt, size: size,
+                    recordTimestamp: AgentTranscriptFiles.newestTimestamp(in: url))
+    }
+
+    private func startWatching() {
+        // Watching a folder that does not exist yet would miss its creation;
+        // until the CLI makes it, each scan's walk finds nothing at no cost.
+        guard FileManager.default.fileExists(atPath: root.path) else { return }
+        var context = FSEventStreamContext()
+        context.info = Unmanaged.passUnretained(self).toOpaque()
+        let callback: FSEventStreamCallback = { _, info, count, paths, flags, _ in
+            guard let info, let paths = unsafeBitCast(paths, to: NSArray.self) as? [String] else { return }
+            Unmanaged<AgentTranscriptIndex>.fromOpaque(info).takeUnretainedValue()
+                .note(paths, flags: Array(UnsafeBufferPointer(start: flags, count: count)))
+        }
+        guard let created = FSEventStreamCreate(
+            nil, callback, &context, [root.path] as CFArray,
+            FSEventStreamEventId(kFSEventStreamEventIdSinceNow), 1,
+            FSEventStreamCreateFlags(kFSEventStreamCreateFlagUseCFTypes | kFSEventStreamCreateFlagFileEvents
+                | kFSEventStreamCreateFlagWatchRoot)) else { return }
+        FSEventStreamSetDispatchQueue(created, queue)
+        guard FSEventStreamStart(created) else {
+            FSEventStreamInvalidate(created)
+            FSEventStreamRelease(created)
+            return
+        }
+        stream = created
+        needsWalk = true
+    }
+
+    private func note(_ paths: [String], flags: [FSEventStreamEventFlags]) {
+        let lost = FSEventStreamEventFlags(kFSEventStreamEventFlagMustScanSubDirs | kFSEventStreamEventFlagUserDropped
+            | kFSEventStreamEventFlagKernelDropped | kFSEventStreamEventFlagRootChanged)
+        let movedFolder = FSEventStreamEventFlags(kFSEventStreamEventFlagItemRenamed)
+        let isFolder = FSEventStreamEventFlags(kFSEventStreamEventFlagItemIsDir)
+        lock.lock(); defer { lock.unlock() }
+        for (path, flag) in zip(paths, flags) {
+            // A folder moved in or out brings files no event names.
+            if flag & lost != 0 || (flag & isFolder != 0 && flag & movedFolder != 0) {
+                needsWalk = true
+            } else if path.hasSuffix(".jsonl"), !path.dropFirst(root.path.count).contains("/.") {
+                changed.insert(path)
+            }
+        }
     }
 }

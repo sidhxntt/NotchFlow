@@ -296,9 +296,11 @@ public struct MediaRemotePayload: Codable, Sendable {
     /// seek or track change, so a playing session is advanced by the time since
     /// then at its playback rate. Without a timestamp the reported value stands.
     public func position(at now: Date) -> TimeInterval {
-        let reported = elapsedTimeNow ?? elapsedTime
-            ?? elapsedTimeNowMicros.map { $0 / 1_000_000 }
-            ?? elapsedTimeMicros.map { $0 / 1_000_000 } ?? 0
+        // In steps: as one chain of `??` this took the compiler seconds to
+        // type-check, and the CI machines gave up on it.
+        let seconds: Double? = elapsedTimeNow ?? elapsedTime
+        let micros: Double? = elapsedTimeNowMicros ?? elapsedTimeMicros
+        let reported: TimeInterval = seconds ?? (micros ?? 0) / 1_000_000
         guard isPlaying, elapsedTimeNow == nil, elapsedTimeNowMicros == nil,
               let timestampEpochMicros, timestampEpochMicros.isFinite else { return reported }
         let since = now.timeIntervalSince1970 - timestampEpochMicros / 1_000_000
@@ -673,6 +675,32 @@ public final class MediaRemoteAdapterController: MediaControlling, MediaArtworkP
 }
 
 /// AppleScript controls for Spotify and Apple Music.
+/// Which apps are open, kept from launch and quit notifications. The player
+/// check runs every second for as long as NotchFlow does, and asking the system
+/// for its whole list of processes each time was measurable on its own.
+@MainActor
+private final class RunningApplications {
+    static let shared = RunningApplications()
+    private var bundleIDs: Set<String>
+
+    private init() {
+        bundleIDs = Set(NSWorkspace.shared.runningApplications.compactMap(\.bundleIdentifier))
+        for name in [NSWorkspace.didLaunchApplicationNotification, NSWorkspace.didTerminateApplicationNotification] {
+            NSWorkspace.shared.notificationCenter.addObserver(forName: name, object: nil, queue: .main) { note in
+                let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+                guard let bundleID = app?.bundleIdentifier else { return }
+                let isOpen = name == NSWorkspace.didLaunchApplicationNotification
+                MainActor.assumeIsolated {
+                    if isOpen { RunningApplications.shared.bundleIDs.insert(bundleID) }
+                    else { RunningApplications.shared.bundleIDs.remove(bundleID) }
+                }
+            }
+        }
+    }
+
+    func contains(_ bundleID: String) -> Bool { bundleIDs.contains(bundleID) }
+}
+
 @MainActor
 public final class AppleScriptMediaController: MediaControlling, MediaErrorReporting {
     private struct PlaybackSnapshot: Sendable {
@@ -730,7 +758,7 @@ public final class AppleScriptMediaController: MediaControlling, MediaErrorRepor
 
     private var isPlayerRunning: Bool {
         let bundleID = source == .spotify ? "com.spotify.client" : "com.apple.Music"
-        return NSWorkspace.shared.runningApplications.contains { $0.bundleIdentifier == bundleID }
+        return RunningApplications.shared.contains(bundleID)
     }
 
     /// Wraps a `tell` block so it only runs while the player is open.
