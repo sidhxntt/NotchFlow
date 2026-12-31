@@ -1,0 +1,4 @@
+module NotchConversionLibraries {
+    header "NotchConversionLibraries.h"
+    export *
+}

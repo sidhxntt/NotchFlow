@@ -515,6 +515,7 @@ extension NotchModel {
             $0.t >= cutoff && (scope == .agent ? $0.source == .agent : $0.source != .agent)
         }
         guard !doomed.isEmpty || !historyLoaded || scope == .chat || scope == .agent else { return }
+        forgetInFlightThreads(doomed.map(\.id))
         // The rows go, so their attachments go with them. (A clear that lands before
         // the load only sees what's in memory; the rest of the store is swept by the
         // prune in `mergeLoadedHistory`, which then finds nothing referencing it.)
@@ -556,6 +557,7 @@ extension NotchModel {
     /// or releasing the highlight (and folding the list) once it's empty.
     func deleteHistory(id: UUID) {
         guard let removedVisibleIndex = recentVisible.firstIndex(where: { $0.id == id }) else { return }
+        forgetInFlightThreads([id])
         Self.deleteHistoryImages(history.first(where: { $0.id == id })?.imageFiles ?? [])
         history.removeAll { $0.id == id }
         saveHistory()
@@ -569,6 +571,28 @@ extension NotchModel {
             highlightedHistoryIndex = min(current, remaining - 1)
         }
     }
+    /// Threads whose rows were cleared or deleted while their answer was still
+    /// streaming. A round files its row when it finishes (`persistThread`), so
+    /// without this a Clear made mid-answer was undone a moment later when the
+    /// answer landed (STO-07). Each id is consumed by that one filing; a later
+    /// follow-up on the same conversation files normally.
+    private static var threadsClearedInFlight = Set<UUID>()
+
+    /// Marks the in-flight or still-pending rows among `ids` as cleared.
+    private func forgetInFlightThreads(_ ids: [UUID]) {
+        let inFlight = Set(inFlightRounds.map(\.threadID))
+        let pending = Set(history.lazy.filter(\.pending).map(\.id))
+        for id in ids where inFlight.contains(id) || pending.contains(id) {
+            Self.threadsClearedInFlight.insert(id)
+        }
+    }
+
+    /// True once for a thread cleared while in flight: its finishing round
+    /// must not bring the row back.
+    func consumeClearedInFlightThread(_ threadID: UUID) -> Bool {
+        Self.threadsClearedInFlight.remove(threadID) != nil
+    }
+
     // MARK: - History persistence
     //
     // The archive is unbounded (every retained item, full transcripts included),
@@ -587,11 +611,12 @@ extension NotchModel {
     private static let historyIO = DispatchQueue(label: "com.lofilab.notch.history-io",
                                                  qos: .utility)
 
+    /// `Application Support/NotchFlow/history.json`. Older builds kept it in
+    /// the upstream `Notch/` folder; `AppSupportPaths.historyDirectory` copies
+    /// it across on first use (STO-03) and falls back to the old folder for a
+    /// launch if that copy fails.
     nonisolated private static var historyFileURL: URL {
-        let base = FileManager.default.urls(for: .applicationSupportDirectory,
-                                            in: .userDomainMask).first!
-        return base.appendingPathComponent("Notch", isDirectory: true)
-            .appendingPathComponent("history.json")
+        AppSupportPaths.historyDirectory.appendingPathComponent("history.json")
     }
     // MARK: - History images
     //
@@ -689,14 +714,25 @@ extension NotchModel {
     private func mergeLoadedHistory(_ loaded: [HistoryItem]) {
         defer {
             historyLoaded = true
-            if historySaveDeferred {
+            let waiters = deferredHistorySaveWaiters
+            deferredHistorySaveWaiters = []
+            if !waiters.isEmpty {
+                // Someone is waiting to learn the row is on disk: write now, not
+                // after the debounce, and tell them whether it landed.
+                historySaveDeferred = false
+                saveHistoryNow { written in waiters.forEach { $0(written) } }
+            } else if historySaveDeferred {
                 historySaveDeferred = false
                 saveHistory()
             }
             // The archive is now whole, so anything in the image store it doesn't
             // reference is residue (a crash between writing the JPEG and persisting
             // the row, a Clear that landed before the load) — sweep it.
+            // A run still in flight has no row yet: its screenshots are named
+            // only by its in-flight marker, and a run re-adopted more than an
+            // hour after it started would otherwise lose them to the sweep.
             let referenced = Set(history.flatMap(\.imageFiles))
+                .union(AgentTaskManager.shared.inFlightImageFiles())
             DispatchQueue.global(qos: .utility).async {
                 Self.pruneHistoryImages(keeping: referenced)
             }
@@ -736,7 +772,13 @@ extension NotchModel {
 
     nonisolated private static func readHistoryFromDisk() -> [HistoryItem] {
         if let data = try? Data(contentsOf: historyFileURL) {
-            return decodeHistory(data)
+            if let items = decodeHistoryIfReadable(data) { return items }
+            // The file exists but no longer opens as an archive (cut short by a
+            // full disk, rewritten by a sync tool, edited by hand). Returning an
+            // empty list would let the next save overwrite it, so keep the bytes
+            // beside it first: the conversations may still be recoverable.
+            if !data.isEmpty { preserveUnreadableHistory() }
+            return []
         }
         // No archive file yet: migrate the legacy UserDefaults blob (where the
         // archive lived through 0.1.13) into the file, and only then drop the
@@ -748,6 +790,32 @@ extension NotchModel {
             UserDefaults.standard.removeObject(forKey: historyKey)
         }
         return items
+    }
+
+    /// The archive's items, or nil when the bytes are not an archive at all.
+    /// Item-level damage is tolerated (see `decodeHistory`); nil means the
+    /// top-level list itself could not be opened.
+    nonisolated private static func decodeHistoryIfReadable(_ data: Data) -> [HistoryItem]? {
+        let decoder = JSONDecoder()
+        if let lossy = try? decoder.decode(LossyArray<HistoryItem>.self, from: data) {
+            // Some items were skipped: the next save would drop them for good,
+            // so keep the original bytes beside the archive first.
+            if let raw = try? JSONSerialization.jsonObject(with: data) as? [Any],
+               raw.count > lossy.elements.count {
+                preserveUnreadableHistory()
+            }
+            return lossy.elements
+        }
+        return try? decoder.decode([HistoryItem].self, from: data)
+    }
+
+    /// Copy an unreadable archive aside as `history.unreadable-<time>.json`.
+    nonisolated private static func preserveUnreadableHistory() {
+        let source = historyFileURL
+        let stamp = Int(Date().timeIntervalSince1970)
+        let copy = source.deletingLastPathComponent()
+            .appendingPathComponent("history.unreadable-\(stamp).json")
+        try? FileManager.default.copyItem(at: source, to: copy)
     }
 
     nonisolated private static func decodeHistory(_ data: Data) -> [HistoryItem] {
@@ -775,13 +843,31 @@ extension NotchModel {
         return (try? data.write(to: url, options: .atomic)) != nil
     }
 
+    /// When the last archive write was queued, for the leading edge below.
+    private static var lastHistoryWriteQueuedAt = Date.distantPast
+    private static let historySaveDebounce: TimeInterval = 0.4
+
+    /// Debounced with a leading edge. The first save after a quiet spell is
+    /// written at once, so a force quit (or a crash) a moment after an answer
+    /// lands no longer loses that answer's row (STO-08); saves that follow
+    /// within the debounce window, such as the generated title arriving, fold
+    /// into one trailing write as before.
     func saveHistory() {
         guard historyLoaded else { historySaveDeferred = true; return }
+        let now = Date()
+        if pendingHistorySave == nil,
+           now.timeIntervalSince(Self.lastHistoryWriteQueuedAt) >= Self.historySaveDebounce {
+            Self.lastHistoryWriteQueuedAt = now
+            let snapshot = history
+            Self.historyIO.async { Self.writeHistoryToDisk(snapshot) }
+            return
+        }
         pendingHistorySave?.cancel()
         let work = DispatchWorkItem { [weak self] in
             MainActor.assumeIsolated {
                 guard let self else { return }
                 self.pendingHistorySave = nil
+                Self.lastHistoryWriteQueuedAt = Date()
                 // Value-type snapshot on the main actor; the encode + write of the
                 // full archive happens on the utility queue.
                 let snapshot = self.history
@@ -789,27 +875,28 @@ extension NotchModel {
             }
         }
         pendingHistorySave = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.historySaveDebounce, execute: work)
     }
 
     /// Immediate, non-debounced archive write for rows that must not sit in the
     /// debounce window. `then` runs after the write lands (on the IO queue) —
     /// the agent path uses it to clear its crash-recovery marker only once the
-    /// row is safely on disk. Pre-load (launch recovery, whose marker is
-    /// already consumed) it falls back to the deferred-save path and runs the
-    /// completion immediately.
-    func saveHistoryNow(then completion: @escaping @Sendable () -> Void) {
+    /// row is safely on disk. Before the archive has loaded, the completion
+    /// is held until the merged archive is written, so a run that settles just
+    /// after launch keeps its crash marker until its row is really saved.
+    func saveHistoryNow(then completion: @escaping @Sendable (Bool) -> Void) {
         guard historyLoaded else {
             historySaveDeferred = true
-            completion()
+            deferredHistorySaveWaiters.append(completion)
             return
         }
         pendingHistorySave?.cancel()
         pendingHistorySave = nil
         let snapshot = history
         Self.historyIO.async {
-            Self.writeHistoryToDisk(snapshot)
-            completion()
+            // Report whether the row really reached the disk: the caller clears
+            // a crash marker on success and must keep it when the write failed.
+            completion(Self.writeHistoryToDisk(snapshot))
         }
     }
 

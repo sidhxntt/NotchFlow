@@ -1,9 +1,25 @@
 import AppKit
 import SwiftUI
 
+extension QuickReminderStore {
+    /// App-lifetime, like `FocusTimerStore.shared`: the panel folds the moment
+    /// the pointer goes to the Reminders permission prompt, and the save that
+    /// prompt was holding must still clear the line it filed.
+    static let shared = QuickReminderStore { text, due, completion in
+        RemindersService.createReminder(text, due: due) { result in
+            switch result {
+            case .success(let link):
+                QuickCaptureHistory.record(text, source: .reminder, link: link)
+                completion(.saved)
+            case .failure(let error): completion(.failed(reason: error.errorDescription))
+            }
+        }
+    }
+}
+
 /// One line of text, one schedule menu, one Save — the reminder twin of the
-/// Quick note card. Nothing is written on a timer here: a reminder rings, so it
-/// is only ever saved on an explicit Return or Save.
+/// Quick note card. Nothing is written on a timer: it is only ever saved on an
+/// explicit Return or Save.
 struct QuickReminderOverlayView: View {
     @ObservedObject var store: QuickReminderStore
     let close: () -> Void
@@ -70,13 +86,14 @@ struct QuickReminderOverlayView: View {
             HStack(spacing: 7) {
                 Text(statusText)
                     .font(.sf(10, weight: .medium)).foregroundStyle(statusColor)
-                    .lineLimit(1)
+                    .lineLimit(store.saveState == .failed ? 3 : 1)
+                    .fixedSize(horizontal: false, vertical: true)
                 if store.saveState == .idle {
                     Button("Open Reminders") {
                         NSWorkspace.shared.open(
                             URL(fileURLWithPath: "/System/Applications/Reminders.app"))
                     }
-                    .buttonStyle(.plain)
+                    .roomyPress()
                     .font(.sf(10, weight: .semibold))
                     .foregroundStyle(Tokens.accent)
                     .lineLimit(1)
@@ -86,20 +103,32 @@ struct QuickReminderOverlayView: View {
         }
         .padding(11)
         .background(Color.white.opacity(0.065), in: RoundedRectangle(cornerRadius: 13, style: .continuous))
-        .onAppear { fieldFocused = true }
+        // On the next run-loop turn: set during the appear, the focus is lost
+        // when this card replaces another card's field (UAT-10), because that
+        // field has not let go of the keyboard yet.
+        .onAppear { DispatchQueue.main.async { fieldFocused = true } }
     }
 
     private func save() {
         // The parser lives in the app layer (it is EventKit-adjacent), so the
         // date named in the line is read here and handed to the store.
-        store.save(parsed: RemindersService.futureDate(in: store.draft))
+        store.save(parsed: parsedDue)
+    }
+
+    /// The moment the line names, read the way the notch prompt reads it: a
+    /// repeat with no time ("water plants every day") starts at its 9 AM
+    /// default, so the reminder keeps its repeat (EventKit only attaches one to
+    /// a dated reminder).
+    private var parsedDue: Date? {
+        RemindersService.futureDate(in: store.draft)
+            ?? RemindersService.recurrenceDate(in: store.draft)
     }
 
     /// `.whenTyped` names the moment it actually found, so the menu says what
     /// will happen instead of making the user guess whether the line parsed.
     private func title(for option: QuickReminderSchedule) -> String {
         guard option == .whenTyped else { return option.title }
-        guard let parsed = RemindersService.futureDate(in: store.draft) else {
+        guard let parsed = parsedDue else {
             return "No date in text"
         }
         return parsed.formatted(date: .abbreviated, time: .shortened)
@@ -114,6 +143,9 @@ struct QuickReminderOverlayView: View {
         case .saved:
             return "Saved to Apple Reminders"
         case .failed:
+            // The service's own reason (Reminders access off, no list) says
+            // what to fix; Save alone would fail the same way forever.
+            if let reason = store.failureReason { return "Couldn’t save — \(reason)" }
             return "Couldn’t save — your text is safe"
         }
     }

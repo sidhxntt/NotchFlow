@@ -1,12 +1,22 @@
 name: Create Release Tag
 
-# Every app-source push to main ships a release. Website-only changes use the
-# Pages workflow and must not create an app tag or invoke Apple notarization.
+# A push to main ships a release only when it changes the app itself or how
+# the app is built, signed and packaged. Everything else (README and other
+# docs, tests, the website deployed by pages.yml, the model manifest the app
+# reads live from main, other tooling) must not create a tag, invoke Apple
+# notarization, or show every user an update. Commits skipped here still count
+# toward the version bump of the next release.
+# Tests/verify_release_tag_paths.sh checks which paths release.
 on:
   push:
     branches: [main]
-    paths-ignore:
-      - 'web/**'
+    paths:
+      - 'NotchFlow/**'
+      - 'NotchFlow.xcodeproj/**'
+      - '.github/workflows/release.yml'
+      - 'scripts/codesign-app.sh'
+      - 'scripts/create-dmg.sh'
+      - 'scripts/create-zip.sh'
 
 # `contents: write` creates the immutable version tag. `actions: write` starts
 # release.yml explicitly: a tag made with GITHUB_TOKEN cannot itself trigger a

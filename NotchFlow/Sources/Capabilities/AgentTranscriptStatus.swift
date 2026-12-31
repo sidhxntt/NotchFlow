@@ -104,6 +104,19 @@ public enum ClaudeTranscriptStatus {
         }.first
     }
 
+    /// The session's current permission mode, from the newest
+    /// `{"type":"permission-mode","permissionMode":…}` record. Claude Code
+    /// writes one at the start of every turn and on every Shift+Tab change, so
+    /// the newest one is the mode the session is in now.
+    public static func permissionMode(in entries: [[String: Any]]) -> String? {
+        for item in entries.reversed() where item["type"] as? String == "permission-mode" {
+            if let mode = nonEmpty(item["permissionMode"]) ?? nonEmpty(item["permission_mode"]) {
+                return mode
+            }
+        }
+        return nil
+    }
+
     /// The plan the session is presenting, from the newest `ExitPlanMode` call.
     ///
     /// The marker hook cannot supply this — it reads `command`/`file_path`/
@@ -264,6 +277,207 @@ public enum ClaudeTranscriptStatus {
 
 }
 
+/// Whether one Claude child agent (`<root>/subagents/agent-<id>.jsonl`) is
+/// still doing work its root session delegated.
+///
+/// Claude Code writes `agent-<id>.meta.json` beside each child and adds
+/// `"finished": true` to it once the agent is done. That is a better witness
+/// than the child's transcript: a background agent waiting on a long command,
+/// or on a background job of its own, goes quiet for many minutes, and the
+/// transcript stall rule would call it closed while it is still running.
+public enum ClaudeSubagentActivity {
+
+    /// How long an unfinished child may stay silent and still count. A CLI
+    /// killed mid-run never writes `finished`, so its children must not hold
+    /// the root session open past this.
+    public static let quietBackgroundLimit: TimeInterval = 60 * 60
+
+    public static func isWorking(meta: [String: Any]?, reading: AgentTranscriptReading,
+                                 inactiveFor idle: TimeInterval, workflowRunEnded: Bool = false) -> Bool {
+        // A Workflow's agents never get `finished`; their run's own record is
+        // what ends them (`workflowRunHoldsOpen`). A live run is counted from
+        // its journal (`ClaudeWorkflowJournal`); this is the answer for a run
+        // that has none, where the transcript decides.
+        if isWorkflowAgent(meta) {
+            return !workflowRunEnded && !reading.resolved(inactiveFor: idle).isSettled
+        }
+        if meta?["finished"] as? Bool == true { return false }
+        // The user pressed escape inside the child: it is not coming back.
+        if reading.terminal == .interrupted { return false }
+        if !reading.resolved(inactiveFor: idle).isSettled { return true }
+        // The transcript reads settled (answered, or quiet past the stall
+        // bound), but the meta says the agent has not finished.
+        return meta != nil && idle < quietBackgroundLimit
+    }
+
+    /// The meta file Claude Code keeps beside a child transcript.
+    public static func metaURL(forTranscript url: URL) -> URL {
+        url.deletingPathExtension().appendingPathExtension("meta.json")
+    }
+
+    /// The id in an agent's transcript name (`agent-<id>.jsonl`). Nil for the
+    /// other file that shares the folder, a Workflow run's `journal.jsonl`,
+    /// which would otherwise be counted as one more working agent each time an
+    /// agent starts or ends.
+    public static func agentID(forTranscript url: URL) -> String? {
+        let name = url.deletingPathExtension().lastPathComponent
+        return name.hasPrefix("agent-") ? String(name.dropFirst("agent-".count)) : nil
+    }
+
+    public static func isWorkflowAgent(_ meta: [String: Any]?) -> Bool {
+        meta?["inWorkflowRun"] as? Bool == true
+    }
+
+    /// A Workflow run in progress keeps its root session Working even while
+    /// none of its agents is writing (between phases, or every agent inside one
+    /// long command). Claude Code writes the run's record,
+    /// `<root>/workflows/wf_<id>.json`, only when the run ends — completed,
+    /// failed or killed — and its agents' transcripts live in
+    /// `<root>/subagents/workflows/wf_<id>/`. A run whose record never came
+    /// (the CLI was killed) stops counting after `quietBackgroundLimit`.
+    public static func workflowRunHoldsOpen(recordExists: Bool, newestAgentWriteAge: TimeInterval?) -> Bool {
+        guard !recordExists, let age = newestAgentWriteAge else { return false }
+        return age < quietBackgroundLimit
+    }
+
+    /// The run a workflow agent's transcript belongs to: the `wf_<id>` folder
+    /// it sits in under `subagents/workflows/`.
+    public static func workflowRunID(forTranscript url: URL) -> String? {
+        let run = url.deletingLastPathComponent()
+        guard run.deletingLastPathComponent().lastPathComponent == "workflows",
+              run.lastPathComponent.hasPrefix("wf_") else { return nil }
+        return run.lastPathComponent
+    }
+}
+
+/// A Claude Workflow run's own log, `subagents/workflows/wf_<id>/journal.jsonl`:
+/// one `started` record per agent (with its phase), then a `result` or `failed`
+/// record when that agent ends.
+public struct ClaudeWorkflowJournal: Equatable, Sendable {
+    private var started: [(id: String, phase: String?)] = []
+    private var ended = Set<String>()
+
+    public init() {}
+
+    public init(data: Data) {
+        var seen = Set<String>()
+        for line in String(decoding: data, as: UTF8.self).split(separator: "\n") {
+            guard let item = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
+                  let id = item["agentId"] as? String else { continue }
+            switch item["type"] as? String {
+            case "started":
+                if seen.insert(id).inserted { started.append((id, item["phase"] as? String)) }
+            case "result", "failed":
+                ended.insert(id)
+            default: break
+            }
+        }
+    }
+
+    public struct Phase: Equatable, Sendable {
+        public let title: String?
+        public let running: Int
+        public let ended: Int
+        public var started: Int { running + ended }
+    }
+
+    /// Agents started and not yet ended, across the whole run.
+    public var runningCount: Int { started.count { !ended.contains($0.id) } }
+
+    /// The phases with an agent running, in the order they began. A script can
+    /// overlap phases, so there may be several. Between phases, when nothing is
+    /// running, the last one to start an agent.
+    public var activePhases: [Phase] {
+        var order: [String?] = []
+        var counts: [String?: (running: Int, ended: Int)] = [:]
+        for agent in started {
+            if counts[agent.phase] == nil { order.append(agent.phase); counts[agent.phase] = (0, 0) }
+            if ended.contains(agent.id) { counts[agent.phase]!.ended += 1 } else { counts[agent.phase]!.running += 1 }
+        }
+        let phases = order.map { Phase(title: $0, running: counts[$0]!.running, ended: counts[$0]!.ended) }
+        let active = phases.filter { $0.running > 0 }
+        if !active.isEmpty { return active }
+        guard let last = started.last?.phase else { return Array(phases.suffix(1)) }
+        return phases.filter { $0.title == last }
+    }
+
+    public static func == (a: Self, b: Self) -> Bool {
+        a.ended == b.ended && a.started.elementsEqual(b.started) { $0.id == $1.id && $0.phase == $1.phase }
+    }
+}
+
+/// One Workflow run in progress, as the session's row describes it.
+public struct ClaudeWorkflowRun: Equatable, Identifiable, Sendable {
+    public let id: String
+    public let name: String
+    /// One line per active phase, counting that phase's agents only:
+    /// "Step 2/3 Build · 4 running · 6/10 done".
+    public let phaseLines: [String]
+    /// This run's share of the session's sub-agent badge. The phase lines count
+    /// the same agents, so the two always agree.
+    public let runningAgents: Int
+
+    public init(id: String, name: String?, plannedPhases: [String] = [], journal: ClaudeWorkflowJournal) {
+        self.id = id
+        self.name = name ?? "Workflow"
+        runningAgents = journal.runningCount
+        phaseLines = journal.activePhases.map { phase in
+            var parts: [String] = []
+            if let title = phase.title, !title.isEmpty {
+                // A script may start a phase its plan does not list.
+                parts.append(plannedPhases.firstIndex(of: title)
+                    .map { "Step \($0 + 1)/\(plannedPhases.count) \(title)" } ?? title)
+            }
+            if phase.running > 0 { parts.append("\(phase.running) running") }
+            parts.append("\(phase.ended)/\(phase.started) done")
+            return parts.joined(separator: " · ")
+        }
+    }
+
+    public var summary: String { ([name] + phaseLines).joined(separator: ", ") }
+
+    /// The phase titles a script's `meta` declares, in order. `meta` must be a
+    /// plain literal, so its `phases` array can be read without running it.
+    public static func plannedPhases(inScript script: String) -> [String] {
+        guard let start = script.range(of: #"\bphases\s*:\s*\["#, options: .regularExpression) else { return [] }
+        var titles: [String] = []
+        var quote: Character?
+        var escaped = false
+        var text = ""
+        var key = ""
+        var depth = 1
+        for character in script[start.upperBound...] {
+            if let open = quote {
+                if escaped { text.append(character); escaped = false }
+                else if character == "\\" { escaped = true }
+                else if character == open {
+                    quote = nil
+                    if key.hasSuffix("title:") { titles.append(text) }
+                    key = ""
+                } else { text.append(character) }
+                continue
+            }
+            switch character {
+            case "'", "\"", "`": quote = character; text = ""
+            case "[": depth += 1
+            case "]":
+                depth -= 1
+                if depth == 0 { return titles }
+            case _ where character.isWhitespace: break
+            default: key.append(character)
+            }
+        }
+        return []
+    }
+
+    /// Claude Code saves a run's script as `workflows/scripts/<name>-wf_<id>.js`.
+    public static func name(runID: String, scriptFiles: [String]) -> String? {
+        let suffix = "-\(runID).js"
+        return scriptFiles.first { $0.hasSuffix(suffix) && $0.count > suffix.count }
+            .map { String($0.dropLast(suffix.count)) }
+    }
+}
+
 /// Reads turn-terminal events out of a Codex rollout transcript.
 ///
 /// Codex nests both events one level down, inside an `event_msg` envelope:
@@ -276,15 +490,34 @@ public struct CodexSessionIdentity: Equatable, Sendable {
     public let id: String
     public let parentID: String?
     public let isSubagent: Bool
+    /// An auto-review (guardian) thread Codex spawns to judge one approval:
+    /// a child for grouping approvals, but not work the user delegated, so it
+    /// does not count toward the session's sub-agent badge.
+    public let isApprovalReviewer: Bool
 
-    public init(id: String, parentID: String?, isSubagent: Bool) {
+    public init(id: String, parentID: String?, isSubagent: Bool, isApprovalReviewer: Bool = false) {
         self.id = id
         self.parentID = parentID
         self.isSubagent = isSubagent
+        self.isApprovalReviewer = isApprovalReviewer
     }
 }
 
 public enum CodexTranscriptStatus {
+
+    /// Who reviews this session's approval requests, from the newest
+    /// `turn_context` record (`user`, `auto_review` or `guardian_subagent`).
+    /// Codex writes one per turn, so a mid-session `/approvals` change shows up
+    /// on the next turn.
+    public static func approvalsReviewer(in entries: [[String: Any]]) -> String? {
+        for item in entries.reversed() where item["type"] as? String == "turn_context" {
+            if let payload = item["payload"] as? [String: Any],
+               let reviewer = nonEmpty(payload["approvals_reviewer"]) {
+                return reviewer
+            }
+        }
+        return nil
+    }
 
     /// The newest goal update is authoritative. Codex writes a full goal object
     /// each time its lifecycle changes, so there is no need to infer completion
@@ -334,7 +567,13 @@ public enum CodexTranscriptStatus {
             ?? (spawn?["thread_spawn"] as? [String: Any]).flatMap { nonEmpty($0["parent_thread_id"]) }
             ?? (isSubagent ? nonEmpty(meta["session_id"]).flatMap { $0 == id ? nil : $0 } : nil)
 
-        return CodexSessionIdentity(id: id, parentID: parentID, isSubagent: isSubagent)
+        // Auto-review writes `source: {"subagent": {"other": "guardian"}}` and
+        // `thread_source: "guardian_review"`.
+        let isReviewer = nonEmpty(meta["thread_source"]) == "guardian_review"
+            || nonEmpty(spawn?["other"]) == "guardian"
+
+        return CodexSessionIdentity(id: id, parentID: parentID, isSubagent: isSubagent,
+                                    isApprovalReviewer: isReviewer)
     }
 
     private static func nonEmpty(_ value: Any?) -> String? {
@@ -359,10 +598,52 @@ public enum CodexTranscriptStatus {
     /// whether a turn has *stalled* depends on how long ago that was. A scanner
     /// that re-reads a large rollout every half second only to re-derive the
     /// same two booleans is doing all of the work and none of the thinking.
+    ///
+    /// A `task_complete` carrying an `error` (`usage_limit_exceeded`, say) is a
+    /// turn that failed, not one that finished: it reads Closed, never a green
+    /// Done.
     public static func signals(in entries: [[String: Any]]) -> (completed: Bool, aborted: Bool) {
         let turn = activeTurn(in: entries)
-        return (completed: turn.contains { event($0, is: "task_complete") },
-                aborted: turn.contains { event($0, is: "turn_aborted") })
+        let completions = turn.filter { event($0, is: "task_complete") }
+        let failed = completions.contains { failedCompletion($0) }
+        return (completed: completions.contains { !failedCompletion($0) },
+                aborted: failed || turn.contains { event($0, is: "turn_aborted") })
+    }
+
+    private static func failedCompletion(_ item: [String: Any]) -> Bool {
+        guard let payload = item["payload"] as? [String: Any], let error = payload["error"] else { return false }
+        return !(error is NSNull)
+    }
+
+    /// The session is waiting on the user's answer: the newest turn called
+    /// `request_user_input` and no `function_call_output` with that `call_id`
+    /// has come back. Codex persists neither the request event nor a hook for
+    /// it, so this is the only witness.
+    public static func awaitsAnswer(in entries: [[String: Any]]) -> Bool {
+        var pending = Set<String>()
+        for item in activeTurn(in: entries) where item["type"] as? String == "response_item" {
+            guard let payload = item["payload"] as? [String: Any],
+                  let callID = nonEmpty(payload["call_id"]) else { continue }
+            switch payload["type"] as? String {
+            case "function_call" where payload["name"] as? String == "request_user_input":
+                pending.insert(callID)
+            case "function_call_output":
+                pending.remove(callID)
+            default:
+                continue
+            }
+        }
+        return !pending.isEmpty
+    }
+
+    /// Whether the newest turn runs with no approvals at all
+    /// (`approval_policy: never`, which `--yolo` and full-auto `exec` use).
+    public static func neverAsks(in entries: [[String: Any]]) -> Bool {
+        for item in entries.reversed() where item["type"] as? String == "turn_context" {
+            guard let payload = item["payload"] as? [String: Any] else { continue }
+            return payload["approval_policy"] as? String == "never"
+        }
+        return false
     }
 
     public static func terminal(in entries: [[String: Any]],
@@ -381,6 +662,7 @@ public enum CodexTranscriptStatus {
                   let collaboration = payload["collaboration_mode"] as? [String: Any] else { return nil }
             return collaboration["mode"] as? String
         }
+        if awaitsAnswer(in: entries) { return .question }
         if modes.last == "plan" { return .planning }
         if modes.last != nil, modes.dropLast().last == "plan" { return .planReady }
         return .working

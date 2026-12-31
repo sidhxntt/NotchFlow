@@ -6,6 +6,6 @@ set -euo pipefail
 # offered an unconstrained horizontal size and cannot reliably prevent overlap.
 source_file='NotchFlow/Sources/Settings'
 
-for row in agentPermissionDelayRow agentStalledAfterRow agentSessionWindowRow agentSubagentBadgeRow; do
+for row in agentStalledAfterRow agentSessionWindowRow agentSubagentBadgeRow; do
   rg -U "(?s)(?:private )?var ${row}: some View \{.*?settingRow\(.*?forceStacked: true" "$source_file" >/dev/null
 done

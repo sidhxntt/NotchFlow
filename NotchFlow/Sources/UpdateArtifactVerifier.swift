@@ -76,20 +76,38 @@ struct UpdateArtifactVerifier {
     static let canonicalArchitecture = "arm64"
 
     private let expectedBundleIdentifier: String
-    private let expectedTeamIdentifier: String
+    private let acceptedTeamIdentifiers: Set<String>
     private let expectedVersion: String
     private let toolRunner: UpdateToolRunning
 
+    /// `acceptedTeamIdentifiers` normally holds one Apple Team ID. It holds two
+    /// for exactly one transition release when the signing team changes (see
+    /// "Changing the Apple Team ID" in RELEASING.md); an empty set accepts
+    /// nothing.
     init(
         expectedBundleIdentifier: String,
-        expectedTeamIdentifier: String,
+        acceptedTeamIdentifiers: Set<String>,
         expectedVersion: String,
         toolRunner: UpdateToolRunning = UpdateProcessRunner()
     ) {
         self.expectedBundleIdentifier = expectedBundleIdentifier
-        self.expectedTeamIdentifier = expectedTeamIdentifier
+        self.acceptedTeamIdentifiers = acceptedTeamIdentifiers
         self.expectedVersion = expectedVersion
         self.toolRunner = toolRunner
+    }
+
+    /// Parses the `UpdateTeamIdentifier` Info.plist value: one Team ID, or
+    /// several separated by commas or whitespace. Any entry that is not a
+    /// ten-character Apple Team ID makes the whole value invalid (empty set),
+    /// so a typo disables in-app updates instead of widening what is trusted.
+    static func teamIdentifiers(fromInfoValue value: String?) -> Set<String> {
+        let entries = (value ?? "")
+            .split(whereSeparator: { $0 == "," || $0.isWhitespace })
+            .map(String.init)
+        guard !entries.isEmpty,
+              entries.allSatisfy({ $0.range(of: #"^[A-Z0-9]{10}$"#, options: .regularExpression) != nil })
+        else { return [] }
+        return Set(entries)
     }
 
     static func releaseVersion(fromTag tag: String) throws -> String {
@@ -173,7 +191,12 @@ struct UpdateArtifactVerifier {
         guard lines.contains(where: { $0.hasPrefix("Authority=Developer ID Application:") }) else {
             throw UpdateArtifactVerificationError.wrongSigner
         }
-        guard lines.contains("TeamIdentifier=\(expectedTeamIdentifier)") else {
+        let signedTeams = lines.compactMap { line -> String? in
+            line.hasPrefix("TeamIdentifier=") ? String(line.dropFirst("TeamIdentifier=".count)) : nil
+        }
+        guard signedTeams.count == 1, let signedTeam = signedTeams.first,
+              acceptedTeamIdentifiers.contains(signedTeam)
+        else {
             throw UpdateArtifactVerificationError.wrongTeamIdentifier
         }
 

@@ -396,6 +396,20 @@ func codexSubagentIsRecognised() {
     #expect(identity?.parentID == "parent-019ff608")
 }
 
+@Test("an auto-review guardian thread is a child but not a delegated sub-agent")
+func codexGuardianIsAnApprovalReviewer() {
+    // As written by Codex 0.179.0 auto-review (seen in local rollouts).
+    let identity = CodexTranscriptStatus.identity(in: [
+        "id": "01a29d27-5fe3", "session_id": "01a29d27-5078",
+        "parent_thread_id": "01a29d27-5078", "thread_source": "guardian_review",
+        "source": ["subagent": ["other": "guardian"]]
+    ])
+    #expect(identity?.isSubagent == true)
+    #expect(identity?.parentID == "01a29d27-5078")
+    #expect(identity?.isApprovalReviewer == true)
+    #expect(CodexTranscriptStatus.identity(in: codexSubagentMeta())?.isApprovalReviewer == false)
+}
+
 @Test("a Codex sub-agent keeps its own id, not its parent's")
 func codexSubagentKeepsItsOwnID() {
     // Preferring `session_id` gave every concurrent sibling the parent's id,
@@ -557,4 +571,183 @@ func settledSessionsHaveNoBadge() {
     }
     #expect(AgentSessionState(id: "s", source: .codex, status: .working,
                               subagentCount: 0).subagentBadge == nil)
+}
+
+@Test("a window another session of the same model proved applies to a fresh one")
+func provenWindowAppliesToFreshSessions() {
+    // Seen on the owner's Mac: Opus sessions at 349k, 366k and 705k with
+    // `"model": "opus"` (no [1m]), while a fresh one at 90k read "/ 200,000".
+    #expect(AgentModelContextWindow.provenTier(source: .claude, used: 349_047) == 1_000_000)
+    #expect(AgentModelContextWindow.window(for: "claude-opus-5-5", source: .claude,
+                                           observedUsed: 90_921, proven: 1_000_000) == 1_000_000)
+}
+
+@Test("usage inside the standard tier proves nothing")
+func standardUsageProvesNothing() {
+    #expect(AgentModelContextWindow.provenTier(source: .claude, used: 150_000) == nil)
+    #expect(AgentModelContextWindow.provenTier(source: .claude, used: nil) == nil)
+}
+
+// MARK: - AI activity project context
+
+@Test("a project's context is its newest live session of the selected provider")
+func projectContextIsNewestSessionOfProvider() {
+    let now = Date()
+    let candidates: [AIActivityContextCandidate] = [
+        .init(provider: "Claude", sessionID: "a", used: 13_000, window: 200_000, lastActivityAt: now.addingTimeInterval(-90)),
+        .init(provider: "Claude", sessionID: "b", used: 36_000, window: 200_000, lastActivityAt: now.addingTimeInterval(-10)),
+        .init(provider: "Codex", sessionID: "c", used: 90_000, window: 272_000, lastActivityAt: now)
+    ]
+    let reading = AIActivityProjectContext.reading(provider: "Claude", among: candidates)
+    #expect(reading == .init(used: 36_000, window: 200_000, liveSessions: 2))
+    #expect(reading?.remaining == 164_000)
+    #expect(reading?.percentUsed == 18)
+    #expect(AIActivityProjectContext.reading(provider: "Codex", among: candidates)?.used == 90_000)
+    #expect(AIActivityProjectContext.reading(provider: "Chat", among: candidates) == nil)
+}
+
+@Test("a live session that also has recorded usage counts once")
+func liveAndRecordedSessionsCountOnce() {
+    let live: [AIActivityContextCandidate] = [
+        .init(provider: "Claude", sessionID: "S1", used: 1, window: nil, lastActivityAt: nil),
+        .init(provider: "Codex", sessionID: "0199a1b2-c3d4-4e5f-8a9b-0c1d2e3f4a5b", used: 1, window: nil, lastActivityAt: nil),
+        .init(provider: "Claude", sessionID: nil, used: nil, window: nil, lastActivityAt: nil)
+    ]
+    let recorded: Set<String> = ["s1", "s2", "rollout-2026-12-22T10-00-00-0199a1b2-c3d4-4e5f-8a9b-0c1d2e3f4a5b"]
+    #expect(AIActivityProjectContext.sessionCount(recorded: recorded, live: live) == 4)
+}
+
+// MARK: - Session origin
+
+@Test("Claude sessions started through the SDK are background runs")
+func claudeSDKEntrypointsAreBackground() {
+    #expect(AgentSessionOrigin.isBackgroundClaude(entrypoint: "sdk-cli"))
+    #expect(AgentSessionOrigin.isBackgroundClaude(entrypoint: "sdk-ts"))
+    #expect(!AgentSessionOrigin.isBackgroundClaude(entrypoint: "cli"))
+    #expect(!AgentSessionOrigin.isBackgroundClaude(entrypoint: "claude-vscode"))
+    #expect(!AgentSessionOrigin.isBackgroundClaude(entrypoint: "claude-desktop"))
+    #expect(!AgentSessionOrigin.isBackgroundClaude(entrypoint: nil))
+}
+
+@Test("codex exec and MCP-served Codex are background runs; TUI, IDE and app are not")
+func codexExecAndMCPAreBackground() {
+    #expect(AgentSessionOrigin.isBackgroundCodex(source: "exec", originator: "codex_exec"))
+    #expect(AgentSessionOrigin.isBackgroundCodex(source: "mcp", originator: "codex_mcp"))
+    #expect(AgentSessionOrigin.isBackgroundCodex(source: nil, originator: "codex_exec"))
+    #expect(!AgentSessionOrigin.isBackgroundCodex(source: "cli", originator: "codex-tui"))
+    #expect(!AgentSessionOrigin.isBackgroundCodex(source: "vscode", originator: "Codex Desktop"))
+    #expect(!AgentSessionOrigin.isBackgroundCodex(source: ["subagent": ["other": "guardian"]], originator: "codex-tui"))
+}
+
+@Test("only the user's own folders count, never tool data or temp folders")
+func onlyUserFoldersCount() {
+    let home = "/Users/someone"
+    #expect(AgentSessionOrigin.isUserFolder("/Users/someone/Desktop/Code/App", home: home))
+    #expect(AgentSessionOrigin.isUserFolder("/Users/someone", home: home))
+    #expect(AgentSessionOrigin.isUserFolder("/Volumes/Work/repo", home: home))
+    #expect(!AgentSessionOrigin.isUserFolder("/Users/someone/.claude-mem/observer-sessions/-123", home: home))
+    #expect(!AgentSessionOrigin.isUserFolder("/Users/someone/.codex", home: home))
+    #expect(!AgentSessionOrigin.isUserFolder("/private/tmp/claude-501/x/scratchpad", home: home))
+    #expect(!AgentSessionOrigin.isUserFolder("/var/folders/x1/abc/T/run", home: home))
+    #expect(!AgentSessionOrigin.isUserFolder(nil, home: home))
+    #expect(!AgentSessionOrigin.isUserFolder("  ", home: home))
+}
+
+@Test("a Claude session someone started counts wherever it runs")
+func interactiveClaudeCountsInAnyFolder() {
+    let home = "/Users/someone"
+    let scratch = "/private/tmp/claude-501/-Users-someone-App/9460d1f3-6a6d-43e2-ae03-98283132c5e3/scratchpad/trial"
+    let hidden = "/Users/someone/.claude-mem/observer-sessions/-123"
+    #expect(AgentSessionOrigin.isUserClaude(entrypoint: "cli", cwd: scratch, home: home))
+    #expect(AgentSessionOrigin.isUserClaude(entrypoint: "cli", cwd: "/Users/someone/.dotfiles", home: home))
+    #expect(!AgentSessionOrigin.isUserClaude(entrypoint: "sdk-cli", cwd: scratch, home: home))
+    #expect(!AgentSessionOrigin.isUserClaude(entrypoint: "sdk-cli", cwd: hidden, home: home))
+    #expect(!AgentSessionOrigin.isUserClaude(entrypoint: "sdk-cli", cwd: "/Users/someone/App", home: home))
+    // No record of who started it: the folder decides, as before.
+    #expect(!AgentSessionOrigin.isUserClaude(entrypoint: nil, cwd: hidden, home: home))
+    #expect(!AgentSessionOrigin.isUserClaude(entrypoint: nil, cwd: scratch, home: home))
+    #expect(AgentSessionOrigin.isUserClaude(entrypoint: nil, cwd: "/Users/someone/App", home: home))
+    #expect(!AgentSessionOrigin.isUserClaude(entrypoint: "cli", cwd: nil, home: home))
+}
+
+@Test("a folder in a Claude session's scratchpad names the session that owns it")
+func scratchpadNamesItsOwner() {
+    let id = "9460d1f3-6a6d-43e2-ae03-98283132c5e3"
+    #expect(AgentSessionOrigin.scratchpadOwner(of: "/private/tmp/claude-501/-Users-someone-App/\(id)/scratchpad/trial/api")
+            == .init(projectFolder: "-Users-someone-App", sessionID: id))
+    #expect(AgentSessionOrigin.scratchpadOwner(of: "/tmp/claude-501/-Users-someone-App/\(id)/scratchpad")
+            == .init(projectFolder: "-Users-someone-App", sessionID: id))
+    #expect(AgentSessionOrigin.scratchpadOwner(of: "/private/tmp/claude-501/-Users-someone-App/\(id)/tasks") == nil)
+    #expect(AgentSessionOrigin.scratchpadOwner(of: "/private/tmp/claude-501/-Users-someone-App/notes/scratchpad") == nil)
+    #expect(AgentSessionOrigin.scratchpadOwner(of: "/Users/someone/scratchpad/App") == nil)
+}
+
+// MARK: - UAT-03: a short NotchFlow Codex run
+
+/// The records a two-second `run pwd` task wrote through Codex 0.179's
+/// app-server, with private text removed. The file is far below the scanner's
+/// 1 MB tail window, which is the case that used to read back empty.
+private func shortCodexRollout() -> String {
+    let usage: [String: Any] = ["input_tokens": 15521, "cached_input_tokens": 15390,
+                                "cache_write_input_tokens": 98, "output_tokens": 16,
+                                "reasoning_output_tokens": 0, "total_tokens": 15537]
+    let records: [[String: Any]] = [
+        ["timestamp": "2026-12-22T12:52:14.080Z", "type": "session_meta",
+         "payload": ["id": "01a29dcf-3767-7a91-b7a3-7cd65f083ae2",
+                     "session_id": "01a29dcf-3767-7a91-b7a3-7cd65f083ae2",
+                     "cwd": "/Users/someone/Desktop/Project", "originator": "NotchFlow",
+                     "source": "vscode", "cli_version": "0.179.0"]],
+        ["timestamp": "2026-12-22T12:52:14.082Z", "type": "event_msg",
+         "payload": ["type": "task_started"]],
+        ["timestamp": "2026-12-22T12:52:15.012Z", "type": "turn_context",
+         "payload": ["cwd": "/Users/someone/Desktop/Project", "approvals_reviewer": "auto_review"]],
+        ["timestamp": "2026-12-22T12:52:18.134Z", "type": "token_usage_record",
+         "payload": ["model": "gpt-5.6-luna", "usage": usage]],
+        ["timestamp": "2026-12-22T12:52:18.135Z", "type": "event_msg",
+         "payload": ["type": "token_count",
+                     "info": ["last_token_usage": usage, "total_token_usage": usage,
+                              "model_context_window": 258400]]],
+        ["timestamp": "2026-12-22T12:52:18.887Z", "type": "event_msg",
+         "payload": ["type": "task_complete", "last_agent_message": "/Users/someone/Desktop/Project",
+                     "duration_ms": 4811]],
+    ]
+    return records.map { String(decoding: try! JSONSerialization.data(withJSONObject: $0), as: UTF8.self) }
+        .joined(separator: "\n") + "\n"
+}
+
+@Test("a rollout smaller than the tail window is read whole, so a finished run reads Done with its context")
+func shortRolloutTailReadsWhole() throws {
+    let url = FileManager.default.temporaryDirectory
+        .appendingPathComponent("uat03-\(UUID().uuidString).jsonl")
+    try shortCodexRollout().write(to: url, atomically: true, encoding: .utf8)
+    defer { try? FileManager.default.removeItem(at: url) }
+
+    let tail = try #require(AgentTranscriptFiles.read(url, limit: 1024 * 1024, tail: true))
+    let entries = String(decoding: tail, as: UTF8.self).split(separator: "\n")
+        .compactMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any] }
+    #expect(entries.count == 6)
+    let signals = CodexTranscriptStatus.signals(in: entries)
+    #expect(signals.completed)
+    #expect(!signals.aborted)
+    let context = try #require(CodexTranscriptContext.latest(in: tail))
+    #expect(context.used == 15537)
+    #expect(context.window == 258400)
+}
+
+@Test("a rollout larger than the tail window reads only its last bytes")
+func longRolloutTailReadsTheEnd() throws {
+    let url = FileManager.default.temporaryDirectory
+        .appendingPathComponent("uat03-long-\(UUID().uuidString).jsonl")
+    try (String(repeating: "x", count: 100) + "END").write(to: url, atomically: true, encoding: .utf8)
+    defer { try? FileManager.default.removeItem(at: url) }
+    let tail = try #require(AgentTranscriptFiles.read(url, limit: 3, tail: true))
+    #expect(String(decoding: tail, as: UTF8.self) == "END")
+}
+
+@Test("Codex runs NotchFlow started are recognised by their originator")
+func notchFlowCodexRunsAreRecognised() {
+    #expect(AgentSessionOrigin.isNotchFlowCodex(originator: "NotchFlow"))
+    #expect(!AgentSessionOrigin.isNotchFlowCodex(originator: "codex-tui"))
+    #expect(!AgentSessionOrigin.isNotchFlowCodex(originator: "Codex Desktop"))
+    #expect(!AgentSessionOrigin.isNotchFlowCodex(originator: nil))
 }

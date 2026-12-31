@@ -159,6 +159,36 @@ final class IntroAnimation {
         start()
     }
 
+    /// Whether the first-run intro should wait for a later launch: another app
+    /// owns a window that covers this whole screen, which is what a full-screen
+    /// app, a Keynote or PowerPoint presentation, or a full-screen video looks
+    /// like. Blacking that out for seven seconds is the wrong first impression,
+    /// and in a presentation it happens in front of an audience. A maximised
+    /// window does not count: it stops below the menu bar. Reading window
+    /// bounds needs no permission. Screen recording cannot be detected this
+    /// way; the intro stays skippable with Esc or a click for that case.
+    static func shouldDefer(on screen: NSScreen) -> Bool {
+        guard let front = NSWorkspace.shared.frontmostApplication,
+              front.processIdentifier != ProcessInfo.processInfo.processIdentifier,
+              let windows = CGWindowListCopyWindowInfo(
+                  [.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID
+              ) as? [[String: Any]] else { return false }
+        let target = screen.cgFrame
+        // Full-screen apps and presentations draw at the normal level (0), and
+        // a game that captured the display draws at the shielding level. A
+        // transparent overlay utility in between is not a reason to wait.
+        let shielding = Int(CGShieldingWindowLevel())
+        return windows.contains { info in
+            let layer = info[kCGWindowLayer as String] as? Int ?? 0
+            guard layer == 0 || layer >= shielding,
+                  (info[kCGWindowOwnerPID as String] as? pid_t) == front.processIdentifier,
+                  let boundsInfo = info[kCGWindowBounds as String] as? NSDictionary,
+                  let bounds = CGRect(dictionaryRepresentation: boundsInfo as CFDictionary)
+            else { return false }
+            return bounds.contains(target)
+        }
+    }
+
     // MARK: - Window
 
     private func buildWindow(on screen: NSScreen) {
@@ -764,6 +794,10 @@ final class IntroAnimation {
 /// request to skip — the same escape hatch Esc gives.
 private final class SkipCatcherView: NSView {
     var onSkip: (() -> Void)?
+    /// macOS 14's cooperative activation can leave the app inactive while the
+    /// veil is up (the user was typing elsewhere). Without this, the first
+    /// click only activates the app and a second one is needed to skip.
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     override func mouseDown(with event: NSEvent) { onSkip?() }
     override func rightMouseDown(with event: NSEvent) { onSkip?() }
     override func hitTest(_ point: NSPoint) -> NSView? { self }

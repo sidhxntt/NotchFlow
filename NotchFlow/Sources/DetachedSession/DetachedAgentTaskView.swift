@@ -250,7 +250,15 @@ struct DetachedAgentTaskView: View {
             let jpegs = await Task.detached(priority: .userInitiated) {
                 images.compactMap { NotchModel.encodeJPEGForVision($0) }
             }.value
-            if interrupting {
+            if !manager.tasks.contains(where: { $0.id == task.id }), let session = task.sessionID {
+                // The card was dismissed while this window stayed open: the
+                // manager no longer knows the task, so a plain follow-up would
+                // go nowhere. Rebuild it from what this window last saw and
+                // resume the session, as reopening it from Recent does.
+                manager.resume(taskID: task.id, engine: task.engine, folder: task.folder,
+                               headline: task.prompt, session: session,
+                               priorRounds: task.exchanges, prompt: line, imagesJPEG: jpegs)
+            } else if interrupting {
                 manager.interrupt(taskID: task.id, prompt: line, imagesJPEG: jpegs)
             } else {
                 manager.followUp(taskID: task.id, prompt: line, imagesJPEG: jpegs)

@@ -9,7 +9,7 @@
   "scope": "./",
   "display": "browser",
   "background_color": "#f6f5f1",
-  "theme_color": "#8ea4b9",
+  "theme_color": "#5d7186",
   "categories": ["productivity", "utilities", "developer"],
   "icons": [
     { "src": "favicon-96.png", "sizes": "96x96", "type": "image/png", "purpose": "any" },

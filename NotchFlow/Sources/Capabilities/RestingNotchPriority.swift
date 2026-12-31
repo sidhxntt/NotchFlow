@@ -36,7 +36,8 @@ public struct RestingNotchInputs: Equatable, Sendable {
     /// The panel is open somewhere, so the resting notch shows nothing at all.
     public var panelOpen: Bool
     /// Settings → Appearance → "Live activity". When off, it keeps the
-    /// collapsed notch clear by silencing every preview slot.
+    /// collapsed notch clear by silencing every preview slot except an agent
+    /// waiting on the user (see `RestingNotchPriority.isMuted`).
     public var liveActivityEnabled: Bool
 
     public var notifications: Bool
@@ -72,10 +73,13 @@ public struct RestingNotchInputs: Equatable, Sendable {
 public enum RestingNotchPriority {
 
     /// The slots the "Live activity" switch silences. The setting is the single
-    /// master control for previews in the collapsed notch, so off leaves it blank.
+    /// master control for previews in the collapsed notch, so off silences every
+    /// one of them except `.agentQuestion`: an agent that has stopped until the
+    /// user answers is not a preview, and hiding it would leave the run stuck
+    /// with nothing on screen to say so (order.md R1).
     public static func isMuted(_ slot: RestingNotchSlot, liveActivityEnabled: Bool) -> Bool {
         guard !liveActivityEnabled else { return false }
-        return slot != .none
+        return slot != .none && slot != .agentQuestion
     }
 
     /// The one shoulder occupant, resolved in the order `order.md` specifies.

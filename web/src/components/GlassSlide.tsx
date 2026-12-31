@@ -181,8 +181,8 @@ const css = `
 /* a sheen that crosses the glass each time a slide lands */
 .gsl-root::after{content:"";position:absolute;inset:0;pointer-events:none;background:linear-gradient(105deg,rgba(255,255,255,0) 32%,rgba(255,255,255,.6) 48%,rgba(255,255,255,0) 62%);transform:translateX(-100%)}
 .gsl-tile{display:block;position:relative;flex:none;height:100%;aspect-ratio:1/1.07;border-radius:21px;background:#141414;color:#fff;overflow:hidden;box-shadow:0 12px 22px -12px rgba(20,30,40,.5),inset 0 1px 0 rgba(255,255,255,.12)}
-.gsl-tile svg{display:block;max-width:none;position:absolute;left:50%;top:50%;width:38px;height:38px;margin:-19px 0 0 -19px;transition:transform .75s cubic-bezier(.3,1.25,.4,1),opacity .4s ease}
-.gsl-tile .gsl-fig{position:absolute;inset:0;display:grid;place-items:center;font-size:76px;font-weight:500;line-height:1;letter-spacing:-.06em;font-variant-numeric:tabular-nums;transition:transform .75s cubic-bezier(.3,1.25,.4,1),opacity .4s ease}
+.gsl-tile svg{display:block;max-width:none;position:absolute;left:50%;top:50%;width:38px;height:38px;margin:-19px 0 0 -19px;transition:transform .75s cubic-bezier(.2,.8,.2,1),opacity .4s ease}
+.gsl-tile .gsl-fig{position:absolute;inset:0;display:grid;place-items:center;font-size:76px;font-weight:500;line-height:1;letter-spacing:-.06em;font-variant-numeric:tabular-nums;transition:transform .75s cubic-bezier(.2,.8,.2,1),opacity .4s ease}
 .gsl-sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 .gsl-tile .gsl-out{opacity:0;transform:scale(.6) rotate(-24deg)}
 .gsl-tile .gsl-wait{opacity:0;transform:scale(1.5) rotate(18deg);transition:none}
@@ -190,7 +190,7 @@ const css = `
 .gsl-n{display:block;font-size:10px;font-weight:500;opacity:.6;font-variant-numeric:tabular-nums;letter-spacing:.02em;line-height:1.2}
 .gsl-h{margin:11px 0 0;padding:0;font-size:25px;font-weight:500;line-height:1.02;letter-spacing:-.045em;text-wrap:balance}
 .gsl-stack{display:grid}
-.gsl-stack>span{display:block;grid-area:1/1;transition:transform .62s cubic-bezier(.3,1.25,.4,1),opacity .36s ease}
+.gsl-stack>span{display:block;grid-area:1/1;transition:transform .62s cubic-bezier(.2,.8,.2,1),opacity .36s ease}
 .gsl-stack>.gsl-out{opacity:0;transform:translateY(-55%)}
 .gsl-stack>.gsl-wait{opacity:0;transform:translateY(55%);transition:none}
 .gsl-foot{margin-top:auto;display:flex;align-items:center;gap:6px}
@@ -200,7 +200,7 @@ const css = `
 .gsl-auto:hover .gsl-bar i,.gsl-auto:focus-within .gsl-bar i{animation-play-state:paused}
 @keyframes gsl-fill{0%{transform:scaleX(0)}100%{transform:scaleX(1)}}
 .gsl-foot button{flex:none;width:26px;height:26px;border:0;margin:0;padding:0;font:inherit;-webkit-appearance:none;appearance:none;border-radius:50%;background:rgba(255,255,255,.75);color:#141414;display:grid;position:relative;place-items:center;cursor:pointer;-webkit-tap-highlight-color:transparent;
-  transition:transform .22s cubic-bezier(.3,1.5,.5,1),background-color .2s}
+  transition:transform .22s cubic-bezier(.2,.8,.2,1),background-color .2s}
 .gsl-foot button::before{content:"";position:absolute;inset:-9px}
 .gsl-foot button:hover{background:#fff}
 .gsl-foot button:active{transform:scale(.88)}

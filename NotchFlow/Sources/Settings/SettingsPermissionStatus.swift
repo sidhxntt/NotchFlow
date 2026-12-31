@@ -7,15 +7,18 @@ import EventKit
 import SwiftUI
 import UserNotifications
 
-/// A common vocabulary for the TCC-backed capabilities shown in General. Some
+/// A common vocabulary for the TCC-backed capabilities shown in Global. Some
 /// frameworks use different native enums, but the settings UI only needs these
-/// four user-facing states.
+/// user-facing states.
 enum SettingsPermissionStatus: Equatable {
     case checking
     case notDetermined
     case denied
     case granted
     case unavailable
+    /// Deliberately not looked up: reading it would have meant launching an
+    /// app (Notes) nobody asked for. Neutral, with nothing to press.
+    case notChecked
 
     var label: String {
         switch self {
@@ -24,15 +27,23 @@ enum SettingsPermissionStatus: Equatable {
         case .denied:        return L("permissions.status.denied")
         case .granted:       return L("permissions.status.granted")
         case .unavailable:   return L("permissions.status.unavailable")
+        case .notChecked:    return "Not checked"
         }
     }
 
     var pillLabel: String {
         switch self {
-        case .notDetermined, .unavailable: return L("permissions.action.allow")
-        case .denied:                      return L("permissions.action.settings")
-        case .checking, .granted:           return label
+        case .notDetermined:                            return L("permissions.action.allow")
+        case .denied:                                   return L("permissions.action.settings")
+        case .checking, .granted, .unavailable, .notChecked: return label
         }
+    }
+
+    /// Whether the pill is a button. Only a missing permission has something to
+    /// do: "Grant Access" on an unavailable one (Notes not installed, a status
+    /// macOS would not report) led nowhere.
+    var isActionable: Bool {
+        self == .notDetermined || self == .denied
     }
 }
 
@@ -47,7 +58,7 @@ struct PermissionStatusPill: View {
 
     var body: some View {
         Group {
-            if status == .granted || status == .checking {
+            if !status.isActionable {
                 pillLabel
             } else {
                 Button(action: action) { pillLabel }
@@ -83,6 +94,6 @@ struct PermissionStatusPill: View {
     }
 
     private var missing: Bool {
-        status != .granted && status != .checking
+        status.isActionable
     }
 }

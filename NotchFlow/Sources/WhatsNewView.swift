@@ -184,6 +184,10 @@ struct WhatsNewView: View {
         ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
+                    if !service.hasNotesForCurrentVersion {
+                        currentVersionNotice
+                            .padding(.bottom, 26)
+                    }
                     ForEach(Array(displayedEntries.enumerated()), id: \.element.id) { index, entry in
                         VStack(alignment: .leading, spacing: 0) {
                             if index > 0 {
@@ -431,6 +435,43 @@ struct WhatsNewView: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
+    }
+
+    // MARK: - Running build without bundled notes
+
+    /// Leads the notes when this build has no entry of its own, so older notes
+    /// below are not read as this version's. GitHub has generated notes for
+    /// every release.
+    private var currentVersionNotice: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(L("whatsnew.notesOnGitHub", UpdaterService.currentVersion))
+                .font(.sf(12.5))
+                .foregroundStyle(Tokens.text2)
+                .fixedSize(horizontal: false, vertical: true)
+
+            Button(L("whatsnew.viewReleases")) {
+                NSWorkspace.shared.open(currentReleasePage)
+            }
+            .buttonStyle(.plain)
+            .font(.sf(11.5, weight: .medium))
+            .foregroundStyle(Tokens.text2)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 4)
+    }
+
+    /// The notice names this version, so its link opens this version's release
+    /// (`releases/tag/v1.6.0`) rather than the list of every release. A build
+    /// whose version is not a plain x.y.z (a local development build) has no
+    /// tag, so it falls back to the list.
+    private var currentReleasePage: URL {
+        let version = UpdaterService.currentVersion
+        guard version.range(of: #"^[0-9]+\.[0-9]+\.[0-9]+$"#, options: .regularExpression) != nil else {
+            return UpdaterService.releaseNotesPage
+        }
+        return UpdaterService.releaseNotesPage
+            .appendingPathComponent("tag")
+            .appendingPathComponent("v\(version)")
     }
 
     // MARK: - Empty fallback

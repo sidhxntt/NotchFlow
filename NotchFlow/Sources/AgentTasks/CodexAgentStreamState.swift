@@ -59,19 +59,31 @@ final class CodexAgentStreamState: AgentEventParser {
                 if let threadID = obj["thread_id"] as? String, !threadID.isEmpty {
                     progress.sessionID = threadID
                     any = true
+                    // So the transcript importer counts this run's tokens
+                    // although its rollout says `exec` (see `turn.completed`).
+                    TokenMeter.shared.noteNotchFlowCodexSession(threadID)
                 }
             case "turn.completed":
                 sawTerminal = true
                 // Per-turn token accounting. `input_tokens` is the request's
                 // full prompt (cached_input_tokens is a subset of it, not
                 // additive) = what the turn occupied of the context window, and
-                // with the output side the turn's real cost for Stats.
+                // with the output side the turn's real cost.
+                //
+                // Not recorded to the token ledger here (OBS-03): an agent run
+                // is a normal, persisted `codex exec`, so the same turn is in its
+                // rollout under ~/.codex/sessions, and the transcript importer
+                // (`AgentSessionActivityStore.importRecentCodexUsage`) records
+                // it from there under a stable identifier. Recording it here too,
+                // with no identifier to dedupe on, counted every run twice — and
+                // this `usage` is the thread's running total, so a resumed
+                // follow-up would count every earlier round again. The rollout
+                // is `source: "exec"`, which the importer skips as background
+                // work unless the thread is one NotchFlow registered at
+                // `thread.started` above (`AgentSessionOrigin.countsCodexUsage`).
                 if let usage = obj["usage"] as? [String: Any],
                    let input = usage["input_tokens"] as? Int {
                     progress.contextUsed = input
-                    TokenMeter.shared.record(input: input,
-                                             output: usage["output_tokens"] as? Int ?? 0,
-                                             provider: "Codex")
                     any = true
                 }
                 // Opportunistic: some codex builds name the window too.

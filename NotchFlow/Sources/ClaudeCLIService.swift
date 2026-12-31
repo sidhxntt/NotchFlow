@@ -445,25 +445,29 @@ struct ClaudeCLIService: AIService {
 
             let state = ClaudeStreamState()
 
-            outPipe.fileHandleForReading.readabilityHandler = { handle in
-                let data = handle.availableData
-                guard !data.isEmpty else { return }
+            // Read through `CLIPipeReader` so the bytes the CLI writes just
+            // before it exits (its final answer event) are drained at exit
+            // instead of racing the termination handler.
+            let outReader = CLIPipeReader(outPipe.fileHandleForReading)
+            let errReader = CLIPipeReader(errPipe.fileHandleForReading)
+            outReader.start { data in
                 for text in state.ingest(data) {
                     continuation.yield(text)
                 }
             }
-            errPipe.fileHandleForReading.readabilityHandler = { handle in
-                let data = handle.availableData
-                if !data.isEmpty { state.appendStderr(data) }
-            }
+            errReader.start { state.appendStderr($0) }
 
             let watchdog = DispatchWorkItem { if process.isRunning { process.terminate() } }
             DispatchQueue.global().asyncAfter(deadline: .now() + Self.timeout, execute: watchdog)
 
             process.terminationHandler = { proc in
                 watchdog.cancel()
-                outPipe.fileHandleForReading.readabilityHandler = nil
-                errPipe.fileHandleForReading.readabilityHandler = nil
+                outReader.finish { data in
+                    for text in state.ingest(data) {
+                        continuation.yield(text)
+                    }
+                }
+                errReader.finish { state.appendStderr($0) }
                 try? FileManager.default.removeItem(at: workDir)
 
                 let snapshot = state.finish()
@@ -511,8 +515,19 @@ private final class ClaudeStreamState {
     private var stderrTail = ""
     private var yieldedAny = false
     private var failure: String?
+    /// One usage reading per API message, scoped to the CLI's session id.
+    private var usageTally = ClaudeStreamUsageTally()
+    private var usageSession: String?
 
     struct Snapshot { let yieldedAny: Bool; let failure: String?; let stderrTail: String }
+
+    /// Records a settled message under `claude:<session>:<message id>`, the
+    /// transcript importer's identifier for it. Caller holds the lock.
+    private func meter(_ reading: ClaudeStreamUsageTally.Reading?) {
+        guard let reading else { return }
+        TokenMeter.shared.record(input: reading.input, output: reading.output, provider: "Claude",
+                                 identifier: "claude:\(usageSession ?? "stream"):\(reading.messageID)")
+    }
 
     /// Append `data` and return the text blocks in newly-completed JSONL lines.
     func ingest(_ data: Data) -> [String] {
@@ -526,6 +541,7 @@ private final class ClaudeStreamState {
                   let obj = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
                   let type = obj["type"] as? String
             else { continue }
+            if let session = obj["session_id"] as? String, !session.isEmpty { usageSession = session }
             switch type {
             case "assistant":
                 // One event per completed assistant message; a turn that used a
@@ -537,9 +553,15 @@ private final class ClaudeStreamState {
                 // Each completed assistant message reports the API call behind
                 // it. Summing them is the run's real token cost — the closing
                 // `result` event's own total is deliberately left alone, since
-                // taking both would count the same call twice.
+                // taking both would count the same call twice. The CLI sends
+                // one event per content block, each repeating the message's
+                // usage, so the tally keeps one reading per `message.id`.
                 if let usage = message["usage"] as? [String: Any] {
-                    AnthropicUsage.record(usage)
+                    if let id = message["id"] as? String {
+                        meter(usageTally.observe(messageID: id, usage: usage))
+                    } else {
+                        AnthropicUsage.record(usage)
+                    }
                 }
                 for block in content where block["type"] as? String == "text" {
                     if let text = block["text"] as? String, !text.isEmpty {
@@ -548,6 +570,7 @@ private final class ClaudeStreamState {
                     }
                 }
             case "result":
+                meter(usageTally.flush())
                 // The run's verdict. On failure the `result` string (or subtype)
                 // is the best human-readable reason available.
                 if (obj["is_error"] as? Bool) == true {
@@ -571,6 +594,8 @@ private final class ClaudeStreamState {
 
     func finish() -> Snapshot {
         lock.lock(); defer { lock.unlock() }
+        // A run cut off before its `result` still spent its last message.
+        meter(usageTally.flush())
         let tail = stderrTail
             .split(separator: "\n")
             .map(String.init)

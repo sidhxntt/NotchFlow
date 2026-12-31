@@ -20,12 +20,17 @@ extension NotchBody {
     /// happens invisibly inside its Ask half.
     var bucketRow: some View {
         HStack(spacing: 6) {
-            // Chat owns its own compact destination control. Agent has a dedicated
-            // top-level workspace tab, so the composer never exposes a second way
-            // to arm an agent run here.
+            // The pill names where Enter goes. Agent compose is armed from the
+            // keyboard (`/agent`, Shift-Tab), a skill or a folder drop; once it
+            // is, the pill reads Agent and its chips show the folder, model and
+            // effort the run will use, so nothing about the run is hidden until
+            // Enter. Tapping the pill leaves agent mode.
             if !recentListShown {
                 BucketTogglePill(model: model)
-                if model.effectiveSubmitPanel == .chat {
+                if model.agentComposeActive {
+                    agentComposeChips
+                        .transition(.opacity)
+                } else if model.effectiveSubmitPanel == .chat {
                     // Notes and reminders never invoke an AI model, so their
                     // compose row should not advertise or offer one. The chip
                     // belongs only to Ask; switching back brings it back.
@@ -235,7 +240,7 @@ extension NotchBody {
     /// chips in the clipboard presets' own language — the folder the agent will
     /// work in (tap to re-pick; "choose" until one has ever been picked), the
     /// model (one menu mixing every engine's entries; picking a model picks its
-    /// engine), and the reasoning effort. The way out is the pill's Ask half.
+    /// engine), and the reasoning effort. The way out is the pill itself.
     /// The input above is composing the task description; Enter starts the run.
     private var agentComposeChips: some View {
         HStack(spacing: 6) {
@@ -345,12 +350,6 @@ extension NotchBody {
                         }
                 }
             }
-        }
-        .onChange(of: utilityOverlaySession.protectsPanelInteraction) { _, protectsPanel in
-            model.setUtilityOverlayPresented(protectsPanel)
-        }
-        .onDisappear {
-            model.setUtilityOverlayPresented(false)
         }
     }
 

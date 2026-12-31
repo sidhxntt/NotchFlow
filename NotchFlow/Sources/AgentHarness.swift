@@ -557,8 +557,10 @@ struct AgentHarness {
                 // Append a short marker so the reply doesn't just trail off as if
                 // complete. (The blank-and-truncated case never reaches here — it's
                 // the silence above, which earns a real retry rather than a marker.)
-                if truncated {
-                    onText(L("error.truncated"))
+                // A filtered answer (`content_filter` / `refusal`) is marked the
+                // same way, so a withheld tail never reads as complete (ASK-07).
+                if let tail = StreamOutcomeError.trailer(forStopReason: stopReason) {
+                    onText(tail)
                 }
                 return
             }

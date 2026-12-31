@@ -1,0 +1,38 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "overused-font",
+        "value": "inter",
+        "createdAt": "2026-11-22T05:08:35.642Z",
+        "reason": "user confirmed: chose 'Keep look as is' for the website's visual system in the critique follow-up (2026-11-22)"
+      },
+      {
+        "rule": "icon-tile-stack",
+        "value": "*",
+        "files": [
+          "web/privacy/index.html"
+        ],
+        "createdAt": "2026-12-31T07:49:52.277Z",
+        "reason": "false positive: the icon sits beside its heading on one line (grid in web/src/pages.css); the rendered-page scan is clean, only the static source scan reports it (2026-12-31)"
+      },
+      {
+        "rule": "cramped-padding",
+        "value": "*",
+        "files": [
+          "web/privacy/index.html"
+        ],
+        "createdAt": "2026-12-31T07:49:52.291Z",
+        "reason": "false positive: .table-wrap has 14px and its cells 14px of padding; the rendered-page scan is clean, only the static source scan reports it (2026-12-31)"
+      },
+      {
+        "rule": "design-system-font",
+        "value": "inter tight variable",
+        "createdAt": "2026-12-31T07:58:51.825Z",
+        "reason": "existing site typeface, shared by every page; user confirmed: chose 'Keep look as is' for the website's visual system (2026-11-22). DESIGN.md describes a different reference system"
+      }
+    ]
+  }
+}

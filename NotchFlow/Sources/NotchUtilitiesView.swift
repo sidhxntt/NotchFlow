@@ -4,14 +4,23 @@ import SwiftUI
 struct NotchUtilitiesView: View {
     @ObservedObject var utilities: UtilityCapabilityService
 
-    private var visibleDayEvents: [EKEvent] {
+    /// The day the card lists and its events. An event still running from an
+    /// earlier day (a trip, an overnight shift) belongs to today, not to the
+    /// day it started (CalendarAgendaDay).
+    private var visibleDay: (day: Date, events: [EKEvent])? {
         // Re-filtered on every render as well as on refresh: an event that ended
         // while the pane sat open must not linger at the top of the list.
         let now = Date()
         let upcoming = utilities.upcomingEvents.filter { $0.endDate > now }
-        guard let first = upcoming.first else { return [] }
-        return upcoming.filter { Calendar.current.isDate($0.startDate, inSameDayAs: first.startDate) }
+        guard let first = upcoming.first else { return nil }
+        let day = CalendarAgendaDay.day(firstEventStart: first.startDate, now: now)
+        let events = upcoming.filter {
+            CalendarAgendaDay.event(start: $0.startDate, end: $0.endDate, overlapsDayStartingAt: day)
+        }
+        return events.isEmpty ? nil : (day, events)
     }
+
+    private var visibleDayEvents: [EKEvent] { visibleDay?.events ?? [] }
 
     private func dayLabel(for date: Date) -> String {
         Calendar.current.isDateInTomorrow(date)
@@ -23,11 +32,11 @@ struct NotchUtilitiesView: View {
         VStack(alignment: .leading, spacing: 8) {
             header
             joinChip
-            if utilities.calendarPermission == .authorized, let first = visibleDayEvents.first {
+            if utilities.calendarPermission == .authorized, let visibleDay {
                 // Only when the list is NOT today's — the header already names
                 // today, and repeating it above the rows read as a duplicate.
-                if !Calendar.current.isDateInToday(first.startDate) {
-                    Text(dayLabel(for: first.startDate))
+                if !Calendar.current.isDateInToday(visibleDay.day) {
+                    Text(dayLabel(for: visibleDay.day))
                         .font(.sf(10.5, weight: .medium)).foregroundStyle(Tokens.text3)
                 }
                 if visibleDayEvents.count > NotchUtilitiesLayout.maximumVisibleRows {
@@ -50,12 +59,11 @@ struct NotchUtilitiesView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         // Only while this pane is on screen: weather nobody is looking at is a
-        // network request nobody asked for. The service itself no-ops when the
-        // reading is still fresh, so reopening the pane costs nothing.
-        .task { await utilities.refreshWeather() }
-        // The calendar too: the pane is where the list is looked at, so it is
-        // re-read each time the pane appears rather than trusted from launch.
-        .task { await utilities.refreshCalendar() }
+        // network request nobody asked for, and the calendar is re-read each
+        // time the pane appears rather than trusted from launch. This is also the
+        // one place allowed to ask for Calendar and Location (UTL-04), one
+        // dialog per appearance (see `refreshForPane`).
+        .task { await utilities.refreshForPane() }
     }
 
     /// One calm line under the header — never a stale or half-empty list. The

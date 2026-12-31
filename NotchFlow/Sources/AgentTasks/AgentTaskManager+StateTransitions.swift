@@ -9,29 +9,67 @@ extension AgentTaskManager {
     /// an unbounded array of every command it ever ran.
     private static let logCap = 300
 
-    private static func permissionToolName(for entry: AgentLogEntry) -> String? {
-        let title = entry.title.trimmingCharacters(in: .whitespacesAndNewlines)
-        if title.hasPrefix("$") { return "Bash" }
-        if title.hasPrefix("Editing ") { return "Edit" }
-        if title.hasPrefix("Creating ") { return "Write" }
-        if title.hasPrefix("Searching ") { return "WebSearch" }
-        if title.hasPrefix("Reading http") { return "WebFetch" }
-        let firstWord = title.split(separator: " ", maxSplits: 1).first.map(String.init) ?? title
-        if ["Bash", "Write", "Edit", "MultiEdit", "NotebookEdit"].contains(firstWord)
-            || firstWord.lowercased().hasPrefix("mcp__") {
-            return firstWord
+    /// The failure reason of a round ended by the 30-minute watchdog, on both
+    /// the process path and the Codex app-server path.
+    static let timeoutReason = "Stopped after reaching NotchFlow's 30-minute limit for one round. Send a follow-up to continue."
+
+    /// How long a round may produce nothing before its card says so. A CLI
+    /// stuck on a connection that died (network loss, a Mac that slept) used
+    /// to read as "working" for the full 30-minute ceiling. A quiet long build
+    /// trips it too, which is why it only reports and never stops the run.
+    static let stallThreshold: TimeInterval = 10 * 60
+    private static let stallPrefix = "No output for "
+
+    /// Start the stall check if it is not running. Called whenever a round
+    /// begins; the check stops itself once nothing is running.
+    func ensureStallWatch() {
+        guard stallTimer == nil else { return }
+        stallTimer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.checkForStalls() }
         }
-        return nil
     }
 
-    private func schedulePermissionCheck(taskID: UUID, entryID: UUID, toolName: String, startedAt: Date) {
-        Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: UInt64(AgentPermissionPolicy.delay * 1_000_000_000))
-            guard let self, let i = self.taskIndex(taskID), self.tasks[i].isRunning,
-                  self.tasks[i].activePermissionTool == toolName,
-                  self.tasks[i].activePermissionEntryID == entryID,
-                  self.tasks[i].activePermissionStartedAt == startedAt else { return }
-            self.tasks[i].pendingPermissionTool = toolName
+    /// Flag every running round that has been quiet past `stallThreshold`:
+    /// its activity line becomes the stall notice until output resumes.
+    func checkForStalls(now: Date = Date()) {
+        guard isRunning else {
+            stallTimer?.invalidate()
+            stallTimer = nil
+            return
+        }
+        for i in tasks.indices where tasks[i].isRunning {
+            let id = tasks[i].id
+            guard let last = runs[id]?.lastOutputAt ?? appServerRounds[id]?.lastOutputAt
+            else { continue }
+            let quiet = now.timeIntervalSince(last)
+            guard quiet >= Self.stallThreshold else { continue }
+            // Quiet because it is waiting on a card the user has not answered,
+            // not because a connection dropped.
+            if let session = tasks[i].sessionID, Self.awaitsApproval(sessionID: session) { continue }
+            let minutes = Int(quiet / 60)
+            tasks[i].activity = Self.stallPrefix
+                + "\(minutes) min. It may be stuck on a dropped connection."
+        }
+    }
+
+    /// Whether an approval card for this session (or one of its sub-agents) is
+    /// on screen in either bridge that serves NotchFlow-launched runs.
+    private static func awaitsApproval(sessionID: String) -> Bool {
+        (CodexAppServerBridge.shared.sessionQueues + ClaudeHookBridge.shared.sessionQueues)
+            .contains { queue in
+                queue.threadID == sessionID || queue.approvals.contains {
+                    $0.threadID == sessionID || $0.sessionGroupID == sessionID
+                }
+            }
+    }
+
+    /// A round produced something: it is not stalled. Clears a stall notice
+    /// that no fresh activity line replaces.
+    func noteOutput(for taskID: UUID, into task: inout AgentTask, activity: String?) {
+        runs[taskID]?.lastOutputAt = Date()
+        appServerRounds[taskID]?.lastOutputAt = Date()
+        if activity == nil, task.activity?.hasPrefix(Self.stallPrefix) == true {
+            task.activity = L("agent.thinking")
         }
     }
 
@@ -39,6 +77,7 @@ extension AgentTaskManager {
         guard let i = taskIndex(taskID), tasks[i].isRunning else { return }
         var t = tasks[i]
         let newSession = update.sessionID != nil && update.sessionID != t.sessionID
+        noteOutput(for: taskID, into: &t, activity: update.activity)
         if let activity = update.activity { t.activity = activity }
         if let model = update.model { t.modelID = model }
         if let session = update.sessionID { t.sessionID = session }
@@ -56,16 +95,9 @@ extension AgentTaskManager {
                 if let run = runs[taskID] {
                     run.logStartIndex = max(0, run.logStartIndex - dropped)
                 }
-            }
-            if let entry = update.entries.last,
-               let toolName = Self.permissionToolName(for: entry) {
-                let startedAt = Date()
-                t.activePermissionTool = toolName
-                t.activePermissionEntryID = entry.id
-                t.activePermissionStartedAt = startedAt
-                t.pendingPermissionTool = nil
-                schedulePermissionCheck(taskID: taskID, entryID: entry.id,
-                                        toolName: toolName, startedAt: startedAt)
+                if let round = appServerRounds[taskID] {
+                    round.logStartIndex = max(0, round.logStartIndex - dropped)
+                }
             }
         }
         // A block still being written grows in place; an id that fell off the
@@ -94,19 +126,35 @@ extension AgentTaskManager {
                 t.log[j].detail = detail
             }
         }
-        if let activeEntryID = t.activePermissionEntryID,
-           (update.details.contains(where: { $0.id == activeEntryID })
-            || update.completedEntries.contains(activeEntryID)) {
-            t.activePermissionTool = nil
-            t.activePermissionEntryID = nil
-            t.activePermissionStartedAt = nil
-            t.pendingPermissionTool = nil
-        }
         tasks[i] = t
         // The session id lands a beat after the spawn, so the in-flight marker
         // is re-written once it's known: an interrupted run's Recent row can
         // then name the command that picks the session back up.
         if newSession { refreshInFlight(t) }
+    }
+
+    /// `reason` with the Files and Folders hint appended when the run was
+    /// refused by macOS privacy protection in a protected folder (see
+    /// `AgentFailureHint.privacyHint`). Unchanged otherwise.
+    static func withPrivacyHint(_ reason: String?, stderr: String, folder: URL) -> String? {
+        let evidence = [reason ?? "", stderr].joined(separator: "\n")
+        guard let hint = AgentFailureHint.privacyHint(reason: evidence, folder: folder) else {
+            return reason
+        }
+        guard let reason, !reason.isEmpty else { return hint }
+        return reason + "\n" + hint
+    }
+
+    /// Why a round cannot start in `folder`: it is gone (renamed, moved,
+    /// deleted, its disk unmounted) since the task was started or filed. Nil
+    /// while it is there. Checked before every spawn, follow-ups and resumes
+    /// from Recent included, so the card names the cause instead of a generic
+    /// spawn error, or a resumed Claude session reporting no conversation.
+    static func missingFolderReason(_ folder: URL) -> String? {
+        var isDirectory: ObjCBool = false
+        if FileManager.default.fileExists(atPath: folder.path, isDirectory: &isDirectory),
+           isDirectory.boolValue { return nil }
+        return "The folder \(folder.path) is no longer there. It may have been renamed, moved or deleted, or its disk unmounted. Start a new task in the folder's new location."
     }
 
     /// Remove the temp image files a codex run attached, if any. Idempotent.
@@ -119,7 +167,8 @@ extension AgentTaskManager {
     /// without its stream ever reaching a terminal event (killed externally,
     /// crashed) — files like a death-with-the-app, resumable from its row.
     func settle(taskID: UUID, snapshot: AgentSnapshot,
-                        exitStatus: Int32, interrupted: Bool = false) {
+                        exitStatus: Int32, interrupted: Bool = false,
+                        timedOut: Bool = false) {
         guard let i = taskIndex(taskID), tasks[i].isRunning,
               let run = runs[taskID] else {
             // A settle that lands here leaves NO exchange and NO history row —
@@ -142,6 +191,11 @@ extension AgentTaskManager {
 
         if run.cancelRequested {
             t.outcome = .cancelled
+        } else if timedOut {
+            // The watchdog ended the run. Whatever it had printed is kept as the
+            // result, but it must not read as a finished job.
+            t.outcome = .failure
+            t.failureReason = Self.timeoutReason
         } else if interrupted {
             t.outcome = .failure
             t.failureReason = L("agent.interrupted")
@@ -151,10 +205,18 @@ extension AgentTaskManager {
             t.failureReason = Self.friendlyFailure(failure, engine: t.engine)
         } else if exitStatus != 0 && snapshot.finalMessage.isEmpty {
             t.outcome = .failure
+            // A CLI that dies at once (a flag renamed by an update, a crash) and
+            // says nothing still gets a reason, not a bare "task failed".
             t.failureReason = snapshot.stderrTail.isEmpty
-                ? nil : Self.friendlyFailure(snapshot.stderrTail, engine: t.engine)
+                ? "\(t.engine.displayName) exited with status \(exitStatus) without saying why."
+                : Self.friendlyFailure(snapshot.stderrTail, engine: t.engine)
         } else {
             t.outcome = .success
+        }
+        if t.outcome == .failure, !t.interrupted {
+            t.failureReason = Self.withPrivacyHint(t.failureReason,
+                                                   stderr: snapshot.stderrTail,
+                                                   folder: t.folder)
         }
 
         // Every settled round becomes an exchange — a cancel included. A run

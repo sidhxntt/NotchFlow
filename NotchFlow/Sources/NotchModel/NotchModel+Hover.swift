@@ -45,6 +45,28 @@ extension NotchModel {
         return screenIsland.insetBy(dx: -slop, dy: -slop).contains(NSEvent.mouseLocation)
     }
 
+    /// Everything the island draws on `display`, in screen coordinates: its live
+    /// frame, plus the resting notch and its ears while folded. Empty when the
+    /// geometry is not known yet. The panel takes the mouse only over these
+    /// (see `PanelPointerPolicy`); everywhere else a click reaches the app below.
+    func interactiveScreenRects(on display: CGDirectDisplayID) -> [CGRect] {
+        guard let panel = panelScreenFrames[display] else { return [] }
+        var rects: [CGRect] = []
+        if let island = islandFrames[display] {
+            rects.append(CGRect(x: panel.minX + island.minX,
+                                y: panel.maxY - island.maxY,
+                                width: island.width, height: island.height))
+        }
+        if !isOpen(on: display), let restHeight = restHeights[display] {
+            let width = max(hardwareNotchWidths[display] ?? 0, Tokens.notchWidth)
+            rects.append(CGRect(x: panel.midX - width / 2 - restingEarLeft,
+                                y: panel.maxY - restHeight,
+                                width: width + restingEarLeft + restingEarRight,
+                                height: restHeight))
+        }
+        return rects
+    }
+
     /// Where the RESTING notch sits on `display`, in screen coordinates —
     /// computed from the registered canvas frame and rest height, NOT from the
     /// live layout, so it holds still while the island animates. This is the
@@ -92,6 +114,11 @@ extension NotchModel {
     func hoverEntered(on display: CGDirectDisplayID?, velocity: CGVector) {
         if open {
             if pointerInsideIsland(on: display, slop: 16) == false { return }
+            // A panel an approval opened hands over the keyboard only to a
+            // pointer that moved here, not to one the island grew under.
+            if keyboardDeferredForApproval, MouseVelocityTracker.shared.cursorMoved(within: 0.2) {
+                keyboardDeferredForApproval = false
+            }
             openPanel(on: display, velocity: velocity)
             return
         }

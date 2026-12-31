@@ -22,22 +22,67 @@ public struct NotchShelfItem: Identifiable, Codable, Equatable, Sendable {
     }
 
     public static func file(url: URL, displayName: String? = nil, isTemporary: Bool = false) -> NotchShelfItem {
-        let bookmark = (try? url.bookmarkData(options: [.withSecurityScope], includingResourceValuesForKeys: nil, relativeTo: nil)) ?? Data()
-        return NotchShelfItem(kind: .file(bookmark: bookmark, fallbackURL: url), displayNameOverride: displayName, isTemporary: isTemporary)
+        NotchShelfItem(kind: .file(bookmark: makeBookmark(for: url), fallbackURL: url), displayNameOverride: displayName, isTemporary: isTemporary)
     }
 
     public static func link(_ url: URL) -> NotchShelfItem { NotchShelfItem(kind: .link(url)) }
     public static func text(_ value: String) -> NotchShelfItem { NotchShelfItem(kind: .text(value)) }
 
+    /// A bookmark follows the file through a rename or a move on the same
+    /// volume, where the plain path would break (TRY-02). NotchFlow is not
+    /// sandboxed, and a security-scoped bookmark is a sandbox feature that can
+    /// be refused outside one, so a plain bookmark is the fallback. Only when
+    /// both fail does the item keep nothing but its path.
+    static func makeBookmark(for url: URL) -> Data {
+        (try? url.bookmarkData(options: [.withSecurityScope], includingResourceValuesForKeys: nil, relativeTo: nil))
+            ?? (try? url.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil))
+            ?? Data()
+    }
+
+    /// Resolves either kind of bookmark `makeBookmark` writes, without UI and
+    /// without mounting a volume that is not connected.
+    private static func resolve(_ bookmark: Data) -> (url: URL, isStale: Bool)? {
+        for options: URL.BookmarkResolutionOptions in [[.withSecurityScope, .withoutUI, .withoutMounting],
+                                                        [.withoutUI, .withoutMounting]] {
+            var stale = false
+            if let url = try? URL(resolvingBookmarkData: bookmark, options: options, relativeTo: nil, bookmarkDataIsStale: &stale) {
+                return (url, stale)
+            }
+        }
+        return nil
+    }
+
     public var url: URL? {
         switch kind {
         case let .file(bookmark, fallbackURL):
             guard !bookmark.isEmpty else { return fallbackURL }
-            var stale = false
-            return (try? URL(resolvingBookmarkData: bookmark, options: [.withSecurityScope], relativeTo: nil, bookmarkDataIsStale: &stale)) ?? fallbackURL
+            return Self.resolve(bookmark)?.url ?? fallbackURL
         case let .link(url): return url
         case .text: return nil
         }
+    }
+
+    /// Rewrites a bookmark macOS reports as stale, or one that has no data, so
+    /// the item keeps following its file after a move. Returns whether the item
+    /// changed and needs saving.
+    @discardableResult
+    public mutating func refreshBookmarkIfNeeded() -> Bool {
+        guard case let .file(bookmark, fallbackURL) = kind else { return false }
+        let resolved = bookmark.isEmpty ? nil : Self.resolve(bookmark)
+        guard resolved == nil || resolved?.isStale == true else { return false }
+        let current = resolved?.url ?? fallbackURL
+        guard FileManager.default.fileExists(atPath: current.path) else { return false }
+        let fresh = Self.makeBookmark(for: current)
+        guard !fresh.isEmpty else { return false }
+        kind = .file(bookmark: fresh, fallbackURL: current)
+        return true
+    }
+
+    /// Whether a file row's file can be reached right now. False after the
+    /// original was deleted, or while the volume it lives on is ejected.
+    public var isMissingFile: Bool {
+        guard case .file = kind, let url else { return false }
+        return !FileManager.default.fileExists(atPath: url.path)
     }
 
     public var displayName: String {
@@ -73,8 +118,7 @@ public struct NotchShelfItem: Identifiable, Codable, Equatable, Sendable {
 
         do {
             try FileManager.default.moveItem(at: sourceURL, to: targetURL)
-            let bookmark = (try? targetURL.bookmarkData(options: [.withSecurityScope], includingResourceValuesForKeys: nil, relativeTo: nil)) ?? Data()
-            kind = .file(bookmark: bookmark, fallbackURL: targetURL)
+            kind = .file(bookmark: Self.makeBookmark(for: targetURL), fallbackURL: targetURL)
             return true
         } catch {
             return false
@@ -172,6 +216,17 @@ public enum ShelfTraySelection {
         } ?? from
         let range = min(anchorIndex, to)...max(anchorIndex, to)
         return (Set(items[range].map(\.id)), items[anchorIndex].id, items[to].id)
+    }
+
+    /// What "Copy text" puts on the pasteboard: every text row's full value,
+    /// one per line, in tray order. Never `displayName`, which is cut to 48
+    /// characters for the row.
+    public static func copyableText(_ items: [NotchShelfItem]) -> String {
+        items.compactMap { item -> String? in
+            if case let .text(value) = item.kind { return value }
+            return nil
+        }
+        .joined(separator: "\n")
     }
 
     /// Files that can take one conversion together: every item is a local file

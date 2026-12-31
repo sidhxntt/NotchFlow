@@ -24,6 +24,7 @@ struct NotchShelfView: View {
                 if capabilities.shelfItems.isEmpty {
                     Label("Drop files, folders, links, or text here", systemImage: "tray.and.arrow.down")
                         .font(.sf(11, weight: .regular)).foregroundStyle(Tokens.text3)
+                        .help("Files stay where they are: the tray links to the original rather than keeping a copy.")
                 } else {
                     if capabilities.shelfItems.count > NotchUtilitiesLayout.maximumVisibleRows {
                         ScrollViewReader { proxy in
@@ -40,7 +41,6 @@ struct NotchShelfView: View {
                     } else {
                         shelfRows
                     }
-                    missingCLINote
                 }
             }
         .padding(10)
@@ -66,9 +66,6 @@ struct NotchShelfView: View {
             }
             return true
         }
-        // Resolving `auto` costs a login-shell PATH probe plus a spawn, so it
-        // happens once, off the main thread, the first time the tray is drawn.
-        .task { conversions.prepare(shell: .notch) }
     }
 
     private var shelfRows: some View {
@@ -127,7 +124,7 @@ struct NotchShelfView: View {
             if !text.isEmpty {
                 ShelfActionButton(symbol: "document.on.document", label: "Copy text") {
                     NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(text.map(\.displayName).joined(separator: "\n"), forType: .string)
+                    NSPasteboard.general.setString(ShelfTraySelection.copyableText(text), forType: .string)
                 }
             }
             ShelfActionButton(symbol: "xmark", label: "Remove", isDestructive: true) {
@@ -230,11 +227,17 @@ struct NotchShelfView: View {
         }
     }
 
+    private func isFolder(_ item: NotchShelfItem) -> Bool {
+        guard let url = item.url else { return false }
+        return (try? url.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true
+    }
+
     private func itemTypeLabel(_ item: NotchShelfItem) -> String {
         switch item.kind {
         case .file:
             let extensionName = item.url?.pathExtension.uppercased() ?? "FILE"
-            return extensionName.isEmpty ? "FILE" : extensionName
+            let type = extensionName.isEmpty ? (isFolder(item) ? "FOLDER" : "FILE") : extensionName
+            return item.isTemporary ? "\(type) · Copy" : "\(type) · Linked"
         case .link: return "LINK"
         case .text: return "TEXT"
         }
@@ -254,7 +257,7 @@ struct NotchShelfView: View {
                     .controlSize(.mini)
                     .scaleEffect(0.62)
                     .frame(width: 9, height: 9)
-                Text(progressLabel(action))
+                Text(progressLabel(action, progress: conversions.progress[key]))
                     .font(.sf(9.5, weight: .medium)).foregroundStyle(Tokens.text3)
                     .lineLimit(1)
             }
@@ -262,23 +265,51 @@ struct NotchShelfView: View {
             Text(outcomeLabel(outcome))
                 .font(.sf(9.5, weight: .medium))
                 // Only a genuine failure gets colour. "Nothing to do" is a real
-                // answer from these tools (an already-optimal image, a photo
-                // Vision finds no subject in) and should not read as an error.
+                // answer (an already-optimal image, a photo Vision finds no
+                // subject in) and should not read as an error.
                 .foregroundStyle(outcome.kind == .failure ? Tokens.danger : Tokens.text3)
                 .lineLimit(1).truncationMode(.tail)
                 .help(outcome.message)
+        } else if item.isMissingFile {
+            // The tray holds a reference, so a deleted original or an ejected
+            // disk leaves a row with nothing behind it. Say so instead of
+            // offering a drag that would hand over a dead path.
+            Text("Missing · moved, deleted or on an ejected disk")
+                .font(.sf(9.5, weight: .medium)).foregroundStyle(Tokens.danger)
+                .lineLimit(1).truncationMode(.tail)
+                .help("The original file can't be found. Remove this row, or reconnect the disk it was on.")
         } else {
             Text(itemTypeLabel(item))
                 .font(.sf(9.5, weight: .medium)).foregroundStyle(Tokens.text3)
+                .help(itemTypeHelp(item))
         }
     }
 
-    private func progressLabel(_ action: FileConversionAction) -> String {
-        switch action.tool {
-        case .convert, .image: return "Converting to \(action.label)…"
-        case .bg: return "Removing background…"
-        case .compress: return "Compressing (\(action.label.lowercased()))…"
+    /// The tray does not copy dropped files (TRY-01): a file row is a reference
+    /// to the original, wherever it is. The type line says which kind of row
+    /// this is, so nobody mistakes the tray for a safe place to keep a file.
+    private func itemTypeHelp(_ item: NotchShelfItem) -> String {
+        switch item.kind {
+        case .file where item.isTemporary:
+            return "A copy kept by NotchFlow. Removing the row deletes the copy."
+        case .file:
+            return "A reference to the original file, not a copy. Moving it keeps the row working; deleting it empties the row."
+        case .link, .text:
+            return ""
         }
+    }
+
+    /// A percentage joins the label once there is one worth reading; short jobs
+    /// are over before that.
+    private func progressLabel(_ action: FileConversionAction, progress: Double?) -> String {
+        let label: String
+        switch action.tool {
+        case .convert, .image: label = "Converting to \(action.label)…"
+        case .bg: label = "Removing background…"
+        case .compress: label = "Compressing (\(action.label.lowercased()))…"
+        }
+        guard let progress, progress >= 0.01 else { return label }
+        return "\(label) \(Int((progress * 100).rounded()))%"
     }
 
     private func outcomeLabel(_ outcome: FileConversionOutcome) -> String {
@@ -288,12 +319,11 @@ struct NotchShelfView: View {
         }
     }
 
-    /// Only rendered for a file the CLI can actually do something with, and only
-    /// once `auto` has resolved — a row with nothing to offer, or an unresolved
-    /// binary, gets no affordance at all rather than a dropdown that opens onto
-    /// an apology.
+    /// Only rendered for a file something can be done with: a row with nothing
+    /// to offer gets no affordance at all rather than a dropdown that opens
+    /// onto an apology.
     @ViewBuilder private func conversionMenu(for batch: [(item: NotchShelfItem, url: URL)]) -> some View {
-        if conversions.resolvedBinary != nil, let first = batch.first {
+        if let first = batch.first {
             // Same extension throughout, so the first file's actions are every
             // file's actions.
             let actions = FileConversionCatalog.actions(for: first.url)
@@ -302,43 +332,33 @@ struct NotchShelfView: View {
                     actions: actions,
                     isBusy: batch.contains { conversions.isRunning(key: $0.item.id.uuidString) }
                 ) { action in
+                    // During a license-block grace the tray is still on screen,
+                    // but nothing new starts (see `LicenseBlockGrace`).
+                    guard LicenseService.shared.state.allowsProductServices else { return }
                     // Each file is its own job under its own key, so every row
                     // reports its own progress and outcome on its type line.
                     for (item, url) in batch {
                         conversions.run(action, on: url, key: item.id.uuidString) { outputs in
                             // The results join the tray, so the next thing you do
                             // with them (Quick Look, drag out, convert again) is one
-                            // click away. `addShelfItems` dedupes on path.
-                            capabilities.ingest(outputs.map { NotchShelfItem.file(url: $0) })
+                            // click away. `addShelfItems` dedupes on path. An
+                            // output written beside a staged drop lives in the
+                            // tray's own folder, so it is a copy NotchFlow
+                            // owns: removing its row deletes it.
+                            capabilities.ingest(outputs.map {
+                                NotchShelfItem.file(url: $0, isTemporary: TemporaryShelfStorage.isStaged($0))
+                            })
                         }
                     }
                 }
             }
         }
     }
-
-    /// One quiet line for the whole tray, not a dead control on every row. Shown
-    /// only when the CLI is genuinely absent *and* something in the tray could
-    /// have used it — otherwise it is an advert for a feature nobody asked for.
-    @ViewBuilder private var missingCLINote: some View {
-        if conversions.availability == .missing, hasConvertibleFile {
-            Text("Conversions need the Media Automations CLI — npm i -g my_media_automations")
-                .font(.sf(9, weight: .medium)).foregroundStyle(Tokens.text3)
-                .lineLimit(2).fixedSize(horizontal: false, vertical: true)
-        }
-    }
-
-    private var hasConvertibleFile: Bool {
-        capabilities.shelfItems.contains { item in
-            guard let url = item.url, url.isFileURL else { return false }
-            return !FileConversionCatalog.actions(for: url).isEmpty
-        }
-    }
 }
 
 /// The per-file dropdown. Sized and coloured exactly like `ShelfActionButton`
 /// so the row reads as one cluster of affordances rather than a button strip
-/// with a menu bolted on, and grouped by tool so a PNG's nine options arrive as
+/// with a menu bolted on, and grouped by tool so a PNG's dozen options arrive as
 /// three short lists instead of one wall.
 private struct ShelfConversionMenu: View {
     let actions: [FileConversionAction]
@@ -390,17 +410,6 @@ private struct ShelfConversionMenu: View {
         }
         return ordered.map { ($0, grouped[$0] ?? []) }
     }
-}
-
-private extension FileConversionShell {
-    /// Joins `FileConversionService` (which compiles as part of
-    /// `NotchCapabilities`) to `ShellEnvironment` (which does not). Without the
-    /// login-shell PATH, `auto` is invisible to a GUI process — it lives under
-    /// nvm — and even once found, its `#!/usr/bin/env node` shebang needs the
-    /// same PATH to resolve `node`.
-    static let notch = FileConversionShell(
-        which: { ShellEnvironment.which($0) },
-        makeProcess: { ShellEnvironment.makeProcess($0, $1, cwd: $2) })
 }
 
 /// A row action in the File tray. The tray's actions used to be raw SF Symbols
@@ -526,7 +535,8 @@ struct ShelfDragPayload {
     init?(_ item: NotchShelfItem) {
         switch item.kind {
         case .file:
-            guard let url = item.url else { return nil }
+            // A missing original would hand the target a dead path.
+            guard let url = item.url, !item.isMissingFile else { return nil }
             writer = url as NSURL
             image = NSWorkspace.shared.icon(forFile: url.path)
         case let .link(url):

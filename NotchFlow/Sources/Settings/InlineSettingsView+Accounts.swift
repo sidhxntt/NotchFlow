@@ -336,7 +336,8 @@ extension InlineSettingsView {
     /// (The key created during Connect stays in the user's OpenRouter account —
     /// they can revoke it at openrouter.ai/settings/keys.)
     private func disconnectOpenRouter() {
-        APIKeyStore.save("", for: .openrouter)   // empty clears the entry
+        // Empty clears the entry. A refused delete keeps the row connected.
+        guard APIKeyStore.save("", for: .openrouter) else { return }
         apiKey = ""
         testResult = nil
         orAuth.acknowledge()
@@ -374,13 +375,16 @@ extension InlineSettingsView {
 
     /// Persist the Exa key (or clear it when blank), then tell the backend so the
     /// next turn rebuilds its tool registry — turning Exa search on/off live. Flips
-    /// the button to "Saved" for a beat, then settles back into the masked summary.
+    /// the button to "Saved" for a beat, then settles back into the masked summary,
+    /// or into the empty paste field when the key was cleared. A refused Keychain
+    /// write leaves the draft in the field and never says "Saved".
     func saveExaKey() {
-        APIKeyStore.saveExaKey(exaKey)
+        guard APIKeyStore.saveExaKey(exaKey) else { return }
         // Reflect what's actually stored (a trimmed/cleared value) back into state.
         exaKey = APIKeyStore.storedExaKey()
         NotificationCenter.default.post(name: .aiBackendChanged, object: nil)
-        withAnimation(.easeOut(duration: 0.16)) { editingExaKey = false }
+        let stillEditing = exaKey.isEmpty && !exaEnvOverride
+        withAnimation(.easeOut(duration: 0.16)) { editingExaKey = stillEditing }
         withAnimation(.easeOut(duration: 0.2)) { exaSaved = true }
         Task {
             try? await Task.sleep(nanoseconds: 1_400_000_000)
@@ -394,11 +398,14 @@ extension InlineSettingsView {
         withAnimation(.easeOut(duration: 0.16)) { editingExaKey = false }
     }
 
+    /// Same lifecycle as `saveExaKey`: a cleared key returns to the paste field
+    /// rather than a row of bullets that looks like a key is still on file.
     func saveKeenableKey() {
-        APIKeyStore.saveKeenableKey(keenableKey)
+        guard APIKeyStore.saveKeenableKey(keenableKey) else { return }
         keenableKey = APIKeyStore.storedKeenableKey()
         NotificationCenter.default.post(name: .aiBackendChanged, object: nil)
-        withAnimation(.easeOut(duration: 0.16)) { editingKeenableKey = false }
+        let stillEditing = keenableKey.isEmpty && !keenableEnvOverride
+        withAnimation(.easeOut(duration: 0.16)) { editingKeenableKey = stillEditing }
         withAnimation(.easeOut(duration: 0.2)) { keenableSaved = true }
         Task {
             try? await Task.sleep(nanoseconds: 1_400_000_000)
@@ -413,7 +420,7 @@ extension InlineSettingsView {
     }
 
     func saveAnySearchKey() {
-        APIKeyStore.saveAnySearchKey(anySearchKey)
+        guard APIKeyStore.saveAnySearchKey(anySearchKey) else { return }
         anySearchKey = APIKeyStore.storedAnySearchKey()
         NotificationCenter.default.post(name: .aiBackendChanged, object: nil)
         withAnimation(.easeOut(duration: 0.16)) { editingAnySearchKey = false }

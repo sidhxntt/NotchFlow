@@ -238,7 +238,7 @@ struct DetachedComposeView: View {
     private var feedbackText: String? {
         if let err = model.noteError { return err }
         if let cue = model.lastSavedNote { return cue }
-        if model.noteSaving { return L("input.saving") }
+        if model.noteSaving { return model.noteSavingCue }
         return nil
     }
 

@@ -93,7 +93,7 @@ private final class FakeToolRunner: UpdateToolRunning {
 private func verifier(runner: FakeToolRunner) -> UpdateArtifactVerifier {
     UpdateArtifactVerifier(
         expectedBundleIdentifier: expectedBundleID,
-        expectedTeamIdentifier: expectedTeamID,
+        acceptedTeamIdentifiers: [expectedTeamID],
         expectedVersion: expectedVersion,
         toolRunner: runner
     )
@@ -239,6 +239,145 @@ private func testVerificationAndNoPrematureMutation(root: URL) throws {
     try require(!successRunner.calls.contains(where: { $0.0 == "/usr/bin/xattr" }), "updater attempted to strip quarantine")
 }
 
+private func testTeamIdentifierList(root: URL) throws {
+    try require(UpdateArtifactVerifier.teamIdentifiers(fromInfoValue: "NQ55M2U74M") == ["NQ55M2U74M"], "single Team ID was not parsed")
+    try require(
+        UpdateArtifactVerifier.teamIdentifiers(fromInfoValue: " NQ55M2U74M, ABCDE12345 ") == ["NQ55M2U74M", "ABCDE12345"],
+        "a two-team transition list was not parsed"
+    )
+    for invalid in [nil, "", "nq55m2u74m", "NQ55M2U74M short", "NQ55M2U74M,ABCDE123456"] as [String?] {
+        try require(
+            UpdateArtifactVerifier.teamIdentifiers(fromInfoValue: invalid).isEmpty,
+            "an invalid Team ID list was accepted: \(invalid ?? "nil")"
+        )
+    }
+
+    // A transition release accepts both teams, and still nothing else.
+    func transitionVerifier(_ runner: FakeToolRunner) -> UpdateArtifactVerifier {
+        UpdateArtifactVerifier(
+            expectedBundleIdentifier: expectedBundleID,
+            acceptedTeamIdentifiers: [expectedTeamID, "ABCDE12345"],
+            expectedVersion: expectedVersion,
+            toolRunner: runner
+        )
+    }
+    let candidate = root.appendingPathComponent("team-candidate.app")
+    try makeApp(at: candidate, marker: "new")
+    let newTeam = FakeToolRunner()
+    newTeam.teamIdentifier = "ABCDE12345"
+    try transitionVerifier(newTeam).verify(appAt: candidate)
+    try transitionVerifier(FakeToolRunner()).verify(appAt: candidate)
+    let otherTeam = FakeToolRunner()
+    otherTeam.teamIdentifier = "ZZZZZ99999"
+    try requireThrows("a team outside the transition list was accepted") {
+        try transitionVerifier(otherTeam).verify(appAt: candidate)
+    }
+    try requireThrows("an empty Team ID list accepted an update") {
+        try UpdateArtifactVerifier(
+            expectedBundleIdentifier: expectedBundleID,
+            acceptedTeamIdentifiers: [],
+            expectedVersion: expectedVersion,
+            toolRunner: FakeToolRunner()
+        ).verify(appAt: candidate)
+    }
+}
+
+private func hiddenEntries(in folder: URL) throws -> [String] {
+    try FileManager.default.contentsOfDirectory(atPath: folder.path)
+        .filter { $0.hasPrefix(".NotchFlow-") }
+        .sorted()
+}
+
+private func testReplacementLeavesNoGap(root: URL) throws {
+    // Atomic exchange (APFS): the old app never leaves `destination` until the
+    // new one is there, and no backup is left beside it.
+    let swapFolder = root.appendingPathComponent("swap", isDirectory: true)
+    try FileManager.default.createDirectory(at: swapFolder, withIntermediateDirectories: true)
+    let destination = swapFolder.appendingPathComponent("NotchFlow.app")
+    let candidate = swapFolder.appendingPathComponent(".NotchFlow-update-test/NotchFlow.app")
+    try makeApp(at: destination, marker: "old")
+    try makeApp(at: candidate, marker: "new")
+    var exchanged = false
+    try UpdateInstallPlanner.replaceInstalledBundle(
+        with: candidate,
+        at: destination,
+        exchange: { first, second in
+            exchanged = UpdateInstallPlanner.atomicallyExchange(first, second)
+            return exchanged
+        },
+        verifier: { _ in }
+    )
+    try require(exchanged, "the temporary folder's volume did not support an atomic exchange")
+    try require(try marker(in: destination) == "new", "the exchange did not install the candidate")
+    try require(!FileManager.default.fileExists(atPath: candidate.path), "the previous app was left in staging")
+    try require(try hiddenEntries(in: swapFolder) == [".NotchFlow-update-test"], "the exchange left a backup beside the app")
+
+    // Fallback (no atomic exchange): backup, move, then remove the backup.
+    let moveFolder = root.appendingPathComponent("move", isDirectory: true)
+    try FileManager.default.createDirectory(at: moveFolder, withIntermediateDirectories: true)
+    let movedDestination = moveFolder.appendingPathComponent("NotchFlow.app")
+    let movedCandidate = moveFolder.appendingPathComponent("candidate.app")
+    try makeApp(at: movedDestination, marker: "old")
+    try makeApp(at: movedCandidate, marker: "new")
+    try UpdateInstallPlanner.replaceInstalledBundle(
+        with: movedCandidate,
+        at: movedDestination,
+        exchange: { _, _ in false },
+        verifier: { _ in }
+    )
+    try require(try marker(in: movedDestination) == "new", "the fallback did not install the candidate")
+    try require(try hiddenEntries(in: moveFolder).isEmpty, "the fallback left its backup behind")
+}
+
+private func age(_ url: URL, by interval: TimeInterval) throws {
+    try FileManager.default.setAttributes(
+        [.modificationDate: Date().addingTimeInterval(-interval)],
+        ofItemAtPath: url.path
+    )
+}
+
+private func testLaunchSweep(root: URL) throws {
+    let folder = root.appendingPathComponent("sweep", isDirectory: true)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    let installed = folder.appendingPathComponent("NotchFlow.app")
+    try makeApp(at: installed, marker: "current")
+    let oldStaging = folder.appendingPathComponent(".NotchFlow-update-OLD", isDirectory: true)
+    let freshStaging = folder.appendingPathComponent(".NotchFlow-update-FRESH", isDirectory: true)
+    let oldBackup = folder.appendingPathComponent(".NotchFlow-previous-OLD.app", isDirectory: true)
+    let unrelated = folder.appendingPathComponent(".NotchFlowNotes", isDirectory: true)
+    for url in [oldStaging, freshStaging, unrelated] {
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+    }
+    try makeApp(at: oldBackup, marker: "previous")
+    try age(oldStaging, by: 2 * 3600)
+    try age(oldBackup, by: 2 * 3600)
+    try age(unrelated, by: 2 * 3600)
+
+    let result = UpdateInstallPlanner.sweepLeftovers(besideRunningBundle: installed)
+    try require(result.restored == nil, "a sweep from the installed app moved it")
+    try require(try hiddenEntries(in: folder) == [".NotchFlow-update-FRESH"], "the sweep removed the wrong entries")
+    try require(FileManager.default.fileExists(atPath: unrelated.path), "the sweep removed an unrelated folder")
+    try require(try marker(in: installed) == "current", "the sweep changed the installed app")
+
+    // A crash between the fallback's two moves: no NotchFlow.app, only the
+    // backup. An old backup that is the only copy is never deleted, and when
+    // it is the app being launched it moves itself back into place.
+    let stranded = root.appendingPathComponent("stranded", isDirectory: true)
+    try FileManager.default.createDirectory(at: stranded, withIntermediateDirectories: true)
+    let backup = stranded.appendingPathComponent(".NotchFlow-previous-CRASH.app", isDirectory: true)
+    try makeApp(at: backup, marker: "previous")
+    try age(backup, by: 2 * 3600)
+    let other = stranded.appendingPathComponent("Other.app")
+    try makeApp(at: other, marker: "other")
+    let untouched = UpdateInstallPlanner.sweepLeftovers(besideRunningBundle: other)
+    try require(untouched.removed.isEmpty && untouched.restored == nil, "the only remaining copy was swept")
+    let repaired = UpdateInstallPlanner.sweepLeftovers(besideRunningBundle: backup)
+    let restoredApp = stranded.appendingPathComponent("NotchFlow.app")
+    try require(repaired.restored?.standardizedFileURL == restoredApp.standardizedFileURL, "a launched backup was not restored")
+    try require(try marker(in: restoredApp) == "previous", "the restored app is not the backup")
+    try require(try hiddenEntries(in: stranded).isEmpty, "the backup was left behind after restoring")
+}
+
 private func testInstallPlanning(root: URL) throws {
     let manualURL = URL(string: "https://github.com/sidhxntt/NotchFlow/releases/latest")!
 
@@ -293,6 +432,9 @@ private struct UpdaterArtifactSafetyTests {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
         try testVerificationAndNoPrematureMutation(root: root)
+        try testTeamIdentifierList(root: root)
+        try testReplacementLeavesNoGap(root: root)
+        try testLaunchSweep(root: root)
         try testInstallPlanning(root: root)
         print("Updater artifact safety checks passed")
     }

@@ -297,7 +297,7 @@ extension InlineSettingsView {
 
                 if ForceClickFeature.isEnabled {
                     promptCardRow(L("shortcuts.promptAction.forceTouch")) {
-                        Toggle("", isOn: promptForceTouchBinding(for: binding.id))
+                        Toggle(L("shortcuts.promptAction.forceTouch"), isOn: promptForceTouchBinding(for: binding.id))
                             .labelsHidden()
                             .toggleStyle(.switch)
                             .controlSize(.mini)

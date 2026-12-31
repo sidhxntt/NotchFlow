@@ -20,14 +20,23 @@ extension InlineSettingsView {
     /// out. Nobody comes to a reference for those, and they dilute the ones
     /// worth reading. A row earns its place by teaching something the system
     /// convention wouldn't.
+    ///
+    /// Shown on Global, so it is there with agentic mode off too. Then only the
+    /// summon group applies: prompt actions and the chat chords belong to the
+    /// panel that mode retires.
     var shortcutsSection: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            promptShortcutsGroup
-            ForEach(Array(AppShortcutReference.groups(
-                summonHotKey: summonHotKey,
-                shortcuts: appShortcuts
-            ).enumerated()),
-                    id: \.offset) { _, group in
+        let agentic = capabilities.agenticModeEnabled
+        let groups = AppShortcutReference.groups(
+            summonHotKey: summonHotKey,
+            shortcuts: appShortcuts
+        ).filter { group in
+            agentic || group.entries.contains { $0.editable == .summon }
+        }
+        return VStack(alignment: .leading, spacing: 18) {
+            if agentic {
+                promptShortcutsGroup
+            }
+            ForEach(Array(groups.enumerated()), id: \.offset) { _, group in
                 shortcutGroup(group.title, group.entries)
             }
         }

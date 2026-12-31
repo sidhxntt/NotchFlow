@@ -99,7 +99,9 @@ public struct BatteryDetails: Equatable, Sendable {
     }
 
     public var estimatedTimeLabel: String? {
-        guard let estimatedMinutes, estimatedMinutes >= 0 else { return nil }
+        // 0 is what macOS reports on AC power with the battery full or held
+        // by optimized charging; -1 means it is still estimating.
+        guard let estimatedMinutes, estimatedMinutes > 0 else { return nil }
         return "\(estimatedMinutes / 60)h \(estimatedMinutes % 60)m remaining"
     }
 }
@@ -184,6 +186,16 @@ public final class SystemUtilityService: ObservableObject {
 
     public func toggleKeepAwake() { setKeepAwake(!isKeepingAwake) }
 
+    /// Keep awake with no deadline. Also the way out of a timed run: while one
+    /// is active `setKeepAwake(true)` alone changes nothing, so the old timer
+    /// went on counting down and switched keep-awake off at its deadline.
+    public func keepAwakeUntilStopped() {
+        keepAwakeTimer?.invalidate()
+        keepAwakeTimer = nil
+        keepAwakePlan = KeepAwakePlan(until: nil)
+        setKeepAwake(true)
+    }
+
     public func keepAwake(for minutes: Int) {
         let duration = max(1, minutes)
         let deadline = Date().addingTimeInterval(TimeInterval(duration * 60))
@@ -230,18 +242,31 @@ public final class SystemUtilityService: ObservableObject {
     /// Start the screen saver right now, as if the idle timer had fired.
     ///
     /// Routed through AppleScript's "start current screen saver" — the same
-    /// mechanism System Events itself exposes for this, and the one the
+    /// mechanism System Events itself exposes for this, under the
     /// hardened-runtime `com.apple.security.automation.apple-events`
-    /// entitlement already covers (see `NotesService`, which drives Notes the
-    /// same way). No new permission, no private symbol.
+    /// entitlement that `NotesService` already uses. No private symbol, but not
+    /// permission-free: sending Apple Events to System Events is an Automation
+    /// permission of its own, so macOS asks once ("NotchFlow wants to control
+    /// System Events") and the answer lives in System Settings → Privacy &
+    /// Security → Automation. Declined, the script fails and nothing happens.
     public func startScreenSaverNow() {
-        Task.detached(priority: .userInitiated) {
-            let script = NSAppleScript(source:
-                "tell application \"System Events\" to start current screen saver")
-            var error: NSDictionary?
-            script?.executeAndReturnError(&error)
+        Task {
+            let code = await Task.detached(priority: .userInitiated) { () -> Int? in
+                let script = NSAppleScript(source:
+                    "tell application \"System Events\" to start current screen saver")
+                var error: NSDictionary?
+                script?.executeAndReturnError(&error)
+                return error?[NSAppleScript.errorNumber] as? Int
+            }.value
+            // A refusal is the user's to fix, so it is said on the card rather
+            // than leaving a button that does nothing.
+            powerActionError = AppleScriptMediaController.messageForAutomationFailure(
+                code: code, playerName: "System Events")
         }
     }
+
+    /// Why the last Power action did nothing, when it is the user's to fix.
+    @Published public private(set) var powerActionError: String?
 
     // MARK: - Audio output
 
@@ -436,8 +461,12 @@ public final class SystemUtilityService: ObservableObject {
             } ?? []
     }
 
+    /// Read once: the model never changes, and reading it spawns
+    /// `system_profiler`, which stalled every Devices open on the main thread.
+    nonisolated private static let cachedHardwareModelName: String = hardwareModelName()
+
     nonisolated private static func readOverview() -> DeviceOverview {
-        let modelName = hardwareModelName()
+        let modelName = cachedHardwareModelName
         let version = ProcessInfo.processInfo.operatingSystemVersion
         let macOSVersion = "macOS \(version.majorVersion).\(version.minorVersion)"
         let displays = NSScreen.screens.map { screen in
@@ -462,8 +491,13 @@ public final class SystemUtilityService: ObservableObject {
                 guard let info = IOPSGetPowerSourceDescription(blob, source)?.takeUnretainedValue() as? [String: Any],
                       (info[kIOPSTypeKey] as? String) == kIOPSInternalBatteryType else { continue }
                 health = normalizedBatteryHealth(info[kIOPSBatteryHealthKey] as? String)
-                let timeKey = ((info[kIOPSIsChargingKey] as? Bool) ?? false) ? kIOPSTimeToFullChargeKey : kIOPSTimeToEmptyKey
-                estimatedMinutes = info[timeKey] as? Int
+                let charging = (info[kIOPSIsChargingKey] as? Bool) ?? false
+                let onAC = (info[kIOPSPowerSourceStateKey] as? String) == kIOPSACPowerValue
+                // Plugged in and not charging (full, or held by optimized
+                // charging) there is nothing to count down to.
+                if charging || !onAC {
+                    estimatedMinutes = info[charging ? kIOPSTimeToFullChargeKey : kIOPSTimeToEmptyKey] as? Int
+                }
                 break
             }
         }

@@ -21,7 +21,7 @@ extension InlineSettingsView {
     /// with a bright pill on every screen that gets an island.
     /// The two placement cards, on a line of their own.
     ///
-    /// The label moved out to the group caption above ("SHOW ON"): as an inline
+    /// The label moved out to the group caption above ("Displays"): as an inline
     /// label it had to be nudged down by a hand-tuned 8pt to look level with the
     /// cards' first inner line, and it pushed the heaviest control on the page
     /// off the pane's left margin. Caption above, cards at the margin — no
@@ -123,17 +123,27 @@ extension InlineSettingsView {
     /// stays — it carries the persisted value and the activation-policy mapping,
     /// which a raw Bool would throw away.
     var dockIconRow: some View {
-        settingRow(label: L("general.dockIcon.toggle"),
-                   info: L("general.dockIcon.footer"),
-                   aligned: true) {
-            Toggle("", isOn: Binding(
-                get: { dockIconVisibility == .shown },
-                set: { Haptics.levelChange(); selectDockIconVisibility($0 ? .shown : .hidden) }
-            ))
-            .labelsHidden()
-            .toggleStyle(.switch)
-            .controlSize(.mini)
-            .tint(Tokens.text2)
+        // Not `aligned`: the shared label column was measured without this
+        // row's ⓘ, which then sat on top of the switch. Launch at login and the
+        // menu-bar row use the same plain inline layout.
+        // The last durable icon cannot be switched off (SET-02).
+        let locked = dockIconVisibility == .shown
+            && !AppEntryRoutePolicy.canHideDockIcon(menuBarIconShown: menuBarIconVisibility == .shown)
+        return VStack(alignment: .leading, spacing: 4) {
+            settingRow(label: L("general.dockIcon.toggle"),
+                       info: L("general.dockIcon.footer")) {
+                Toggle(L("general.dockIcon.toggle"), isOn: Binding(
+                    get: { dockIconVisibility == .shown },
+                    set: { Haptics.levelChange(); selectDockIconVisibility($0 ? .shown : .hidden) }
+                ))
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .controlSize(.mini)
+                .tint(Tokens.text2)
+                .disabled(locked)
+                .help(locked ? AppEntryRoutePolicy.explanation : "")
+            }
+            entryRouteLockCaption(locked)
         }
     }
 
@@ -142,22 +152,29 @@ extension InlineSettingsView {
     /// summon shortcut has been forgotten. The choice applies immediately
     /// (AppDelegate adds/removes the status item).
     var menuBarIconRow: some View {
-        settingRow(label: L("general.menuBarIcon.toggle"),
-                   aligned: true,
-                   forceStacked: true) {
-            Toggle("", isOn: Binding(
-                get: { menuBarIconVisibility == .shown },
-                set: { Haptics.levelChange(); selectMenuBarIconVisibility($0 ? .shown : .hidden) }
-            ))
-            .labelsHidden()
-            .toggleStyle(.switch)
-            .controlSize(.mini)
-            .tint(Tokens.text2)
+        let locked = menuBarIconVisibility == .shown
+            && !AppEntryRoutePolicy.canHideMenuBarIcon(dockIconShown: dockIconVisibility == .shown)
+        return VStack(alignment: .leading, spacing: 4) {
+            settingRow(label: L("general.menuBarIcon.toggle")) {
+                Toggle(L("general.menuBarIcon.toggle"), isOn: Binding(
+                    get: { menuBarIconVisibility == .shown },
+                    set: { Haptics.levelChange(); selectMenuBarIconVisibility($0 ? .shown : .hidden) }
+                ))
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .controlSize(.mini)
+                .tint(Tokens.text2)
+                .disabled(locked)
+                .help(locked ? AppEntryRoutePolicy.explanation : "")
+            }
+            entryRouteLockCaption(locked)
         }
     }
 
     private func selectMenuBarIconVisibility(_ newValue: MenuBarIconVisibility) {
         guard newValue != menuBarIconVisibility else { return }
+        guard newValue == .shown
+                || AppEntryRoutePolicy.canHideMenuBarIcon(dockIconShown: dockIconVisibility == .shown) else { return }
         menuBarIconVisibility = newValue
         MenuBarIconVisibility.current = newValue
         NotificationCenter.default.post(name: .menuBarIconVisibilityChanged, object: nil)
@@ -165,6 +182,8 @@ extension InlineSettingsView {
 
     private func selectDockIconVisibility(_ newValue: DockIconVisibility) {
         guard newValue != dockIconVisibility else { return }
+        guard newValue == .shown
+                || AppEntryRoutePolicy.canHideDockIcon(menuBarIconShown: menuBarIconVisibility == .shown) else { return }
         dockIconVisibility = newValue
         DockIconVisibility.current = newValue
         NotificationCenter.default.post(name: .dockIconVisibilityChanged, object: nil)
@@ -241,39 +260,45 @@ extension InlineSettingsView {
     /// spend a whole field on every time it opens.
     var customInstructionsRow: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Button {
-                withAnimation(.easeOut(duration: 0.16)) { instructionsSectionOpen.toggle() }
-            } label: {
-                HStack(spacing: 5) {
-                    Image(systemName: "chevron.right")
-                        .font(.sf(9, weight: .semibold))
-                        .rotationEffect(.degrees(instructionsSectionOpen ? 90 : 0))
-                    Text(L("general.customInstructions"))
-                        .font(.sf(12, weight: .medium))
+            HStack(spacing: 4) {
+                Button {
+                    withAnimation(.easeOut(duration: 0.16)) { instructionsSectionOpen.toggle() }
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "chevron.right")
+                            .font(.sf(9, weight: .semibold))
+                            .rotationEffect(.degrees(instructionsSectionOpen ? 90 : 0))
+                        Text(L("general.customInstructions"))
+                            .font(.sf(12, weight: .medium))
+                    }
+                    .foregroundStyle(Tokens.text1)
+                    .padding(.horizontal, 10)
+                    .frame(height: 26)
+                    // The disclosure's own glass chip — a translucent pill that
+                    // brightens under the pointer, so the fold itself reads as a
+                    // control on the panel's glass rather than a bare line of text.
+                    .background(
+                        Capsule()
+                            .fill(.white.opacity(hoveredDisclosure == .instructions ? 0.12 : 0.06))
+                    )
+                    .overlay(
+                        Capsule()
+                            .strokeBorder(.white.opacity(hoveredDisclosure == .instructions ? 0.22 : 0.12),
+                                          lineWidth: 0.5)
+                    )
+                    .contentShape(Capsule())
                 }
-                .foregroundStyle(Tokens.text1)
-                .padding(.horizontal, 10)
-                .frame(height: 26)
-                // The disclosure's own glass chip — a translucent pill that
-                // brightens under the pointer, so the fold itself reads as a
-                // control on the panel's glass rather than a bare line of text.
-                .background(
-                    Capsule()
-                        .fill(.white.opacity(hoveredDisclosure == .instructions ? 0.12 : 0.06))
-                )
-                .overlay(
-                    Capsule()
-                        .strokeBorder(.white.opacity(hoveredDisclosure == .instructions ? 0.22 : 0.12),
-                                      lineWidth: 0.5)
-                )
-                .contentShape(Capsule())
+                .buttonStyle(.plain)
+                .onHover { inside in
+                    if inside { hoveredDisclosure = .instructions }
+                    else if hoveredDisclosure == .instructions { hoveredDisclosure = nil }
+                }
+                .animation(.easeOut(duration: Tokens.hoverFade), value: hoveredDisclosure)
+
+                // What the field is for, in the same ⓘ every other row uses — the
+                // hint string existed but was never shown.
+                SettingInfo(L("general.customInstructions.hint"))
             }
-            .buttonStyle(.plain)
-            .onHover { inside in
-                if inside { hoveredDisclosure = .instructions }
-                else if hoveredDisclosure == .instructions { hoveredDisclosure = nil }
-            }
-            .animation(.easeOut(duration: Tokens.hoverFade), value: hoveredDisclosure)
 
             if instructionsSectionOpen {
                 ZStack(alignment: .topLeading) {
@@ -303,6 +328,14 @@ extension InlineSettingsView {
                     RoundedRectangle(cornerRadius: 9)
                         .fill(.white.opacity(0.06))
                 )
+                // The model truncates past the limit, so say where it is before
+                // the last words silently disappear.
+                Text("\(model.customInstructions.count)/\(NotchModel.customInstructionsLimit)")
+                    .font(.sf(11).monospacedDigit())
+                    .foregroundStyle(model.customInstructions.count >= NotchModel.customInstructionsLimit
+                                     ? Tokens.text2 : Tokens.text4)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                    .padding(.top, -6)
             }
         }
         // An instruction already on file shouldn't hide behind a fold the user
@@ -313,15 +346,48 @@ extension InlineSettingsView {
     }
 
     var launchAtLoginRow: some View {
-        settingRow(label: L("general.launchAtLogin")) {
-            Toggle("", isOn: Binding(
-                get: { launchAtLogin },
-                set: { Haptics.levelChange(); selectLaunchAtLogin($0) }
-            ))
-            .labelsHidden()
-            .toggleStyle(.switch)
-            .controlSize(.mini)
-            .tint(Tokens.text2)
+        VStack(alignment: .leading, spacing: 4) {
+            settingRow(label: L("general.launchAtLogin")) {
+                Toggle(L("general.launchAtLogin"), isOn: Binding(
+                    get: { launchAtLogin },
+                    set: { Haptics.levelChange(); selectLaunchAtLogin($0) }
+                ))
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .controlSize(.mini)
+                .tint(Tokens.text2)
+            }
+            // Registered, but macOS will not start it until the user allows it.
+            if launchAtLogin && launchAtLoginNeedsApproval {
+                HStack(spacing: 8) {
+                    Text("Needs approval in System Settings → General → Login Items.")
+                        .font(.sf(11))
+                        .foregroundStyle(Tokens.text3)
+                        .fixedSize(horizontal: false, vertical: true)
+                    SettingActionButton(title: "Open Login Items") {
+                        LaunchAtLogin.openLoginItemsSettings()
+                    }
+                    .fixedSize()
+                }
+            }
+        }
+        // Approval happens in System Settings, so look again on the way back.
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            launchAtLogin = LaunchAtLogin.isRequested
+            launchAtLoginNeedsApproval = LaunchAtLogin.needsApproval
+        }
+    }
+
+    /// The reason a locked Dock / menu-bar switch cannot be turned off, as a
+    /// caption under the row: a `.help` tooltip on a disabled switch is the one
+    /// place nobody looks.
+    @ViewBuilder
+    private func entryRouteLockCaption(_ locked: Bool) -> some View {
+        if locked {
+            Text(AppEntryRoutePolicy.explanation)
+                .font(.sf(11))
+                .foregroundStyle(Tokens.text3)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 }

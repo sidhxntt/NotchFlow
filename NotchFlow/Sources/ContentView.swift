@@ -47,8 +47,15 @@ struct ContentView: View {
                             capabilities.endIncomingFileDrag()
                             model.openPanel(on: metrics.displayID)
                             var shelfItems: [NotchShelfItem] = []
+                            // The drop target says "Drop here to add to File
+                            // tray", so a folder joins the tray like any other
+                            // item. It sets the agent's project only when the
+                            // user is already writing an agent task (and one
+                            // can run); the target says so in that case.
+                            let agentTakesFolders = agentTakesDroppedFolders
                             for item in items {
-                                if let url = item.url,
+                                if agentTakesFolders,
+                                   let url = item.url,
                                    url.isFileURL,
                                    !capabilities.shouldAddToShelf(url: url, target: .chatNotch) {
                                     model.handleAgentFolderDrop(url)
@@ -75,13 +82,18 @@ struct ContentView: View {
                 .onChange(of: agentDropTargeted) { _, targeted in
                     // The drag reaching the island is the open gesture: unfurl so
                     // the drop lands on the (visible) idle prompt, exactly like a
-                    // hover would have.
-                    if targeted, !model.isOpen(on: metrics.displayID) {
+                    // hover would have. Only a FILE drag opens a resting island:
+                    // selected text, a link or a brush stroke dragged past the
+                    // top of the screen is on its way somewhere else (INP-07).
+                    // An island that is already open still takes those drops.
+                    let carriesFiles = NSPasteboard(name: .drag).types?.contains(.fileURL) == true
+                    if targeted, carriesFiles, !model.isOpen(on: metrics.displayID) {
                         model.openPanel(on: metrics.displayID)
                     }
-                    if targeted {
+                    if targeted, carriesFiles || model.isOpen(on: metrics.displayID) {
                         withAnimation(.spring(response: 0.34, dampingFraction: 0.78)) {
-                            capabilities.prepareForIncomingFileDrop()
+                            capabilities.prepareForIncomingFileDrop(
+                                composingAgentTask: agentTakesDroppedFolders)
                         }
                     }
                 }
@@ -101,12 +113,26 @@ struct ContentView: View {
             // ignores the keyboard entirely — including Esc, which the recorder
             // uses to cancel.
             if ShortcutRecording.isActive { return false }
+            // ⌘Q, ⌘H and ⌘W reach this panel only because opening the island
+            // made NotchFlow the active app, so they were meant for the app the
+            // user was in. Quitting would take running agent tasks with it, and
+            // hiding would hide the overlay itself: all three fold the island
+            // instead (INP-02). Quit stays in the menu bar item.
+            if event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
+               let key = event.charactersIgnoringModifiers?.lowercased(),
+               ["q", "h", "w"].contains(key) {
+                model.beginClose(sequenced: !reduceMotion)
+                return true
+            }
             // In Agent, ⌘↵ starts this task and opens its live detail page.
             // Outside Agent it keeps its original meaning: submit the current line
             // to the *other family* — Ask ⇄ Capture (Note/Remind) — as the
             // one-key correction for a misread intent. Fresh prompt only; intent
             // routing never applies to follow-ups. keyCode 36 is Return.
+            // A utility card covers the prompt, and Quick note saves on ⌘↩: a
+            // line still parked in the hidden prompt must not be sent instead.
             if ReservedAppShortcut.sendOther.matches(event),
+               !model.utilityOverlayPresented,
                model.mode == .idle,
                !model.showWhatsNew, !model.showHistory,
                model.agentDetailTaskID == nil {
@@ -146,7 +172,11 @@ struct ContentView: View {
                !model.showHistory, model.agentDetailTaskID == nil,
                fieldEditorIsFirstResponder() {
                 model.toggleAgentBucket()
-                capabilities.workspaceTab = model.agentComposeActive ? .agent : .chat
+                // Stay on Chat either way: the task field and the folder / model
+                // chips live under the Chat input. The Agent tab is the roster
+                // and has no field, so switching there armed a compose the user
+                // had nowhere to type into.
+                capabilities.workspaceTab = .chat
                 return true
             }
             // ⌘F summons the recent-list filter. The chip is gone — this is the only
@@ -171,15 +201,27 @@ struct ContentView: View {
             // first two own the body, and settings already carries the chip.
             // keyCode 34 is I.
             //
-            // With no agent CLI installed there are no dials to show, so the chord
-            // falls back to the cross-provider chat picker rather than opening an
-            // empty card.
+            // Each card hangs off a control, so the chord only opens one whose
+            // control is on screen (`PickerShortcutTarget`): the agent card in
+            // agent mode, the Ask chip's menu in Ask, and otherwise (Capture,
+            // an answer, another tab) the cross-provider menu on the notch body.
+            // A flag with no card showed nothing and kept the notch from folding.
             if AppShortcutStore.matches(.picker, event: event),
                !model.showWhatsNew {
-                if model.agentAvailable {
-                    model.showAgentPicker = true
-                } else {
-                    model.showModelPicker = true
+                let composeRowVisible = model.mode == .idle
+                    && capabilities.workspaceTab == .chat
+                    && !model.showHistory
+                    && !model.usingPromptShortcutContext
+                switch PickerShortcutTarget.resolve(
+                    composeRowVisible: composeRowVisible,
+                    agentComposeActive: model.agentComposeActive,
+                    askDestination: model.effectiveSubmitPanel == .chat) {
+                case .agentPicker:  model.showAgentPicker = true
+                // Unconfigured, the Ask chip's menu may have no rows; the full
+                // menu can at least offer a key.
+                case .askModelMenu where model.isConfigured: model.showAskModelPicker = true
+                case .askModelMenu: model.showModelPicker = true
+                case .modelMenu:    model.showModelPicker = true
                 }
                 return true
             }
@@ -218,21 +260,32 @@ struct ContentView: View {
             // Answer-state action keys (XII-131): the hover toolbar's actions, put
             // on the keyboard so the whole flow stays hands-on-keys. Only in a
             // settled result (not idle/settings/what's-new, not mid-stream) — the
-            // toolbar they mirror only exists there. Guarded so a follow-up being
-            // typed keeps normal editing: when the prompt field editor is first
-            // responder, ⌘C/⌘S/⌘R fall through to the system (⌘C copies the
-            // selection/line, etc.). ⌘P/⌘D handle their own state below.
+            // toolbar they mirror only exists there. The follow-up field takes
+            // the cursor after every answer, so `AnswerShortcutPolicy` decides:
+            // ⌘R always regenerates (it means nothing to a text field), and ⌘C
+            // copies the answer only while the field is empty with nothing
+            // selected, so copying typed text still works. ⌘P/⌘D handle their
+            // own state below.
             //   ⌘C (8)  = copy the whole answer     ⌘R (15) = regenerate
-            if model.mode == .result, !model.showWhatsNew,
-               !model.isStreaming, !fieldEditorIsFirstResponder() {
+            if model.mode == .result, !model.showWhatsNew, !model.isStreaming {
+                let field = NSApp.keyWindow?.firstResponder as? NSText
+                let fieldFocused = fieldEditorIsFirstResponder()
+                let fieldEmpty = field?.string.isEmpty ?? true
+                let fieldHasSelection = (field?.selectedRange.length ?? 0) > 0
                 if AppShortcutStore.matches(.copyAnswer, event: event),
+                   AnswerShortcutPolicy.answerHandles(.copyAnswer, fieldFocused: fieldFocused,
+                                                      fieldEmpty: fieldEmpty,
+                                                      fieldHasSelection: fieldHasSelection),
                    let answer = model.lastAnswerText {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(answer, forType: .string)
                     model.rebaselineClipboardAfterInAppWrite()
                     return true
                 }
-                if AppShortcutStore.matches(.regenerate, event: event) {
+                if AppShortcutStore.matches(.regenerate, event: event),
+                   AnswerShortcutPolicy.answerHandles(.regenerate, fieldFocused: fieldFocused,
+                                                      fieldEmpty: fieldEmpty,
+                                                      fieldHasSelection: fieldHasSelection) {
                     model.regenerateLastAnswer()
                     return true
                 }
@@ -360,6 +413,12 @@ struct ContentView: View {
     /// editing meaning while a field is focused; only when nothing is being edited
     /// do they act on the answer. An `NSText` field editor is what AppKit installs
     /// as first responder for a focused `NSTextField`/`TextEditor`.
+    /// The user is writing an agent task that can run, so a dropped folder
+    /// sets its project rather than joining the File tray.
+    private var agentTakesDroppedFolders: Bool {
+        capabilities.agenticModeEnabled && !AgentEngine.available.isEmpty && model.agentComposeActive
+    }
+
     private func fieldEditorIsFirstResponder() -> Bool {
         guard let responder = NSApp.keyWindow?.firstResponder else { return false }
         return responder is NSText
@@ -541,18 +600,12 @@ private struct CollapsedAgentStatusEars: View {
 
             Color.clear.frame(width: notchWidth)
 
-            // The pulse re-rasterises the notch layer for as long as it runs, and
-            // this ear now stays up for a whole session rather than a few
-            // seconds, so it is honoured only when the user has not asked for
-            // less motion — the expanded status icon already makes the same
-            // concession.
-            Image(systemName: icon)
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(color)
-                .frame(width: earRight)
-                .symbolEffect(.pulse, options: .repeating,
-                              isActive: !reduceMotion
-                                  && (session.status == .working || session.status == .planning))
+            // This ear stays up for a whole session, so its pulse must cost
+            // nothing while it runs (see `LayerPulseSymbol`).
+            LayerPulseSymbol(name: icon, color: NSColor(color),
+                             pulses: !reduceMotion
+                                 && (session.status == .working || session.status == .planning))
+                .frame(width: earRight, height: 20)
         }
         .frame(minHeight: 22)
     }
@@ -604,29 +657,114 @@ private struct CollapsedNowPlayingEars: View {
 
 /// A tiny moving equalizer is clearer than static text in the resting notch:
 /// it says audio is actively playing without competing with the physical notch.
-private struct PlaybackPulse: View {
-    @State private var pulsing = false
+private struct PlaybackPulse: NSViewRepresentable {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    var body: some View {
-        HStack(alignment: .center, spacing: 2) {
-            bar(restingHeight: 7, activeHeight: 15, delay: 0)
-            bar(restingHeight: 13, activeHeight: 6, delay: 0.12)
-            bar(restingHeight: 9, activeHeight: 17, delay: 0.24)
-        }
-        .frame(height: 20)
-        .onAppear { pulsing = true }
-        .onDisappear { pulsing = false }
+    func makeNSView(context: Context) -> EqualizerView { EqualizerView() }
+    func updateNSView(_ view: EqualizerView, context: Context) { view.moves = !reduceMotion }
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: EqualizerView, context: Context) -> CGSize? {
+        EqualizerView.size
     }
 
-    private func bar(restingHeight: CGFloat, activeHeight: CGFloat, delay: Double) -> some View {
-        Capsule()
-            .fill(Color.green.opacity(0.92))
-            .frame(width: 2.5, height: pulsing ? activeHeight : restingHeight)
-            .animation(
-                .easeInOut(duration: 0.46)
-                    .repeatForever(autoreverses: true)
-                    .delay(delay),
-                value: pulsing)
+    final class EqualizerView: NSView {
+        static let size = CGSize(width: 11.5, height: 20)
+        private static let bars: [(resting: CGFloat, active: CGFloat, delay: Double)] =
+            [(7, 15, 0), (13, 6, 0.12), (9, 17, 0.24)]
+        private let layers = bars.map { _ in CALayer() }
+        var moves = true { didSet { if moves != oldValue { animate() } } }
+
+        init() {
+            super.init(frame: CGRect(origin: .zero, size: Self.size))
+            wantsLayer = true
+            for (index, bar) in layers.enumerated() {
+                bar.backgroundColor = NSColor.systemGreen.withAlphaComponent(0.92).cgColor
+                bar.cornerRadius = 1.25
+                bar.frame = CGRect(x: CGFloat(index) * 4.5, y: (Self.size.height - Self.bars[index].resting) / 2,
+                                   width: 2.5, height: Self.bars[index].resting)
+                layer?.addSublayer(bar)
+            }
+        }
+
+        required init?(coder: NSCoder) { nil }
+
+        // A layer drops its animations when its view leaves the window.
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            animate()
+        }
+
+        private func animate() {
+            for (bar, shape) in zip(layers, Self.bars) {
+                bar.removeAnimation(forKey: "pulse")
+                guard moves, window != nil else { continue }
+                bar.add(.restingPulse("bounds.size.height", from: shape.resting, to: shape.active,
+                                      duration: 0.46, delay: shape.delay, fps: 20), forKey: "pulse")
+            }
+        }
+    }
+}
+
+/// An SF Symbol that breathes, for the folded notch.
+///
+/// SwiftUI's own repeating effects redraw the island in this process on every
+/// display frame: with an agent at work that was 60 or 120 GPU passes a second,
+/// all day, for three dots. Core Animation runs this one in the window server
+/// from a single commit, at a rate that suits something this small.
+private struct LayerPulseSymbol: NSViewRepresentable {
+    let name: String
+    let color: NSColor
+    let pulses: Bool
+
+    func makeNSView(context: Context) -> SymbolView { SymbolView() }
+    func updateNSView(_ view: SymbolView, context: Context) {
+        view.show(name: name, color: color, pulses: pulses)
+    }
+
+    final class SymbolView: NSImageView {
+        private var shown: (name: String, color: NSColor)?
+        private var pulses = false
+
+        func show(name: String, color: NSColor, pulses: Bool) {
+            wantsLayer = true
+            if shown?.name != name || shown?.color != color {
+                shown = (name, color)
+                let style = NSImage.SymbolConfiguration(pointSize: 12, weight: .semibold)
+                    .applying(.init(paletteColors: [color]))
+                image = NSImage(systemSymbolName: name, accessibilityDescription: nil)?
+                    .withSymbolConfiguration(style)
+            }
+            guard pulses != self.pulses else { return }
+            self.pulses = pulses
+            animate()
+        }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            animate()
+        }
+
+        private func animate() {
+            layer?.removeAnimation(forKey: "pulse")
+            guard pulses, window != nil else { return }
+            layer?.add(.restingPulse("opacity", from: 1, to: 0.35, duration: 0.9, delay: 0, fps: 12), forKey: "pulse")
+        }
+    }
+}
+
+private extension CAAnimation {
+    /// A back-and-forth that repeats until removed, at a low frame rate.
+    static func restingPulse(_ keyPath: String, from: CGFloat, to: CGFloat, duration: Double,
+                             delay: Double, fps: Float) -> CAAnimation {
+        let animation = CABasicAnimation(keyPath: keyPath)
+        animation.fromValue = from
+        animation.toValue = to
+        animation.duration = duration
+        animation.timeOffset = delay
+        animation.autoreverses = true
+        animation.repeatCount = .infinity
+        animation.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        animation.preferredFrameRateRange = CAFrameRateRange(minimum: 8, maximum: fps, preferred: fps)
+        return animation
     }
 }
 
@@ -674,7 +812,7 @@ private struct FocusEarWidthsKey: PreferenceKey {
 /// A focus-timer phase boundary, in the two-eared idiom the media and accessory
 /// previews already use: what just ENDED on the left shoulder, what that started
 /// on the right. It is the only notice the user gets while the panel is folded,
-/// so it holds for `FocusTimerStore.transitionWindow` and then folds flat.
+/// so it holds until the user opens the notch.
 private struct CollapsedFocusTimerEars: View {
     let transition: FocusTimerTransition
     let notchWidth: CGFloat
@@ -1051,7 +1189,8 @@ struct NotchIsland: View {
             accessoryEvent: capabilities.accessoryConnectionEvent != nil,
             focusTransition: focusTimer.transition != nil,
             agentSteady: agentSteadySession != nil,
-            nowPlaying: NotchCapabilityPresentation.supportsCollapsedPreview(capabilities.media),
+            nowPlaying: NotchCapabilityPresentation.supportsCollapsedPreview(
+                capabilities.media, gateOpen: capabilities.mediaEarOpen),
             clipboardSense: model.clipboardSense != .idle)
     }
 
@@ -1379,6 +1518,11 @@ struct NotchIsland: View {
         // because an external session is waiting.
         guard pending, capabilities.agenticModeEnabled else { return }
         capabilities.workspaceTab = .agent
+        // Opened by the request, not by the user: show the card, but leave the
+        // keyboard with the app the user is typing in (see
+        // `keyboardDeferredForApproval`). An already open panel keeps the
+        // keyboard it has.
+        if !model.open { model.keyboardDeferredForApproval = true }
         model.openPanel(on: metrics.displayID)
     }
 
@@ -1518,6 +1662,7 @@ struct NotchIsland: View {
                 }
             }
             .frame(height: metrics.restHeight + topBleed)
+            .onChange(of: sensing, initial: true) { _, shown in model.senseHintVisible = shown }
             // THE transaction the ear transitions ride. Every occupant is chosen
             // by `restingSlot`, so keying here animates every possible swap —
             // including the ones nobody enumerated (a call landing on top of a
@@ -1640,7 +1785,10 @@ struct NotchIsland: View {
         // signpost — the island's own `onDrop` takes the file wherever it lands.
         .overlay(alignment: .top) {
             if capabilities.incomingFileDrag, isOpen {
-                IncomingFileDropTarget(topInset: metrics.restHeight)
+                IncomingFileDropTarget(topInset: metrics.restHeight,
+                                       folderSetsAgentProject: capabilities.agenticModeEnabled
+                                           && !AgentEngine.available.isEmpty
+                                           && model.agentComposeActive)
                     .allowsHitTesting(false)
                     .transition(.opacity)
             }
@@ -1962,7 +2110,7 @@ struct NotchIsland: View {
 /// The force-click setting hand-off is isolated from `NotchIsland`'s large
 /// modifier stack so that the dialog remains a normal, independently-sized
 /// overlay rather than contributing to the compiler's generic expression.
-private struct ForceClickLookupGate: ViewModifier {
+struct ForceClickLookupGate: ViewModifier {
     @ObservedObject var model: NotchModel
     let isOpen: Bool
 
@@ -2067,6 +2215,9 @@ private extension View {
 /// The drop signpost shown over the open island during a file drag.
 private struct IncomingFileDropTarget: View {
     let topInset: CGFloat
+    /// The user is writing an agent task: a dropped folder becomes its project
+    /// instead of joining the tray.
+    var folderSetsAgentProject = false
 
     var body: some View {
         ZStack {
@@ -2083,6 +2234,11 @@ private struct IncomingFileDropTarget: View {
                 Text("Drop here to add to File tray")
                     .font(.sf(13, weight: .semibold))
                     .foregroundStyle(Tokens.text1)
+                if folderSetsAgentProject {
+                    Text("A folder sets the agent task's project")
+                        .font(.sf(10.5, weight: .medium))
+                        .foregroundStyle(Tokens.text2)
+                }
                 Text("Holding a file on the top edge opens Mission Control")
                     .font(.sf(10.5, weight: .medium))
                     .foregroundStyle(Tokens.text3)
@@ -2117,6 +2273,12 @@ struct KeyEventCatcher: NSViewRepresentable {
                     // actually holds the keyboard may act, or N panels would each
                     // consume/act on the same Esc.
                     guard let self, self.window?.isKeyWindow == true else { return event }
+                    // This monitor runs before the input method sees the key.
+                    // Mid-composition, Return must commit the candidate and Esc
+                    // cancel it, never submit, stop a run or close the panel.
+                    // Command chords are not composition keys and still pass.
+                    if PromptField.keyWindowHasMarkedText,
+                       !event.modifierFlags.contains(.command) { return event }
                     if self.handler?(event) == true { return nil }
                     return event
                 }

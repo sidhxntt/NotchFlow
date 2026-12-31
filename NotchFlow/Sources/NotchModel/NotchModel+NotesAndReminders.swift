@@ -164,6 +164,15 @@ extension NotchModel {
         return (question, "Save", "Cancel")
     }
 
+    /// Settings `manage_app_settings` refuses to write even with confirmation:
+    /// credentials, the custom endpoint's address, the proxy, the Markdown notes
+    /// folder, and Agentic mode itself. Each still has a Settings page that
+    /// `appSettingsSection(for:)` opens instead.
+    static let userOnlySettings: Set<String> = [
+        "api_key", "search_api_key", "custom_provider_url", "proxy",
+        "notes_folder", "agentic_mode",
+    ]
+
     /// Route canonical setting ids onto the category that owns their UI control.
     /// Kept beside the tool handler so adding a setting means adding its write and
     /// fallback destination in the same place.
@@ -306,6 +315,17 @@ extension NotchModel {
         let setting = Self.settingToken(raw.setting)
         let value = raw.value.trimmingCharacters(in: .whitespacesAndNewlines)
         let scoped = raw.scope?.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        // Where the app sends traffic and with which credentials is the user's to
+        // set by hand (ASK-13, SET-05; `docs/model-settings.md`: credentials and
+        // folder picking are never agent-writable). A page the model read can ask
+        // for any of these, and a confirmation card is one tired click away from
+        // routing every later question through someone else's endpoint or proxy.
+        // The refusal throws, so the handler opens the owning Settings page.
+        if Self.userOnlySettings.contains(setting) {
+            throw AppSettingValidationError.message(
+                "\(setting) can only be changed by the user in Settings, never from chat.")
+        }
 
         /// Each change is one plain sentence the user can read straight through —
         /// "Dock icon will change to Hidden" — not a `Label → value` pair. A `nil`
@@ -612,10 +632,14 @@ extension NotchModel {
 
     /// User-provided free text belongs in the confirmation, but never as a
     /// multi-line pseudo-row that could visually impersonate another change.
+    /// The cut sits at the longest value the tool accepts for free text (custom
+    /// instructions and prompt shortcuts, `customInstructionsLimit`), so the card
+    /// always shows the exact text being approved (ASK-13) — a tail hidden behind
+    /// "…" is exactly where an injected instruction would ride.
     private func confirmationDisplay(_ raw: String) -> String {
         let singleLine = raw.split(whereSeparator: \.isWhitespace).joined(separator: " ")
-        guard singleLine.count > 120 else { return singleLine }
-        return String(singleLine.prefix(119)) + "…"
+        guard singleLine.count > Self.customInstructionsLimit else { return singleLine }
+        return String(singleLine.prefix(Self.customInstructionsLimit - 1)) + "…"
     }
 
     private func localizedToggle(_ enabled: Bool) -> String {

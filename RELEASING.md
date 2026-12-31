@@ -15,26 +15,53 @@ Before merging an app change into `main`:
   patch bump, `feat:` is a minor bump, and `type!:` or a `BREAKING CHANGE:`
   footer is a major bump. See [CONTRIBUTING.md](CONTRIBUTING.md) for the
   complete GitHub commit rule.
-- Optionally add a user-facing release entry to
-  [WhatsNewService.swift](NotchFlow/Sources/WhatsNewService.swift), then run
-  `node scripts/gen-releases.mjs`. `CHANGELOG.md` is generated; never edit it
-  by hand. GitHub generates release notes from commits for every automated
-  release; the bundled What's New panel remains deliberately editorial.
+- Add the user-facing release entry for the version this pull request will
+  ship to [WhatsNewService.swift](NotchFlow/Sources/WhatsNewService.swift),
+  then run `node scripts/gen-releases.mjs`. This is required for every pull
+  request that changes a release path of
+  [auto-release-tag.yml](.github/workflows/auto-release-tag.yml) (`NotchFlow/**`,
+  the Xcode project, `release.yml` and the signing and packaging scripts):
+  merging it cuts a release, and that release needs its notes. `CHANGELOG.md`
+  is generated; never edit it by hand. GitHub still generates its own notes
+  from commits; the bundled What's New panel stays editorial, written for the
+  person using the app.
+- The `commit-message` check runs
+  `bash scripts/verify-whatsnew-entry.sh "$BASE_SHA" "$HEAD_SHA" "$PR_TITLE"`.
+  It does nothing for a pull request that touches no release path. Otherwise
+  it computes the version main will tag after the squash merge (the commits
+  since the latest tag on the base branch plus the pull request title, which
+  becomes the squash commit's subject:
+  `scripts/next-release-version.sh --extra-message "$PR_TITLE" "$BASE_SHA"`)
+  and fails unless `version: "<that version>"` is in WhatsNewService.swift.
+  The check re-runs when the title is edited, so retitling a `fix:` as a
+  `feat:` asks for the minor version's entry instead. Run it locally with
+  `bash scripts/verify-whatsnew-entry.sh origin/main HEAD "<PR title>"`.
+  If another release lands on main first, the version moves on: rename the
+  entry to the new version and push again.
 - Run `node scripts/gen-releases.mjs --check`,
-  `bash Tests/verify_release_metadata.sh`, and
-  `bash Tests/verify_next_release_version.sh`.
+  `bash Tests/verify_release_metadata.sh` (which also requires the newest
+  What's New entry to be at least the latest `vX.Y.Z` tag),
+  `bash Tests/verify_next_release_version.sh`, and
+  `bash Tests/verify_whatsnew_entry.sh`.
 - Confirm the product promise remains true: the trial is exactly seven
   24-hour periods; after it expires every product capability is blocked until
-  a valid Lemon Squeezy license is activated; a valid paid license is
+  a valid Dodo Payments license is activated; a valid paid license is
   perpetual and includes future NotchFlow updates.
-- Configure the bundled non-secret Lemon checkout URL plus expected store,
-  product, and variant identifiers. The checkout URL must be HTTPS and every
-  identifier must be non-zero. Never place a Lemon API token or webhook secret
-  in the app or repository.
+- Configure the bundled non-secret Dodo Payments checkout URL, product ID and
+  environment in `NotchFlow/Resources/input.json`. The checkout URL must be
+  HTTPS, the product ID must start with `pdt_`, and the environment must be
+  `live` for a release (`Tests/verify_release_metadata.sh` enforces this).
+  Never place a Dodo Payments API key or webhook secret in the app or
+  repository.
 - Publish the exact tracked [Privacy Policy](PRIVACY.md) at
-  `https://www.notch.website/privacy`, verify the live page matches this file,
-  and only then advertise the in-app Privacy link. This repository does not
-  deploy that website.
+  `https://sidhxntt.github.io/NotchFlow/privacy/` (the `privacyURL` in
+  `NotchFlow/Resources/input.json`, deployed from `web/` by
+  [pages.yml](.github/workflows/pages.yml)), and verify the live page matches
+  this file before a release that changes it. The product site that About,
+  the README and the OpenRouter referer name is `https://notchflow.netlify.app/`
+  (the `website` in `input.json`); `Tests/verify_site_urls.sh` keeps these in
+  agreement. Do not use the `notch.website` domain: it serves an unrelated
+  product.
 - Verify every public raw GitHub installer URL uses `/main/`, never `/master/`.
 
 ## Apple and GitHub Actions setup
@@ -97,8 +124,14 @@ wrong team cannot publish a NotchFlow release.
 
 On a push to `main`,
 [.github/workflows/auto-release-tag.yml](.github/workflows/auto-release-tag.yml)
-ignores a change set that is entirely under `web/`. Every other push is an app
-release candidate. It finds the latest `vX.Y.Z` tag, calculates the next
+runs only when the push changes the app or how it is built, signed and
+packaged: `NotchFlow/**`, `NotchFlow.xcodeproj/**`, `release.yml`,
+`scripts/codesign-app.sh`, `scripts/create-dmg.sh` or `scripts/create-zip.sh`.
+README and other docs, tests, the website, `manifests/models.json` and other
+tooling never cut a release on their own; their commits count toward the next
+release's version bump. `Tests/verify_release_tag_paths.sh` checks the list.
+
+For a release candidate, it finds the latest `vX.Y.Z` tag, calculates the next
 version from the Conventional Commit messages, creates that tag at the pushed
 commit, and dispatches the release workflow. It serializes these runs and
 does not mint another tag when re-run for a commit that is already tagged.
@@ -143,13 +176,83 @@ git push origin my-feature-branch
 Open a pull request and merge it into `main`; the **Create Release Tag**
 workflow handles the tag and starts **Release**. A `fix:` follows `v1.0.2`
 with `v1.0.3`; a `feat:` follows it with `v1.1.0`; and a breaking change
-follows it with `v2.0.0`. A commit that changes only `web/` does not release
-the app.
+follows it with `v2.0.0`. A merge that touches none of the release paths
+above (for example a README or website change) does not release the app.
 
 Watch the **Release** workflow in GitHub Actions. When it finishes, download
 the published DMG on a clean Apple-silicon Mac and confirm Gatekeeper opens
 it. Also inspect the ZIP fallback and test a fresh trial, a fully blocked
-expired trial, a valid Lemon activation, and a signed in-app update.
+expired trial, a valid Dodo Payments activation, and a signed in-app update.
+
+## When the Release workflow fails
+
+The tag is created before the build, so a failed **Release** run leaves a
+`vX.Y.Z` tag with no published release. The next automatic tag is calculated
+from the latest tag, so leaving it in place skips that version number.
+
+- **The cause is outside the source** (an Apple outage, an expired or missing
+  secret, a runner problem): fix it, then use **Re-run all jobs** on the failed
+  run, or run **Release** with *Run workflow* and the same tag. The release is
+  published at the same version.
+- **The cause needs a code change**: before merging the fix, delete the
+  unreleased tag so the fix's merge receives the same version:
+
+  ```bash
+  gh release view vX.Y.Z    # must report "release not found"
+  git push origin --delete vX.Y.Z
+  git tag -d vX.Y.Z
+  ```
+
+  Delete a tag only while no release exists for it and no **Release** run for
+  it is still in progress.
+
+## Changing the Apple Team ID
+
+Installed copies accept an in-app update only when it is signed with a Team ID
+listed in their own `Info.plist` (`UpdateTeamIdentifier`, currently
+`NQ55M2U74M`), and `install.sh` checks `EXPECTED_TEAM_IDS` the same way. A
+release signed by a new team (for example after moving from an individual to an
+organization account) is rejected by every copy that does not list it, so the
+change takes two releases:
+
+1. **Transition release, still signed by the old team.** Set
+   `UpdateTeamIdentifier` to both IDs, separated by a space
+   (`NQ55M2U74M NEWTEAMID1`), and set `EXPECTED_TEAM_IDS` in `install.sh` to
+   both. Ship it and give users time to update; copies that skip it can only
+   move to the new team by a manual download.
+2. **First release signed by the new team.** Replace the `SIGNING_CERT_*` and
+   `NOTARY_*` secrets with the new team's certificate and API key, set the
+   `APPLE_TEAM_ID` repository variable to the new ID, and set
+   `UpdateTeamIdentifier` and `EXPECTED_TEAM_IDS` to the new ID only.
+
+A new team also changes the app's designated requirement, so expect macOS to
+ask again for Accessibility, Automation and other privacy permissions, and
+check that Keychain items (API keys and the licence) are still readable after
+the update before shipping it widely. An entry that is not a ten-character
+Team ID makes the whole `UpdateTeamIdentifier` value invalid, which turns
+in-app updates off rather than trusting a typo.
+
+## Known licensing limits
+
+These are accepted, not bugs to fix in the app:
+
+- **The trial lives on the Mac, not on a server.** Trial records are Keychain
+  items bound to this device and this macOS user. Deleting NotchFlow's
+  Keychain items, or adding a new macOS user, starts a fresh 7-day trial. Only
+  a server-side trial record per Mac would close this, and for a 7-day trial
+  the cost of running one outweighs the abuse it prevents.
+- **Some seats can only be freed by hand.** A seat taken by an activation whose
+  reply was lost, or held by a Mac that is gone (sold, wiped, migrated), cannot
+  be released from inside the app. The app tells the customer to contact
+  support and quote the activation name, which is that install's ID. Free the
+  seat in the Dodo Payments dashboard under the key's activations.
+- **Owner Macs.** `make install-release` sets `NOTCHFLOW_OWNER_UNLOCK`, which
+  licenses the owner's Macs without a key in that local build only. Releases
+  built by GitHub Actions never set it (`Tests/verify_owner_unlock_local_only.sh`),
+  so a downloaded release on the owner's Mac needs a real key like any other.
+
+Signing material for local work lives in `~/.notchflow-signing` (mode 700),
+outside the repository. CI reads only the GitHub secrets listed above.
 
 ## Protecting `main`
 
@@ -173,8 +276,11 @@ The script changes remote GitHub settings; use it only for this repository.
 - [.github/workflows/release.yml](.github/workflows/release.yml) — build,
   signing, notarization, and publishing.
 - [.github/workflows/auto-release-tag.yml](.github/workflows/auto-release-tag.yml)
-  — computes and creates the tag for each non-web `main` push, then dispatches
-  the release workflow.
+  — computes and creates the tag for each `main` push that changes the app,
+  then dispatches the release workflow.
+- [manifests/models.json](manifests/models.json) — the recommended model lists
+  every installed copy reads from `main`; editing it needs no app release.
+  `Tests/verify_model_manifest.sh` validates it.
 - [scripts/next-release-version.sh](scripts/next-release-version.sh) —
   calculates the conventional-commit semantic version bump.
 - [scripts/protect-main-branch.sh](scripts/protect-main-branch.sh) — applies

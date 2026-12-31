@@ -44,6 +44,9 @@ struct SettingActionButton: View {
 struct SettingInfo: View {
     private let plain: String?
     private let rich: AttributedString?
+    /// What the note is about, for VoiceOver: an icon-only button otherwise
+    /// reads as an unnamed "button" beside every setting.
+    private let subject: String?
     /// Glyph size and the square it's hit-tested in. The defaults are the
     /// settings-row register, where the mark hangs off a 13pt label with a whole
     /// row's height to sit in. Stats' token tile passes a smaller pair: there it
@@ -55,11 +58,11 @@ struct SettingInfo: View {
     @State private var showing = false
     @State private var hovering = false
 
-    init(_ text: String, glyph: CGFloat = 12, hit: CGFloat = 20) {
-        plain = text; rich = nil; self.glyph = glyph; self.hit = hit
+    init(_ text: String, about subject: String? = nil, glyph: CGFloat = 12, hit: CGFloat = 20) {
+        plain = text; rich = nil; self.subject = subject; self.glyph = glyph; self.hit = hit
     }
-    init(_ text: AttributedString, glyph: CGFloat = 12, hit: CGFloat = 20) {
-        plain = nil; rich = text; self.glyph = glyph; self.hit = hit
+    init(_ text: AttributedString, about subject: String? = nil, glyph: CGFloat = 12, hit: CGFloat = 20) {
+        plain = nil; rich = text; self.subject = subject; self.glyph = glyph; self.hit = hit
     }
 
     var body: some View {
@@ -71,6 +74,7 @@ struct SettingInfo: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(subject.map { "More about \($0)" } ?? "More information")
         .onHover { hovering = $0 }
         .animation(.easeOut(duration: Tokens.hoverFade), value: hovering)
         .popover(isPresented: $showing, arrowEdge: .bottom) {
@@ -196,6 +200,8 @@ struct PickerCard<Content: View>: View {
                 .contentShape(RoundedRectangle(cornerRadius: 9))
         }
         .buttonStyle(.plain)
+        // The selection is drawn as a brighter fill and border only; say it.
+        .accessibilityAddTraits(selected ? .isSelected : [])
         .onHover { hovering = $0 }
         .animation(.easeOut(duration: Tokens.rowFade), value: hovering)
     }
@@ -216,6 +222,8 @@ struct MiniDisplay: View {
             screen
             base
         }
+        // A drawing: the card's text label says what the choice is.
+        .accessibilityHidden(true)
     }
 
     private var screen: some View {

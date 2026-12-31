@@ -148,7 +148,32 @@ struct ImageExpandStack: View {
     /// column, so the whole interaction keeps its proportions on any panel width.
     private var scale: CGFloat { min(1, columnWidth / Self.designWidth) }
 
+    @ObservedObject private var loader = AnswerMediaLoader.shared
+
+    /// Until the user asks for the run's pictures (ASK-11), the pile is one chip
+    /// naming where they would come from; a click approves the whole run.
     var body: some View {
+        if images.allSatisfy({ loader.isApproved($0.urlString) }) {
+            pile
+        } else {
+            MediaGateChip(icon: "photo.on.rectangle",
+                          label: L("media.gate.images", images.count, gateHosts),
+                          urlStrings: images.map(\.urlString))
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    /// The distinct hosts of the run, first-seen order, for the chip.
+    private var gateHosts: String {
+        var seen = Set<String>()
+        let hosts = images.map { AnswerMediaLoader.displayHost($0.urlString) }
+            .filter { seen.insert($0).inserted }
+        return hosts.count <= 2
+            ? hosts.joined(separator: ", ")
+            : hosts.prefix(2).joined(separator: ", ") + " +\(hosts.count - 2)"
+    }
+
+    private var pile: some View {
         ZStack {
             // The gather target: the empty space the fan opened into. Only live
             // while expanded, so a collapsed pile never eats clicks meant for the

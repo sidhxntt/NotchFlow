@@ -16,7 +16,7 @@ import CFNetwork
 /// only lever left.
 ///
 /// Resolution order, first hit wins:
-///  1. **Manual** — what the user typed in Settings → General. An explicit setting
+///  1. **Manual** — what the user typed in Settings → Global. An explicit setting
 ///     always beats detection.
 ///  2. **Inherited** — the spawning environment already carries a proxy (someone
 ///     ran `launchctl setenv`, or Notch was launched from a terminal). Leave it be.
@@ -30,14 +30,28 @@ enum ProxyConfig {
 
     private static let manualKey = "agentProxyURL"
 
-    /// The proxy typed in Settings → General. Empty means "auto" — fall through to
+    /// The proxy typed in Settings → Global. Empty means "auto" — fall through to
     /// the inherited / system / shell layers below.
+    ///
+    /// Written on every keystroke of that field. The app's session is rebuilt
+    /// straight away (cheap), but the login-shell answer is only dropped once
+    /// typing pauses: clearing it per character made the next status read pay
+    /// for a fresh login shell each time (`scheduleShellCacheClear`).
     static var manual: String {
         get { UserDefaults.standard.string(forKey: manualKey) ?? "" }
         set {
             UserDefaults.standard.set(newValue, forKey: manualKey)
-            invalidateCache()
+            invalidateSession()
+            scheduleShellCacheClear()
         }
+    }
+
+    /// Non-empty, but not something `normalize` can use — so every request
+    /// quietly falls back to auto. Settings says so instead of showing what
+    /// auto resolved to as if the typed value were in effect.
+    static var manualIsInvalid: Bool {
+        let typed = manual.trimmingCharacters(in: .whitespacesAndNewlines)
+        return !typed.isEmpty && normalize(typed) == nil
     }
 
     // MARK: - Resolution
@@ -238,8 +252,15 @@ enum ProxyConfig {
     static func invalidateCache() {
         cacheLock.lock()
         shellCache = nil
-        // In-flight streams keep the old session alive until they finish; new
-        // requests pick up the new proxy. Never invalidate `.shared` itself.
+        cacheLock.unlock()
+        invalidateSession()
+    }
+
+    /// Drop the app's own session so the next request is built for the current
+    /// manual setting. In-flight streams keep the old session alive until they
+    /// finish. Never invalidate `.shared` itself.
+    private static func invalidateSession() {
+        cacheLock.lock()
         if let old = sessionCache, old !== URLSession.shared {
             old.finishTasksAndInvalidate()
         }
@@ -247,11 +268,33 @@ enum ProxyConfig {
         cacheLock.unlock()
     }
 
+    /// The pending shell-cache clear; replaced by each new edit.
+    private nonisolated(unsafe) static var shellClearWork: DispatchWorkItem?
+
+    /// Clear the login-shell answer once the manual field has been still for a
+    /// moment, so typing a URL costs one re-probe, not one per character.
+    private static func scheduleShellCacheClear() {
+        let work = DispatchWorkItem {
+            cacheLock.lock()
+            shellCache = nil
+            cacheLock.unlock()
+        }
+        cacheLock.lock()
+        shellClearWork?.cancel()
+        shellClearWork = work
+        cacheLock.unlock()
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.8, execute: work)
+    }
+
     // MARK: - What Settings shows under the field
 
     /// One line describing what the next agent run will actually do — the point of
     /// the caption is that "auto" is never a mystery.
     static func statusLine() -> String {
+        // Checked first, and without resolving: an invalid entry falls through to
+        // auto, which may mean probing the login shell for a value we would then
+        // misreport as the one in effect.
+        if manualIsInvalid { return "Not a valid proxy URL" }
         guard let proxy = resolved() else { return L("network.proxy.status.none") }
         switch proxy.source {
         case .manual:    return String(format: L("network.proxy.status.manual"), proxy.url)

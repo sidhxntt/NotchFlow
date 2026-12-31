@@ -82,7 +82,7 @@ The agent layer normalizes different stream formats, session identifiers, projec
 
 An Ask is optimized for a short, isolated response. It can use a configured HTTP provider or a CLI-backed service, and it should not need write access to a user workspace. An Agent task is a longer-running local process with a user-selected folder and a deliberate task prompt. For example, the Codex task path uses the CLI’s workspace-write mode in that folder while the chat path remains isolated and read-only.
 
-The difference matters operationally. Agent tasks can outlive the notch panel because their process ownership, output, task record, and recovery marker live in the task manager. Task output can be written to files and reattached after relaunch. A task has its own parser, process, timeout, exchanges, work trail, changed-file summary, and cleanup path; parallel tasks do not share a mutable process object.
+The difference matters operationally. Agent tasks can outlive the notch panel because their process ownership, output, task record, and recovery marker live in the task manager. Task output can be written to files and reattached after relaunch. Codex rounds that run on the shared app-server are the exception: that server talks to the app over pipes and stops with it, so a quit or crash mid-turn files the round as interrupted, and its Recent row resumes the same Codex thread. A task has its own parser, process, timeout, exchanges, work trail, changed-file summary, and cleanup path; parallel tasks do not share a mutable process object.
 
 ### Session observation and approval bridging
 

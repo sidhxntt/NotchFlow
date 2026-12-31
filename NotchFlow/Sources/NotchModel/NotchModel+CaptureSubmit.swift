@@ -20,8 +20,16 @@ extension NotchModel {
     /// granted, or the user clicking "Don't Allow") — **restores the exact line** so
     /// nothing typed is lost, and surfaces the recovery hint.
     func submitNote() {
-        let line = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let line = capturedLine()
         guard !line.isEmpty else { return }
+        // Capture's leaf is decided by the line, read now. Callers pick Notes from
+        // `detectedDue` (or, in a detached compose window, its own debounced read),
+        // which lags the last keystroke: "call mom tomorrow 6pm" + a quick Enter
+        // used to land in Notes with no alarm.
+        if RemindersService.futureDate(in: line) ?? RemindersService.recurrenceDate(in: line) != nil {
+            submitReminder()
+            return
+        }
 
         // A deictic note ("save this") points at the clipboard, not at
         // itself — fold the copied URL/snippet into the note body so what gets filed
@@ -71,7 +79,20 @@ extension NotchModel {
             return
         }
 
+        // The first write waits on the Automation prompt, which macOS can leave
+        // behind another window; an unanswered prompt holds the script until the
+        // Apple Event times out (CAP-01). Past a few seconds, say what it is
+        // waiting for instead of a bare "Saving…".
+        let startedAt = Date()
+        let waitHint = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 4_000_000_000)
+            guard let self, !Task.isCancelled,
+                  self.captureToken == token, self.noteSaving else { return }
+            self.noteSavingDetail = L("input.savingNotesWaiting")
+        }
+
         NotesService.writeNote(noteBody) { [weak self] result in
+            waitHint.cancel()
             guard let self else { return }
             // This write always persists its own Recent row (idempotent, its own
             // data) so a success is never dropped. But the shared UI state is only
@@ -86,14 +107,34 @@ extension NotchModel {
                     self.flashSavedCue(usedClip ? L("feedback.addedNotesClip") : L("feedback.addedNotes"))
                 }
             case .failure(let err):
-                // Only bounce the line back into the input / raise the error when
-                // we still own the shared state; a superseded failure must not
-                // clobber the newer write's success or restore an already-filed line.
+                let message = err.errorDescription ?? L("feedback.notesFailed")
                 if current {
-                    self.reportCaptureFailure(line, message: err.errorDescription ?? L("feedback.notesFailed"))
+                    self.reportCaptureFailure(line, message: message)
+                } else if !self.hasFiledCapture(line, source: .note, since: startedAt) {
+                    // Superseded — another capture, or closing the panel, retired
+                    // our claim while the prompt sat unanswered. The line must
+                    // still come back (CAP-01): `reportCaptureFailure` restores it
+                    // into an empty field or names it in the error, and never
+                    // overwrites anything typed since. Skipped only when the same
+                    // line was filed again after this write began.
+                    self.reportCaptureFailure(line, message: message)
                 }
             }
         }
+    }
+
+    /// The box's line as it should be filed: trimmed, and without a typed `:`
+    /// that only switched it to Capture (a typed quote mark stays).
+    private func capturedLine() -> String {
+        CaptureTriggerGlyph.strippingSwitch(
+            from: text.trimmingCharacters(in: .whitespacesAndNewlines),
+            trigger: typedNoteTriggerPrefix)
+    }
+
+    /// Whether `line` reached Recent as a capture of `source` at or after `date` —
+    /// i.e. a retry already filed what a late failure would otherwise restore.
+    private func hasFiledCapture(_ line: String, source: HistoryItem.Source, since date: Date) -> Bool {
+        history.contains { $0.source == source && $0.q == line && $0.t >= date }
     }
     // MARK: - Reminder submit
 
@@ -106,17 +147,17 @@ extension NotchModel {
     /// recomputes `detectedDue` to nil on the clear, so reading it after would
     /// file a dateless reminder.
     func submitReminder() {
-        let line = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let line = capturedLine()
         guard !line.isEmpty else { return }
-        // `detectedDue` is computed asynchronously (off-main Task). On the clipboard
-        // path the submit can run in the same call stack that just kicked that Task
-        // off, so it can still be nil here even though the line names a time (XII-97).
-        // Fall back to a synchronous parse so a timed reminder never silently lands
-        // with no due date. A line with no parseable time (incl. a pure "every day"
-        // recurring reminder) legitimately stays nil — EventKit's repeat rule carries
-        // it — so we don't force a date on those.
-        var due = detectedDue
-            ?? RemindersService.futureDate(in: line)
+        // Read the date from the line itself, synchronously (well under a
+        // millisecond). `detectedDue` is the same parse run asynchronously over the
+        // PANEL's text: it can still be nil right after a keystroke (XII-97), and a
+        // detached compose window borrows this path with a line that is not the
+        // panel's text at all, so the panel's date must never stand in for it.
+        // A line with no parseable time (incl. a pure "every day" recurring
+        // reminder) legitimately stays nil — EventKit's repeat rule carries it —
+        // so we don't force a date on those.
+        var due = RemindersService.futureDate(in: line)
             ?? RemindersService.recurrenceDate(in: line)
         // Guard against a due that resolves into the PAST (a stale async value, or a
         // DST/clock-skew edge in the synthesized recurrence date): EventKit accepts it
@@ -134,6 +175,7 @@ extension NotchModel {
         // Claim the in-flight slot for THIS write (XII-117) — see submitNote.
         captureToken += 1
         let token = captureToken
+        let startedAt = Date()
 
         RemindersService.createReminder(line, due: due) { [weak self] result in
             guard let self else { return }
@@ -173,10 +215,9 @@ extension NotchModel {
                 }
                 if current { self.flashSavedCue(L("feedback.addedReminders", suffix)) }
             case .failure(let err):
-                // Only bounce the line back / raise the error when we still own the
-                // shared state — a superseded failure must not clobber the newer
-                // write's success or restore an already-filed line (XII-117).
-                if current {
+                // A superseded failure still gives the line back unless it was
+                // filed again since (CAP-01; see the Notes path above).
+                if current || !self.hasFiledCapture(line, source: .reminder, since: startedAt) {
                     self.reportCaptureFailure(line, message: err.errorDescription ?? L("feedback.remindersFailed"))
                 }
             }
@@ -479,6 +520,13 @@ extension NotchModel {
         // after the patch above so a failed round mirrors the reason, not a blank.
         detachedThreadStores[threadID]?.settle(with: thread)
 
+        // The user cleared or deleted this row while the answer streamed. The
+        // answer still finishes on screen, but the row stays gone (STO-07).
+        if consumeClearedInFlightThread(threadID) {
+            history.removeAll { $0.id == threadID }
+            return
+        }
+
         let firstQ = thread.first(where: { $0.role == "user" })?.text ?? ""
         // One history entry per conversation: if this thread already has a row
         // (a follow-up), update it in place instead of inserting a duplicate, so
@@ -486,6 +534,12 @@ extension NotchModel {
         // previously generated title so follow-ups don't wipe it.
         let existing = history.first(where: { $0.id == threadID })
         let existingTitle = existing?.title
+        // The row's `t` moves to now below. Turns saved before turns carried
+        // their own time were dated by that `t`, so they keep the date it had
+        // rather than moving with it (Stats buckets per turn).
+        if let previous = existing?.t {
+            for i in thread.indices where thread[i].createdAt == nil { thread[i].createdAt = previous }
+        }
         var item = HistoryItem(id: threadID, q: firstQ, a: body, t: Date(), turns: thread)
         item.title = existingTitle
         item.failed = failed
@@ -563,8 +617,14 @@ extension NotchModel {
     /// Ask the configured model to summarize the conversation into a short title.
     /// Returns `nil` when offline (stub), unconfigured, or the request fails, so
     /// the UI can always fall back to the first user message.
+    ///
+    /// Never on a CLI provider (ASK-16): there a "title request" is a whole extra
+    /// Codex or Claude Code turn — a process spawn, a sign-in check and a billed
+    /// model call on the user's plan — for a few words the first question
+    /// already supplies.
     private func generateTitle(for thread: [Turn]) async -> String? {
         guard !(ai is StubAIService),
+              !APIKeyStore.selectedProvider.isCLI,
               LicenseService.shared.state
                 .allowsAsyncProductEffect(isCancelled: Task.isCancelled)
         else { return nil }

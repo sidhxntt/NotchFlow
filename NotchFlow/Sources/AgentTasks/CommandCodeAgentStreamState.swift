@@ -301,11 +301,9 @@ final class CommandCodeAgentStreamState: AgentEventParser {
         }
         // A run cut short before its result line still has whatever it streamed.
         if finalMessage.isEmpty { finalMessage = streamedText }
-        let tail = stderrTail
-            .split(separator: "\n")
-            .map(String.init)
-            .last(where: { !$0.trimmingCharacters(in: .whitespaces).isEmpty })
-            ?? ""
+        // The line that names the error, not a usage error's closing
+        // boilerplate, so a renamed flag after a CLI update reaches the card.
+        let tail = AgentFailureHint.stderrReason(stderrTail)
         return AgentSnapshot(finalMessage: finalMessage, failure: failure,
                              stderrTail: tail, sawTerminal: sawTerminal)
     }

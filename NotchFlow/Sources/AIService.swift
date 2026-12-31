@@ -190,6 +190,117 @@ enum StreamRetry {
     }
 }
 
+/// The second half of the stall net under every HTTP stream (ASK-01).
+///
+/// The first half is `URLRequest.timeoutInterval` (`streamTimeout`): when the
+/// wire goes completely silent — the network drops, a VPN swaps routes, the Mac
+/// wakes onto a dead socket — `URLSession` gives up after that much idle time and
+/// the round settles as failed. What it cannot see is a connection that stays
+/// *busy* without making progress: SSE keep-alive comments (`: OPENROUTER
+/// PROCESSING`) and Anthropic `ping` events reset its idle clock forever while no
+/// token ever comes, which left the thinking dots and the busy ear lit for good.
+///
+/// So each SSE loop also tracks the last line that carried real progress and
+/// throws `StreamStallError` once only keep-alives have arrived for `maxSilence`.
+/// Uptime is used rather than wall time so a Mac that slept mid-stream is judged
+/// on time it was awake — the dead socket after wake is `URLSession`'s to catch.
+struct StreamStallGuard {
+    /// Long enough for a reasoning model's quiet thinking phase on a slow free
+    /// tier, short enough that a hung upstream settles within a couple of minutes.
+    static let maxSilence: TimeInterval = 150
+
+    private var lastProgress = ProcessInfo.processInfo.systemUptime
+
+    /// A data line that moved the answer forward (text, a tool-call fragment,
+    /// usage, a stop reason) — anything but a keep-alive.
+    mutating func noteProgress() {
+        lastProgress = ProcessInfo.processInfo.systemUptime
+    }
+
+    /// Called on every line that arrives, keep-alives included: a stream that is
+    /// only pinging has had no progress for too long once this throws.
+    func check() throws {
+        if ProcessInfo.processInfo.systemUptime - lastProgress > Self.maxSilence {
+            throw StreamStallError()
+        }
+    }
+}
+
+/// A stream that stayed open but stopped producing anything. Deliberately not
+/// retryable (`StreamRetry.isRetryable` knows only URL and HTTP errors): a
+/// retry would sit through the same wait again, and the user is better served by
+/// a settled error card with Retry on it.
+struct StreamStallError: LocalizedError {
+    var errorDescription: String? { L("service.error.stalled") }
+}
+
+/// The ways a 200 stream can end without being a clean answer (ASK-07), named
+/// so each lands as a readable error or a marked answer — never an empty bubble.
+///
+/// None of these is retryable: the provider gave a definite answer about this
+/// request, and asking again the same way gets the same one.
+enum StreamOutcomeError: LocalizedError {
+    /// An `error` object inside the stream (OpenRouter and other gateways do this
+    /// when the upstream fails after the headers went out).
+    case reported(provider: String, message: String)
+    /// The provider's safety filter stopped the answer before any text.
+    case filtered(provider: String)
+    /// The model only thought out loud and never wrote an answer.
+    case reasoningOnly(provider: String)
+
+    /// The `error` object as OpenAI-style gateways and Anthropic both send it:
+    /// `{"error": {"message": "…", "type": "…"}}`. Lenient, since only the
+    /// message is read and vendors disagree on everything else.
+    struct WireError: Decodable {
+        let message: String?
+        private enum CodingKeys: String, CodingKey { case message }
+        init(from decoder: Decoder) throws {
+            if let c = try? decoder.container(keyedBy: CodingKeys.self) {
+                message = try? c.decodeIfPresent(String.self, forKey: .message)
+            } else {
+                // Some send a bare string.
+                message = try? decoder.singleValueContainer().decode(String.self)
+            }
+        }
+    }
+
+    var errorDescription: String? {
+        switch self {
+        case .reported(let provider, let message):
+            let summary = message.trimmingCharacters(in: .whitespacesAndNewlines)
+                .replacingOccurrences(of: "\n", with: " ")
+            let headline = L("service.error.reported", provider)
+            return summary.isEmpty ? headline : "\(headline): \(summary.prefix(280))"
+        case .filtered(let provider):
+            return L("service.error.filtered", provider)
+        case .reasoningOnly(let provider):
+            return L("service.error.reasoningOnly", provider)
+        }
+    }
+
+    /// The marker appended to an answer that did stream text but stopped for a
+    /// reason the reader should know about. `length` (OpenAI) and `max_tokens`
+    /// (Anthropic) are a cut; `content_filter` and `refusal` are a filter.
+    static func trailer(forStopReason reason: String?) -> String? {
+        switch reason {
+        case "length", "max_tokens": return L("error.truncated")
+        case "content_filter", "refusal": return L("error.filtered")
+        default: return nil
+        }
+    }
+
+    /// The definite error for a stream that produced no text, when the stop
+    /// reason or the reasoning seen explains why. Nil means "plain empty", which
+    /// the callers still treat as a transient blip and retry.
+    static func emptyEnding(provider: String, stopReason: String?,
+                            sawReasoning: Bool) -> StreamOutcomeError? {
+        switch stopReason {
+        case "content_filter", "refusal": return .filtered(provider: provider)
+        default: return sawReasoning ? .reasoningOnly(provider: provider) : nil
+        }
+    }
+}
+
 extension AIService {
     /// Convenience for callers that just want the whole answer to a single
     /// question: wraps it as a one-message conversation, drains the stream, and
@@ -769,7 +880,8 @@ enum Provider: String, CaseIterable, Identifiable, Sendable {
     var extraHeaders: [String: String] {
         switch self {
         case .openrouter:
-            return ["HTTP-Referer": "https://www.notch.website",
+            // The site Settings → About links to (`input.json`'s `website`).
+            return ["HTTP-Referer": "https://notchflow.netlify.app",
                     "X-Title": "NotchFlow"]
         default:
             return [:]
@@ -834,9 +946,12 @@ enum Provider: String, CaseIterable, Identifiable, Sendable {
     ///   tool call the client must echo back *unchanged* (its arguments JSON) for
     ///   the provider to actually run the search — handled by the matching
     ///   canonical search tool's passthrough provider, not by local execution.
-    /// - `.chatModelSwap` (OpenAI): chat-completions has no search tool; the only
-    ///   path is to swap the request `model` to a search-capable id and add a
-    ///   parameter, which forces a search every turn.
+    ///
+    /// OpenAI is deliberately absent. Chat Completions has no search tool; its
+    /// only native search is swapping the request to a search model
+    /// (`gpt-5-search-api`), which replaced the model the user picked on every
+    /// Ask and searched before every answer, stable questions included. An
+    /// OpenAI Ask searches through the user's chosen search backend instead.
     enum ServerSearch {
         /// A `tools`-array entry (provider-shaped) the search rides on. Fully
         /// server-side; nothing comes back through the harness's tool loop.
@@ -845,14 +960,12 @@ enum Provider: String, CaseIterable, Identifiable, Sendable {
         /// `thinking: disabled`). The client echoes the call back; see
         /// `KimiSearchProvider`.
         case builtin(tool: [String: Any], bodyExtras: [String: Any])
-        /// Swap the request model to `model` and merge `bodyExtras` (e.g.
-        /// `web_search_options`). Used where chat-completions can't carry a tool.
-        case chatModelSwap(model: String, bodyExtras: [String: Any])
     }
 
     /// The native search shape for this provider, or `nil` for no native search.
-    /// Tier-1 coverage (Anthropic / OpenAI / Kimi / GLM / OpenRouter); the rest
-    /// fall through to `nil` and answer without searching.
+    /// Tier-1 coverage (Anthropic / Kimi / OpenRouter, plus GLM's client-side
+    /// tool); the rest fall through to `nil` and answer without searching unless
+    /// the user picked a search backend.
     var serverSearch: ServerSearch? {
         switch self {
         case .anthropic:
@@ -882,20 +995,15 @@ enum Provider: String, CaseIterable, Identifiable, Sendable {
             return .builtin(
                 tool: ["type": "builtin_function", "function": ["name": "$web_search"]],
                 bodyExtras: ["thinking": ["type": "disabled"]])
-        case .openai:
-            // Chat-completions has no search *tool*; the search-API model performs
-            // a web search every turn. `web_search_options` is its enabling param.
-            return .chatModelSwap(model: "gpt-5-search-api",
-                                  bodyExtras: ["web_search_options": [String: Any]()])
         default:
             return nil
         }
     }
 
     /// Whether this provider can run a *real* web search during a turn — either a
-    /// native server-side search (`serverSearch != nil`: Anthropic / OpenAI / Kimi
-    /// / OpenRouter) or the client-side `GLMSearchProvider` (GLM). The five vendors
-    /// that have neither (DeepSeek / Gemini / Qwen / MiniMax / MiMo) return false:
+    /// native server-side search (`serverSearch != nil`: Anthropic / Kimi /
+    /// OpenRouter) or the client-side `GLMSearchProvider` (GLM). The vendors that
+    /// have neither (OpenAI / DeepSeek / Gemini / Qwen / MiniMax / MiMo) return false:
     /// their requests go out unchanged and the model answers only from its training
     /// data, with no way to reach current information. The Settings provider menu
     /// uses this to demote the no-search vendors into a "not recommended" submenu.
@@ -989,7 +1097,13 @@ struct OpenAICompatAIService: AIService {
     /// How long a streaming request may sit idle before `URLSession` aborts it, so
     /// a backend that opens the connection and then hangs can't pin the task open
     /// forever. Generous enough for slow first-token latency on real providers.
-    static let streamTimeout: TimeInterval = 60
+    ///
+    /// Kept just above `StreamStallGuard.maxSilence`, which owns the budget for a
+    /// reasoning model's quiet thinking phase. At 60 s this idle timer fired
+    /// first: a model that thought silently for over a minute (no keep-alives on
+    /// OpenAI's chat stream) was cut with `.timedOut`, and that retryable error
+    /// re-sent the whole billed request twice before the user saw "timed out".
+    static let streamTimeout: TimeInterval = StreamStallGuard.maxSilence + 10
 
     /// Drain an error response body up to `maxErrorBodyChars`, then stop reading —
     /// the rest of the (possibly unbounded) stream is dropped. Shared so both the
@@ -1100,8 +1214,12 @@ struct OpenAICompatAIService: AIService {
                         // think-aloud) so the notch shows the answer, not the
                         // scratchpad.
                         let decoder = JSONDecoder()
+                        var stall = StreamStallGuard()
+                        var finishReason: String? = nil
+                        var sawReasoning = false
                         for try await line in bytes.lines {
                             if Task.isCancelled { break }
+                            try stall.check()
                             guard line.hasPrefix("data:") else { continue }
                             let payload = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
                             if payload.isEmpty { continue }
@@ -1109,19 +1227,46 @@ struct OpenAICompatAIService: AIService {
                             guard let data = payload.data(using: .utf8),
                                   let chunk = try? decoder.decode(StreamChunk.self, from: data)
                             else { continue }
+                            stall.noteProgress()
+                            // A gateway that fails after the 200 went out reports
+                            // it in-band (ASK-07). Surface its own words rather than
+                            // ending on a blank or a silently short answer.
+                            if let reported = chunk.error {
+                                throw StreamOutcomeError.reported(
+                                    provider: provider.displayName,
+                                    message: reported.message ?? "")
+                            }
                             // The usage trailer rides its own chunk (empty
                             // `choices`), so it is read before the text guard
                             // below drops everything that isn't a delta.
                             if let usage = chunk.usage {
                                 TokenMeter.shared.record(input: usage.input, output: usage.output)
                             }
-                            guard let piece = chunk.choices.first?.delta.content,
+                            if let fr = chunk.choices.first?.finishReason { finishReason = fr }
+                            if chunk.choices.first?.delta?.carriesReasoning == true {
+                                sawReasoning = true
+                            }
+                            guard let piece = chunk.choices.first?.delta?.content,
                                   !piece.isEmpty
                             else { continue }
                             yieldedAny = true
                             continuation.yield(piece)
                         }
                         if Task.isCancelled { continuation.finish(); return }
+                        // How the provider said it stopped decides what an ending
+                        // means (ASK-07): a cut-off or filtered answer says so in
+                        // the bubble, and a filtered or reasoning-only round with
+                        // no text is a definite error, not a blip worth retrying.
+                        if yieldedAny,
+                           let tail = StreamOutcomeError.trailer(forStopReason: finishReason) {
+                            continuation.yield(tail)
+                        }
+                        if !yieldedAny, let definite = StreamOutcomeError.emptyEnding(
+                            provider: provider.displayName,
+                            stopReason: finishReason,
+                            sawReasoning: sawReasoning) {
+                            throw definite
+                        }
                         // A clean finish that produced no text is a transient empty
                         // response (free models do this): retry it like a failure
                         // while we still can, otherwise surface it as an error so the
@@ -1249,8 +1394,42 @@ struct OpenAICompatAIService: AIService {
         /// Present on exactly one chunk of a `include_usage` stream — the last
         /// one, whose `choices` is empty.
         var usage: StreamUsage.Block? = nil
-        struct Choice: Decodable { let delta: Delta }
-        struct Delta: Decodable { let content: String? }
+        /// An in-band failure some gateways send after the 200 (ASK-07).
+        var error: StreamOutcomeError.WireError? = nil
+        struct Choice: Decodable {
+            /// Absent on some vendors' final chunk, which carries only the
+            /// finish reason.
+            let delta: Delta?
+            let finishReason: String?
+            private enum CodingKeys: String, CodingKey {
+                case delta
+                case finishReason = "finish_reason"
+            }
+        }
+        struct Delta: Decodable {
+            let content: String?
+            /// Whether the delta carried think-aloud under either spelling vendors
+            /// use. Never shown; it only tells a reasoning-only round apart from an
+            /// empty one.
+            let carriesReasoning: Bool
+            private enum CodingKeys: String, CodingKey {
+                case content, reasoning
+                case reasoningContent = "reasoning_content"
+            }
+            /// Lenient on the reasoning fields: a vendor that shapes them as an
+            /// object must not make the whole chunk — and its text — undecodable.
+            init(from decoder: Decoder) throws {
+                let c = try decoder.container(keyedBy: CodingKeys.self)
+                content = try? c.decodeIfPresent(String.self, forKey: .content)
+                let spelled = [CodingKeys.reasoningContent, .reasoning].contains { key in
+                    guard let value = try? c.decodeIfPresent(String.self, forKey: key) else {
+                        return false
+                    }
+                    return !value.isEmpty
+                }
+                carriesReasoning = spelled
+            }
+        }
     }
 }
 
@@ -1373,14 +1552,27 @@ struct AnthropicAIService: AIService {
                         // appending `delta.text`. Everything else (message_start,
                         // ping, content_block_stop, message_stop, …) is skipped.
                         let decoder = JSONDecoder()
+                        var stall = StreamStallGuard()
+                        var stopReason: String? = nil
                         for try await line in bytes.lines {
                             if Task.isCancelled { break }
+                            try stall.check()
                             guard line.hasPrefix("data:") else { continue }
                             let payload = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
                             if payload.isEmpty { continue }
                             guard let data = payload.data(using: .utf8),
                                   let event = try? decoder.decode(StreamEvent.self, from: data)
                             else { continue }
+                            // `ping` keeps the socket warm and is not progress.
+                            if event.type != "ping" { stall.noteProgress() }
+                            // An overload or API failure after the 200 arrives as
+                            // an `error` event (ASK-07): surface its message.
+                            if event.type == "error" {
+                                throw StreamOutcomeError.reported(
+                                    provider: provider.displayName,
+                                    message: event.error?.message ?? "")
+                            }
+                            if let reason = event.delta?.stopReason { stopReason = reason }
                             // Real token counts for Stats: the input side lands on
                             // `message_start`, the output side on the closing
                             // `message_delta`. Nothing extra is asked for on the
@@ -1398,6 +1590,18 @@ struct AnthropicAIService: AIService {
                             continuation.yield(piece)
                         }
                         if Task.isCancelled { continuation.finish(); return }
+                        // Same endings as the OpenAI-compatible client (ASK-07):
+                        // `max_tokens` / `refusal` are marked or named, not dropped.
+                        if yieldedAny,
+                           let tail = StreamOutcomeError.trailer(forStopReason: stopReason) {
+                            continuation.yield(tail)
+                        }
+                        if !yieldedAny, let definite = StreamOutcomeError.emptyEnding(
+                            provider: provider.displayName,
+                            stopReason: stopReason,
+                            sawReasoning: false) {
+                            throw definite
+                        }
                         if !yieldedAny && attempt < StreamRetry.maxRetries {
                             attempt += 1
                             try await StreamRetry.waitBeforeRetry(attempt)
@@ -1489,7 +1693,17 @@ struct AnthropicAIService: AIService {
         /// fold at each site (see `AnthropicUsage`).
         let usage: AnthropicUsage?
         let message: Message?
-        struct Delta: Decodable { let text: String? }
+        /// Set on an `error` event (ASK-07).
+        let error: StreamOutcomeError.WireError?
+        struct Delta: Decodable {
+            let text: String?
+            /// On the closing `message_delta`: `end_turn`, `max_tokens`, `refusal`…
+            let stopReason: String?
+            private enum CodingKeys: String, CodingKey {
+                case text
+                case stopReason = "stop_reason"
+            }
+        }
         struct Message: Decodable { let usage: AnthropicUsage? }
     }
 }
@@ -1538,12 +1752,13 @@ struct AnthropicUsage: Decodable {
 
 // MARK: - Remote curated manifest (hot-updated shortlists + defaults, no app release needed)
 
-/// The curated per-provider model shortlist and default, maintained as a static
-/// JSON on the website (`https://notch.website/models.json`, deployed with the
-/// landing page) instead of baked into the binary. This is what lets the
-/// *recommended* lineup — and crucially the default model a fresh install uses —
-/// move without shipping an app release: edit the JSON, `vercel deploy --prod`,
-/// and every installed copy picks it up on its next refresh.
+/// The curated per-provider model shortlist and default, maintained as
+/// `manifests/models.json` in this repository and read from its `main` branch on
+/// raw.githubusercontent.com, instead of baked into the binary. This is what
+/// lets the *recommended* lineup — and crucially the default model a fresh
+/// install uses — move without shipping an app release: edit the JSON, merge it
+/// to `main`, and every installed copy picks it up on its next refresh. (A change
+/// under `manifests/` does not cut an app release; see auto-release-tag.yml.)
 ///
 /// Layering: this manifest overrides the bundled `ProviderSpec` lists;
 /// `ModelCatalog`'s live `/v1/models` fetch (the vendor's own, exhaustive
@@ -1564,15 +1779,23 @@ struct AnthropicUsage: Decodable {
 /// manifest for the same reason the shortlists do: the answer moves when a CLI
 /// ships a build, not when Notch ships one.
 enum RemoteModelManifest {
-    /// Baked into every shipped version — must never move. Schema evolution goes
-    /// through the JSON's `version` field, not a new URL.
-    private static let manifestURL = URL(string: "https://notch.website/models.json")!
-    private static let dataKey = "remoteModelManifest.json"
-    private static let fetchedAtKey = "remoteModelManifest.fetchedAt"
-    /// Which UTC day / month this copy last requested the manifest on. Purely
-    /// local — never sent anywhere; see `firstRequestPeriods()`.
-    private static let lastRequestDayKey = "remoteModelManifest.lastRequestDay"
-    private static let lastRequestMonthKey = "remoteModelManifest.lastRequestMonth"
+    /// Baked into every shipped version, so it must not move again: the file
+    /// stays at this path on `main`, and schema evolution goes through the
+    /// JSON's `version` field, not a new URL.
+    ///
+    /// Versions before this one fetched `models.json` from the notch.website
+    /// domain. That domain now serves an unrelated product, so the app reads
+    /// the manifest from this repository, which only its owner can change.
+    private static let manifestURL = URL(
+        string: "https://raw.githubusercontent.com/sidhxntt/NotchFlow/main/manifests/models.json")!
+    /// New storage keys: a copy fetched from the old domain is never trusted.
+    private static let dataKey = "remoteModelManifest.repository.json"
+    private static let fetchedAtKey = "remoteModelManifest.repository.fetchedAt"
+    /// What the earlier domain-based versions stored, removed on first load.
+    private static let retiredKeys = [
+        "remoteModelManifest.json", "remoteModelManifest.fetchedAt",
+        "remoteModelManifest.lastRequestDay", "remoteModelManifest.lastRequestMonth",
+    ]
     /// Re-fetch at most this often. Launch, panel-open and Settings-open all call
     /// `refreshIfDue`, so a shorter TTL just means more no-op wakeups.
     private static let ttl: TimeInterval = 6 * 60 * 60
@@ -1652,12 +1875,8 @@ enum RemoteModelManifest {
     static func refreshNow() async { await refresh(force: true) }
 
     private static func refresh(force: Bool) async {
-        // A day/month rollover counts as due even inside the TTL: it's what makes
-        // the server's `daily_requesters` an exact number rather than an estimate,
-        // and it costs at most one extra request per machine per day of use.
-        let periods = firstRequestPeriods()
         let due: Bool = withLock {
-            guard !fetching, force || cached == nil || isStale || !periods.isEmpty
+            guard !fetching, force || cached == nil || isStale
             else { return false }
             fetching = true
             return true
@@ -1665,25 +1884,10 @@ enum RemoteModelManifest {
         guard due else { return }
         defer { withLock { fetching = false } }
 
+        // A plain GET: GitHub serves a static file, so the request carries no
+        // counting or version headers (the old website-only ones are gone).
         var req = URLRequest(url: manifestURL)
         req.timeoutInterval = 10
-        // Which periods this manifest request is the first of, for this copy of the
-        // app — "day", "day,month", or absent. This is what lets the website count
-        // machines instead of requests, while storing nothing that identifies one:
-        // the whole computation happens locally against the two UserDefaults keys
-        // above, and all that leaves the Mac is "first request of the day".
-        if !periods.isEmpty {
-            req.setValue(periods.joined(separator: ","), forHTTPHeaderField: "X-NotchFlow-First-Request")
-        }
-        // Lets the server break these fetches down by release. CFNetwork's default
-        // User-Agent carries CFBundleVersion — a flat build number that doesn't move
-        // with `MARKETING_VERSION` — so without this header every install looks
-        // identical and "how many users are still on an old version" is unanswerable.
-        // Read from `Bundle` directly rather than via `UpdaterService.currentVersion`:
-        // that accessor is @MainActor and this runs off the main actor.
-        req.setValue(
-            Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0",
-            forHTTPHeaderField: "X-NotchFlow-Version")
         guard let (data, response) = try? await ProxyConfig.urlSession.data(for: req),
               let http = response as? HTTPURLResponse,
               (200..<300).contains(http.statusCode),
@@ -1691,37 +1895,6 @@ enum RemoteModelManifest {
         withLock { cached = payload }
         UserDefaults.standard.set(data, forKey: dataKey)
         UserDefaults.standard.set(Date(), forKey: fetchedAtKey)
-        // Marked only after the request actually landed. Marking on send would
-        // silently drop the day whenever the Mac happens to be offline at launch;
-        // the opposite error (server counted it, we never saw the reply) is far
-        // rarer and self-limits to a couple of requests a day.
-        markRequested()
-    }
-
-    /// Which calendar periods this request is the first of — `["day"]`,
-    /// `["day", "month"]`, or empty when this copy already requested the manifest
-    /// today. UTC so every install rolls over at the same instant, regardless of
-    /// where it is.
-    private static func firstRequestPeriods() -> [String] {
-        let (day, month) = utcPeriods()
-        guard UserDefaults.standard.string(forKey: lastRequestDayKey) != day else { return [] }
-        return UserDefaults.standard.string(forKey: lastRequestMonthKey) == month
-            ? ["day"] : ["day", "month"]
-    }
-
-    private static func markRequested() {
-        let (day, month) = utcPeriods()
-        UserDefaults.standard.set(day, forKey: lastRequestDayKey)
-        UserDefaults.standard.set(month, forKey: lastRequestMonthKey)
-    }
-
-    /// `("2026-08-07", "2026-08")` for now, in UTC.
-    private static func utcPeriods() -> (day: String, month: String) {
-        var cal = Calendar(identifier: .gregorian)
-        cal.timeZone = TimeZone(secondsFromGMT: 0)!
-        let c = cal.dateComponents([.year, .month, .day], from: Date())
-        let month = String(format: "%04d-%02d", c.year ?? 0, c.month ?? 0)
-        return ("\(month)-\(String(format: "%02d", c.day ?? 0))", month)
     }
 
     private static var isStale: Bool {
@@ -1731,6 +1904,7 @@ enum RemoteModelManifest {
     }
 
     private static func loadPersisted() -> Payload? {
+        retiredKeys.forEach { UserDefaults.standard.removeObject(forKey: $0) }
         guard let data = UserDefaults.standard.data(forKey: dataKey) else { return nil }
         return decode(data)
     }
@@ -2337,6 +2511,13 @@ enum ModelRatings {
         if provider == .piCode, id != PiCLIService.defaultSentinel {
             return PiCLIService.shortDisplayName(forID: id)
         }
+        // The Codex CLI's catalog carries its own display names ("GPT-5.6-Luna");
+        // the generic first-letter rule turned the id into "Gpt-5.6-luna" here
+        // while the Agent tab, reading the catalog, showed the real name.
+        if provider == .codex,
+           let listed = CodexCLIService.listedModels.first(where: { $0.id == id }) {
+            return listed.displayName
+        }
         guard provider == .claudeCode,
               let resolved = ClaudeCLIService.resolvedModels[id]
         else { return prettyName(for: id) }
@@ -2818,6 +2999,50 @@ private enum ToolReasoningOptOut {
     }
 }
 
+/// Endpoint + model pairs that refused function tools outright, learned from the
+/// 400 the same way as `ToolReasoningOptOut`. A custom endpoint is where this
+/// happens: Ollama rejects `tools` for a model without the tools capability
+/// ("gemma3 does not support tools"), and llama.cpp's server does unless it runs
+/// with `--jinja`. Such a turn is replayed without `tools`, so the question still
+/// gets a plain answer instead of the same HTTP 400 on every Ask and Retry.
+private enum ToolSupportOptOut {
+    private static let lock = NSLock()
+    private static var keys: Set<String> = []
+
+    private static func key(_ endpoint: URL, _ model: String) -> String {
+        endpoint.absoluteString + "|" + model
+    }
+
+    static func remember(_ endpoint: URL, model: String) {
+        lock.lock(); defer { lock.unlock() }
+        keys.insert(key(endpoint, model))
+    }
+
+    static func applies(_ endpoint: URL, model: String) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return keys.contains(key(endpoint, model))
+    }
+}
+
+/// Anthropic keys whose organization refused the server-side web search tool
+/// with a 400 (an admin turned web search off in the Console). Learned once per
+/// launch; later turns on that key go out without the tool, so every Ask does
+/// not fail. In memory only, like the other opt-outs.
+private enum AnthropicSearchOptOut {
+    private static let lock = NSLock()
+    private static var keys: Set<String> = []
+
+    static func remember(_ apiKey: String) {
+        lock.lock(); defer { lock.unlock() }
+        keys.insert(apiKey)
+    }
+
+    static func applies(to apiKey: String) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return keys.contains(apiKey)
+    }
+}
+
 extension OpenAICompatAIService: AgentCapableService {
     /// Keep provider wire quirks at the service boundary. The registry and
     /// harness only ever deal in the canonical `web_search` capability.
@@ -2855,6 +3080,9 @@ extension OpenAICompatAIService: AgentCapableService {
                 // Flipped by the 400 below (or preset for a model we already
                 // learned about) — see `ToolReasoningOptOut`.
                 var noReasoning = false
+                // Likewise for an endpoint + model that refuses tools outright —
+                // see `ToolSupportOptOut`.
+                var noTools = ToolSupportOptOut.applies(provider.endpoint, model: model)
                 while true {
                     do {
                         var req = URLRequest(url: provider.endpoint)
@@ -2867,17 +3095,15 @@ extension OpenAICompatAIService: AgentCapableService {
                         }
 
                         // Server-side web search (XII-118): for OpenAI-compatible
-                        // vendors the native search rides in three different shapes.
-                        // `.tool` adds a tools-array entry; `.builtin` (Kimi) maps
-                        // the canonical tool to its wire alias and adds required body
-                        // fields; `.chatModelSwap` (OpenAI) swaps the model
-                        // and adds a parameter. Resolve the effective model + any extra
-                        // search tool/body up front, then build the request once.
+                        // vendors the native search rides in two shapes. `.tool`
+                        // adds a tools-array entry; `.builtin` (Kimi) maps the
+                        // canonical tool to its wire alias and adds required body
+                        // fields. The request always runs the model the user picked.
                         // A unified client-side searcher (Keenable by default, Exa
                         // when keyed) replaces every provider's native search — it
                         // rides in `tools` instead (see `ToolRegistry.standard(for:)`),
                         // so the vendor's own server search stands down.
-                        var effectiveModel = model
+                        let effectiveModel = model
                         var searchTool: [String: Any]? = nil
                         var bodyExtras: [String: Any] = [:]
                         let canonicalSearchAdvertised = tools.contains {
@@ -2893,9 +3119,6 @@ extension OpenAICompatAIService: AgentCapableService {
                             if canonicalSearchAdvertised {
                                 bodyExtras = extras
                             }
-                        case .chatModelSwap(let m, let extras):
-                            effectiveModel = m
-                            bodyExtras = extras
                         case nil:
                             break
                         }
@@ -2908,8 +3131,8 @@ extension OpenAICompatAIService: AgentCapableService {
                                      description: spec.description,
                                      schema: spec.schema)
                         }
-                        var wireTools = Self.wireTools(clientToolSpecs)
-                        if let searchTool { wireTools.append(searchTool) }
+                        var wireTools = noTools ? [] : Self.wireTools(clientToolSpecs)
+                        if let searchTool, !noTools { wireTools.append(searchTool) }
 
                         // No `temperature` — see `SamplingKnobs`.
                         var body: [String: Any] = [
@@ -2958,6 +3181,15 @@ extension OpenAICompatAIService: AgentCapableService {
                                 noReasoning = true
                                 continue
                             }
+                            // A server or model that takes no tools at all (a
+                            // local Ollama / llama.cpp model): learn it and replay
+                            // the turn without `tools`, so it still answers.
+                            if http.statusCode == 400, !wireTools.isEmpty, !noTools,
+                               AskStreamPolicy.isToolsUnsupported(bodyText) {
+                                ToolSupportOptOut.remember(provider.endpoint, model: effectiveModel)
+                                noTools = true
+                                continue
+                            }
                             // Likewise for an endpoint that won't take
                             // `stream_options`: drop it and replay, never let a
                             // token count cost the turn.
@@ -2977,9 +3209,12 @@ extension OpenAICompatAIService: AgentCapableService {
                         var finishReason: String? = nil
                         var yieldedText = false
                         var reportedModel = false
+                        var sawReasoning = false
+                        var stall = StreamStallGuard()
 
                         for try await line in bytes.lines {
                             if Task.isCancelled { break }
+                            try stall.check()
                             guard line.hasPrefix("data:") else { continue }
                             let payload = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
                             if payload.isEmpty { continue }
@@ -2987,6 +3222,14 @@ extension OpenAICompatAIService: AgentCapableService {
                             guard let data = payload.data(using: .utf8),
                                   let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
                             else { continue }
+                            stall.noteProgress()
+                            // In-band failure after the 200 (ASK-07).
+                            if let reported = obj["error"] {
+                                let message = (reported as? [String: Any])?["message"] as? String
+                                    ?? reported as? String ?? ""
+                                throw StreamOutcomeError.reported(provider: provider.displayName,
+                                                                  message: message)
+                            }
                             // The usage trailer is a chunk with no `choices` at
                             // all, so it is read before the guard that requires one.
                             if let usage = obj["usage"] as? [String: Any] {
@@ -3015,6 +3258,13 @@ extension OpenAICompatAIService: AgentCapableService {
                                 yieldedText = true
                                 emittedAny = true
                                 continuation.yield(.text(content))
+                            }
+                            // Reasoning text the model never followed with an
+                            // answer turns an empty ending into a definite error.
+                            if !sawReasoning,
+                               ((delta["reasoning_content"] as? String)?.isEmpty == false
+                                || (delta["reasoning"] as? String)?.isEmpty == false) {
+                                sawReasoning = true
                             }
                             if let toolCalls = delta["tool_calls"] as? [[String: Any]] {
                                 for tc in toolCalls {
@@ -3050,8 +3300,16 @@ extension OpenAICompatAIService: AgentCapableService {
 
                         // A turn that produced neither text nor a tool call is an
                         // empty response — retry it like a transient failure while we
-                        // still can, otherwise surface it as an error.
+                        // still can, otherwise surface it as an error. A filtered or
+                        // reasoning-only ending is the provider's definite answer
+                        // (ASK-07), so it surfaces as that error with no retry.
                         if !yieldedText && namedCalls.isEmpty && !emittedAny {
+                            if let definite = StreamOutcomeError.emptyEnding(
+                                provider: provider.displayName,
+                                stopReason: finishReason,
+                                sawReasoning: sawReasoning) {
+                                throw definite
+                            }
                             if attempt < StreamRetry.maxRetries {
                                 attempt += 1
                                 try await StreamRetry.waitBeforeRetry(attempt)
@@ -3165,6 +3423,9 @@ extension AnthropicAIService: AgentCapableService {
                 // `OpenAICompatAIService.stream` for the rationale.
                 var emittedAny = false
                 var attempt = 0
+                // Set once this key's organization has refused the server-side
+                // search tool — see `AnthropicSearchOptOut`.
+                var noServerSearch = AnthropicSearchOptOut.applies(to: apiKey)
                 while true {
                     do {
                         var req = URLRequest(url: provider.endpoint)
@@ -3180,18 +3441,22 @@ extension AnthropicAIService: AgentCapableService {
                         // through this same SSE loop as `server_tool_use` /
                         // `web_search_tool_result` blocks (skipped below as unknown
                         // block types — the cited answer text streams as normal
-                        // `text_delta`). Requires the user to have enabled web search
-                        // in the Anthropic Console; if not, the API returns a
-                        // `web_search_tool_result_error` block and the model answers
-                        // without it.
+                        // `text_delta`). Web search has to be enabled for the
+                        // organization in the Anthropic Console. A failed search
+                        // comes back as an error block the model answers around,
+                        // but a request carrying the tool for an organization with
+                        // search turned off is refused with a 400, so that 400 is
+                        // learned below and the turn replays without the tool.
                         // The unified client-side searcher (Keenable by default, Exa
                         // when keyed) replaces native search for every provider (it
                         // rides as a client-side tool instead), so Anthropic's
                         // server-side web_search stands down too.
                         var wireTools = Self.wireTools(tools)
-                        if !APIKeyStore.unifiedSearchActive,
+                        var sentServerSearch = false
+                        if !APIKeyStore.unifiedSearchActive, !noServerSearch,
                            case .tool(let searchTool)? = provider.serverSearch {
                             wireTools.append(searchTool)
+                            sentServerSearch = true
                         }
                         var body: [String: Any] = [
                             "model": model,
@@ -3209,6 +3474,14 @@ extension AnthropicAIService: AgentCapableService {
                         }
                         guard (200..<300).contains(http.statusCode) else {
                             let bodyText = await OpenAICompatAIService.drainErrorBody(bytes.lines)
+                            // The organization refused the server search tool:
+                            // remember it for this key and replay without it.
+                            if http.statusCode == 400, sentServerSearch,
+                               AskStreamPolicy.isWebSearchRejected(bodyText) {
+                                AnthropicSearchOptOut.remember(apiKey)
+                                noServerSearch = true
+                                continue
+                            }
                             throw OpenAICompatAIService.ServiceError.http(provider: provider.displayName,
                                                                           status: http.statusCode, body: bodyText,
                                                                           retryAfter: StreamRetry.retryAfter(http))
@@ -3222,10 +3495,15 @@ extension AnthropicAIService: AgentCapableService {
                         // accumulate its partial JSON; text blocks stream as
                         // `text_delta`. The final `message_delta` carries `stop_reason`.
                         var blocks: [Int: (id: String, name: String, partialJSON: String)] = [:]
+                        // Open `server_tool_use` blocks, held until their input
+                        // has streamed in (see `content_block_start`).
+                        var serverBlocks: [Int: (block: [String: Any], partialJSON: String)] = [:]
                         var stopReason: String? = nil
+                        var stall = StreamStallGuard()
 
                         for try await line in bytes.lines {
                             if Task.isCancelled { break }
+                            try stall.check()
                             guard line.hasPrefix("data:") else { continue }
                             let payload = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
                             if payload.isEmpty { continue }
@@ -3233,6 +3511,14 @@ extension AnthropicAIService: AgentCapableService {
                                   let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                                   let type = obj["type"] as? String
                             else { continue }
+                            // `ping` keeps the socket warm and is not progress.
+                            if type != "ping" { stall.noteProgress() }
+                            // In-band failure after the 200 (ASK-07).
+                            if type == "error" {
+                                let message = (obj["error"] as? [String: Any])?["message"] as? String ?? ""
+                                throw StreamOutcomeError.reported(provider: provider.displayName,
+                                                                  message: message)
+                            }
 
                             switch type {
                             case "message_start":
@@ -3257,10 +3543,17 @@ extension AnthropicAIService: AgentCapableService {
                                     }
                                     blocks[idx] = (id: id, name: name, partialJSON: "")
                                 } else if let block = obj["content_block"] as? [String: Any],
-                                          let blockType = block["type"] as? String,
-                                          blockType == "server_tool_use" || blockType == "web_search_tool_result" {
-                                    // These blocks can contain encrypted content that
-                                    // Anthropic requires verbatim on `pause_turn`.
+                                          block["type"] as? String == "server_tool_use" {
+                                    // Its `input` (the search query) streams in
+                                    // behind the start like a client tool's, so the
+                                    // block is held until `content_block_stop` and
+                                    // replayed on `pause_turn` with its real input.
+                                    emittedAny = true
+                                    serverBlocks[idx] = (block: block, partialJSON: "")
+                                } else if let block = obj["content_block"] as? [String: Any],
+                                          block["type"] as? String == "web_search_tool_result" {
+                                    // Arrives whole. It can contain encrypted content
+                                    // that Anthropic requires verbatim on `pause_turn`.
                                     emittedAny = true
                                     continuation.yield(.serverContent(block))
                                 }
@@ -3274,10 +3567,13 @@ extension AnthropicAIService: AgentCapableService {
                                         continuation.yield(.text(t))
                                     }
                                 case "input_json_delta":
-                                    if let partial = delta["partial_json"] as? String,
-                                       var entry = blocks[idx] {
+                                    guard let partial = delta["partial_json"] as? String else { break }
+                                    if var entry = blocks[idx] {
                                         entry.partialJSON += partial
                                         blocks[idx] = entry
+                                    } else if var entry = serverBlocks[idx] {
+                                        entry.partialJSON += partial
+                                        serverBlocks[idx] = entry
                                     }
                                 default:
                                     break
@@ -3289,6 +3585,8 @@ extension AnthropicAIService: AgentCapableService {
                                     continuation.yield(.toolCall(id: b.id, name: b.name,
                                                                  input: AgentWire.decodeArgs(b.partialJSON)))
                                     blocks[idx] = nil
+                                } else if let s = serverBlocks.removeValue(forKey: idx) {
+                                    continuation.yield(.serverContent(Self.settledServerBlock(s)))
                                 }
                             case "message_delta":
                                 if let delta = obj["delta"] as? [String: Any],
@@ -3305,6 +3603,13 @@ extension AnthropicAIService: AgentCapableService {
                             }
                         }
                         if Task.isCancelled { continuation.finish(); return }
+                        // A server block the stream never closed still belongs to
+                        // the turn (and to a `pause_turn` replay).
+                        for idx in serverBlocks.keys.sorted() {
+                            if let s = serverBlocks[idx] {
+                                continuation.yield(.serverContent(Self.settledServerBlock(s)))
+                            }
+                        }
 
                         // A turn that produced neither text nor a tool call is an
                         // empty response — retry like a transient failure while we
@@ -3338,6 +3643,18 @@ extension AnthropicAIService: AgentCapableService {
             }
             continuation.onTermination = { _ in task.cancel() }
         }
+    }
+
+    /// A `server_tool_use` block with the input that streamed in after its start.
+    /// The start event carries `input: {}`; replaying that on `pause_turn` would
+    /// send Anthropic a search block without its query.
+    private static func settledServerBlock(
+        _ open: (block: [String: Any], partialJSON: String)) -> [String: Any] {
+        var block = open.block
+        if !open.partialJSON.trimmingCharacters(in: .whitespaces).isEmpty {
+            block["input"] = AgentWire.decodeArgs(open.partialJSON)
+        }
+        return block
     }
 
     /// Anthropic tool list: `[{name, description, input_schema}]`.

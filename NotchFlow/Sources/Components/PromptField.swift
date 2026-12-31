@@ -63,7 +63,7 @@ final class PromptTextView: NSTextView {
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-        if mods == .command, event.keyCode == 36 /* Return */, onCommandSubmit() {
+        if mods == .command, event.keyCode == 36 /* Return */, !hasMarkedText(), onCommandSubmit() {
             return true
         }
         return super.performKeyEquivalent(with: event)
@@ -353,6 +353,16 @@ struct PromptField: NSViewRepresentable {
         } else {
             coord.didFocus = false   // re-arm for the next open
         }
+    }
+
+    /// Whether the text field holding the keyboard has an input-method
+    /// composition in flight (Japanese, Chinese, Korean, Hindi transliteration…).
+    /// While it does, Return, Esc and the arrows belong to the input method:
+    /// Return commits the candidate, Esc cancels it. App-level key handlers,
+    /// which run ahead of the input method in a local event monitor, check this
+    /// first and let the key through (INP-03).
+    static var keyWindowHasMarkedText: Bool {
+        (NSApp.keyWindow?.firstResponder as? NSTextView)?.hasMarkedText() ?? false
     }
 
     /// The real source of the floating suggestion box: the **field editor** (the
@@ -698,6 +708,14 @@ struct PromptField: NSViewRepresentable {
                 return true
             }
             if commandSelector == #selector(NSResponder.insertNewline(_:)) {
+                // An input method normally swallows Return to commit its
+                // candidate, so this never sees it. One that passes Return on
+                // with marked text still standing gets the composition committed
+                // here and nothing sent: a half-typed word is never a submit.
+                if textView.hasMarkedText() {
+                    textView.unmarkText()
+                    return true
+                }
                 // ⇧⏎ breaks the line instead of sending it — the way to write the
                 // second paragraph the box can now show. Plain ⏎ still submits.
                 if NSApp.currentEvent?.modifierFlags.contains(.shift) == true {

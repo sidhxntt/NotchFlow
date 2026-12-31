@@ -79,16 +79,16 @@ Every process has output channels. If a child program fills an output channel an
 ### A simple example
 
 ```text
-File converter writes too much error output
+Coding tool writes too much error output
 Its error channel becomes full
-Converter pauses until someone reads it
-NotchFlow waits for converter to finish
-The conversion appears frozen
+The tool pauses until someone reads it
+NotchFlow waits for the tool to finish
+The run appears frozen
 ```
 
 ### How NotchFlow handles it
 
-The app reads streams as they arrive rather than assuming one complete message will appear at the end. For chatty file conversions, it handles standard output and standard error safely so a full error buffer cannot block the process.
+The app reads streams as they arrive rather than assuming one complete message will appear at the end. For chatty tools, it handles standard output and standard error safely so a full error buffer cannot block the process. File conversions avoid the problem altogether: they run inside NotchFlow and start no other program.
 
 Agent and media stream parsers also expect imperfect input. A line may be incomplete, an event may be missing optional information, or a process may stop halfway through a message. The app keeps useful state when possible and reports a clear failure when it cannot continue.
 

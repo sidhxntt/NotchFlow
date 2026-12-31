@@ -71,8 +71,30 @@ final class HotKey {
     /// macOS and other apps). The temporary registration is released as soon as
     /// this function returns.
     static func isAvailable(keyCode: UInt32, modifiers: UInt32) -> Bool {
+        // Carbon accepts a chord macOS itself already owns (Spotlight, input
+        // source switching, screenshots, Mission Control) and simply never
+        // delivers it, so those are checked against the system's own list
+        // first (CLP-13). Another app's Carbon registration cannot be seen.
+        if isSystemShortcut(keyCode: keyCode, modifiers: modifiers) { return false }
         let probe = HotKey(keyCode: keyCode, modifiers: modifiers, action: {})
         return probe != nil
+    }
+
+    /// Whether an enabled system keyboard shortcut (System Settings > Keyboard >
+    /// Keyboard Shortcuts) already uses this chord.
+    static func isSystemShortcut(keyCode: UInt32, modifiers: UInt32) -> Bool {
+        var unmanaged: Unmanaged<CFArray>?
+        guard CopySymbolicHotKeys(&unmanaged) == noErr,
+              let entries = unmanaged?.takeRetainedValue() as? [[String: Any]]
+        else { return false }
+        let mask = UInt32(cmdKey | optionKey | controlKey | shiftKey)
+        return entries.contains { entry in
+            guard (entry["kHISymbolicHotKeyEnabled"] as? Bool) == true,
+                  let code = (entry["kHISymbolicHotKeyCode"] as? NSNumber)?.uint32Value,
+                  let mods = (entry["kHISymbolicHotKeyModifiers"] as? NSNumber)?.uint32Value
+            else { return false }
+            return code == keyCode && (mods & mask) == (modifiers & mask)
+        }
     }
 
     deinit {
@@ -127,6 +149,11 @@ final class DoubleTapModifierMonitor {
     /// Whether the target modifier is currently the only one held — set on the
     /// down edge, so the matching up edge knows the tap was "clean".
     private var pendingTap = false
+    /// When the pending press went down. A modifier held longer than
+    /// `maxHold` was being used (Option held through a menu, an Option-drag),
+    /// not tapped.
+    private var pendingSince: TimeInterval = 0
+    private static let maxHold: TimeInterval = 0.45
 
     /// - Parameters:
     ///   - carbonModifier: the modifier to watch, as a Carbon mask (`optionKey`…).
@@ -139,13 +166,17 @@ final class DoubleTapModifierMonitor {
         // Global monitor: catches taps while another app is frontmost. Local
         // monitor: catches them while our own (settings) window has focus —
         // global monitors don't see events delivered to our process.
+        // Mouse presses ride along so an Option-click or Option-drag dirties
+        // the sequence the way a typed key does (CLP-11).
+        let mask: NSEvent.EventTypeMask = [.flagsChanged, .keyDown,
+                                           .leftMouseDown, .rightMouseDown, .otherMouseDown]
         globalMonitor = NSEvent.addGlobalMonitorForEvents(
-            matching: [.flagsChanged, .keyDown]
+            matching: mask
         ) { [weak self] event in
             self?.handle(event)
         }
         localMonitor = NSEvent.addLocalMonitorForEvents(
-            matching: [.flagsChanged, .keyDown]
+            matching: mask
         ) { [weak self] event in
             self?.handle(event)
             return event
@@ -166,7 +197,7 @@ final class DoubleTapModifierMonitor {
         // A double-tap must consist of two *bare* modifier taps. Any ordinary key
         // between or during them dirties the whole sequence. In particular this
         // prevents habitual repeated ⌘C presses from firing the action.
-        if event.type == .keyDown {
+        if event.type != .flagsChanged {
             pendingTap = false
             lastTapTime = nil
             return
@@ -180,7 +211,10 @@ final class DoubleTapModifierMonitor {
         let onlyTargetHeld = active == flag
 
         if onlyTargetHeld {
-            // Down edge: the target modifier just became the sole one held.
+            // Down edge: the target modifier just became the sole one held. Left
+            // and right Option (or Command) report the same flag, so either key
+            // counts, and holding one while tapping the other is still one press.
+            if !pendingTap { pendingSince = event.timestamp }
             pendingTap = true
             return
         }
@@ -198,6 +232,10 @@ final class DoubleTapModifierMonitor {
         pendingTap = false
 
         let now = event.timestamp
+        guard now - pendingSince <= Self.maxHold else {
+            lastTapTime = nil
+            return
+        }
         if let last = lastTapTime, now - last <= window {
             lastTapTime = nil
             action()
@@ -1223,7 +1261,10 @@ enum SelectedTextCapture {
         }
 
         func restore(to pasteboard: NSPasteboard) {
-            pasteboard.clearContents()
+            // This Mac only: the user's clipboard already reached their other
+            // devices when they copied it, and putting it back is not a new copy
+            // for Universal Clipboard to push again (CLP-14).
+            pasteboard.prepareForNewContents(with: .currentHostOnly)
             guard !items.isEmpty else { return }
             let restored = items.map { representations -> NSPasteboardItem in
                 let item = NSPasteboardItem()
@@ -1251,13 +1292,24 @@ enum SelectedTextCapture {
         }
     }
 
+    /// Whether this launch already showed the system's Accessibility prompt.
+    /// Only the main-thread, user-invoked first pass ever prompts; background
+    /// re-reads pass `promptForPermission: false`.
+    private static var permissionPromptShown = false
+
     private static func currentAX(promptForPermission: Bool,
                                   front: NSRunningApplication?,
                                   appScoped: Bool) -> AXCaptureResult {
+        // The system's Accessibility prompt is offered once per launch. Asking on
+        // every press stacked a system alert on each shortcut while permission
+        // was missing, revoked, or reset by a re-signed build (CLP-07); after the
+        // first explanation the shortcut simply reports `permissionRequired`.
+        let prompt = promptForPermission && !permissionPromptShown
         let options = [
-            kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: promptForPermission
+            kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: prompt
         ] as CFDictionary
         guard AXIsProcessTrustedWithOptions(options) else {
+            if prompt { permissionPromptShown = true }
             return .permissionRequired
         }
 
@@ -1363,7 +1415,7 @@ enum SelectedTextCapture {
         // Command-C — that key is what makes the error tone.
         if let pointedAt, nothingToCopy(under: pointedAt) { return keepReading() }
 
-        copiedSelection(from: front) { copied, changedByProbe in
+        copiedSelection(from: front, onLateRestore: { pasteboardDidChange?() }) { copied, changedByProbe in
             if changedByProbe { pasteboardDidChange?() }
             if let copied {
                 completion(.text(copied))
@@ -1434,6 +1486,7 @@ enum SelectedTextCapture {
     /// conditional on `changeCount`, so a real clipboard change made by the user
     /// during the probe always wins.
     private static func copiedSelection(from front: NSRunningApplication?,
+                                        onLateRestore: @escaping () -> Void,
                                         completion: @escaping (String?, Bool) -> Void) {
         dispatchPrecondition(condition: .onQueue(.main))
         guard let front,
@@ -1441,17 +1494,33 @@ enum SelectedTextCapture {
               NSWorkspace.shared.frontmostApplication?.processIdentifier
                 == front.processIdentifier
         else { return completion(nil, false) }
+        // Secure keyboard entry (Terminal's option, a focused password field, an
+        // unlocked password manager) drops synthetic key events. The probe could
+        // only time out, so leave the clipboard alone and let the capture end on
+        // Accessibility alone (CLP-06).
+        guard !IsSecureEventInputEnabled() else { return completion(nil, false) }
 
         let pasteboard = NSPasteboard.general
+        // Promised images, file promises and huge multi-item copies are not
+        // safe to read and write back (CLP-04): skip the probe and keep them.
+        let itemTypes = (pasteboard.pasteboardItems ?? []).map { $0.types.map(\.rawValue) }
+        guard SelectionProbePolicy.canSnapshot(itemTypes: itemTypes) else {
+            return completion(nil, false)
+        }
         let snapshot = PasteboardSnapshot(pasteboard)
         let markerType = NSPasteboard.PasteboardType("com.notchflow.selected-text-probe")
         let marker = UUID().uuidString.data(using: .utf8)!
-        pasteboard.clearContents()
+        // The sentinel is this Mac's alone and marked transient, so Universal
+        // Clipboard does not push it to an iPhone and clipboard managers that
+        // honour the nspasteboard.org markers skip it (CLP-14).
+        pasteboard.prepareForNewContents(with: .currentHostOnly)
         guard pasteboard.setData(marker, forType: markerType) else {
             snapshot.restore(to: pasteboard)
             return completion(nil, true)
         }
+        pasteboard.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.TransientType"))
         let probeChangeCount = pasteboard.changeCount
+        let probeSentAt = ProcessInfo.processInfo.systemUptime
 
         guard postCopyShortcut() else {
             let restored: Bool
@@ -1492,15 +1561,25 @@ enum SelectedTextCapture {
 
             let observed = pasteboard.changeCount
             if observed != probeChangeCount {
-                let copied = pasteboard.string(forType: .string)
-                let selected = copied.flatMap {
-                    $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0
-                }
+                // A copied file (Finder), or shapes from a canvas app, is not a
+                // text selection, even though Finder writes the file's name as
+                // plain text beside it (CLP-05).
+                let selected = SelectionProbePolicy.selection(
+                    types: (pasteboard.types ?? []).map(\.rawValue),
+                    string: pasteboard.string(forType: .string))
                 finish(selected, observedChangeCount: observed)
                 return
             }
             guard ProcessInfo.processInfo.systemUptime < deadline else {
+                let restoring = pasteboard.changeCount == probeChangeCount
                 finish(nil, observedChangeCount: probeChangeCount)
+                // The app may still answer after the restore (a slow web app,
+                // a remote desktop); put the user's clipboard back if it does.
+                if restoring {
+                    watchForLateCopy(on: pasteboard, after: pasteboard.changeCount,
+                                     probeSentAt: probeSentAt, snapshot: snapshot,
+                                     restored: onLateRestore)
+                }
                 return
             }
             DispatchQueue.main.asyncAfter(deadline: .now() + Self.copyProbeInterval,
@@ -1508,6 +1587,42 @@ enum SelectedTextCapture {
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.copyProbeFirstPoll,
                                       execute: poll)
+    }
+
+    /// After a probe timed out and restored the clipboard, watch briefly for the
+    /// source app's late answer to Command-C (CLP-03). A change that lands with
+    /// no key press or click since the probe is that answer, not the user's own
+    /// copy, so the user's clipboard is put back once more. Anything else, or
+    /// nothing within `SelectionProbePolicy.lateCopyWindow`, ends the watch.
+    private static func watchForLateCopy(on pasteboard: NSPasteboard,
+                                         after restoredCount: Int,
+                                         probeSentAt: TimeInterval,
+                                         snapshot: PasteboardSnapshot,
+                                         restored: @escaping () -> Void) {
+        func check() {
+            let sinceProbe = ProcessInfo.processInfo.systemUptime - probeSentAt
+            guard sinceProbe <= SelectionProbePolicy.lateCopyWindow else { return }
+            let count = pasteboard.changeCount
+            guard count != restoredCount else {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.05, execute: check)
+                return
+            }
+            guard count == restoredCount + 1,
+                  SelectionProbePolicy.isLateProbeCopy(secondsSinceUserInput: secondsSinceUserInput(),
+                                                       secondsSinceProbe: sinceProbe)
+            else { return }
+            snapshot.restore(to: pasteboard)
+            restored()
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05, execute: check)
+    }
+
+    /// Seconds since the user last pressed a key or a mouse button anywhere.
+    private static func secondsSinceUserInput() -> TimeInterval {
+        let kinds: [CGEventType] = [.keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown]
+        return kinds.map {
+            CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: $0)
+        }.min() ?? .infinity
     }
 
     /// How long the Command-C probe waits for the source app to answer.
@@ -1532,12 +1647,13 @@ enum SelectedTextCapture {
     private static let copyProbeInterval: TimeInterval = 0.006
 
     private static func postCopyShortcut() -> Bool {
+        let copyKey = LayoutKeyCode.forCommandShortcut("c", fallback: kVK_ANSI_C)
         guard let source = CGEventSource(stateID: .combinedSessionState),
               let down = CGEvent(keyboardEventSource: source,
-                                 virtualKey: CGKeyCode(kVK_ANSI_C),
+                                 virtualKey: copyKey,
                                  keyDown: true),
               let up = CGEvent(keyboardEventSource: source,
-                               virtualKey: CGKeyCode(kVK_ANSI_C),
+                               virtualKey: copyKey,
                                keyDown: false)
         else { return false }
         down.flags = .maskCommand
@@ -2108,5 +2224,43 @@ struct AppShortcutReference {
                 editable(.detach),
             ]),
         ]
+    }
+}
+
+/// The virtual key code that types a letter on the CURRENT keyboard layout.
+///
+/// A `CGEvent` carries a key *position*, not a letter. `kVK_ANSI_C` is where C
+/// sits on a QWERTY board; on Dvorak that key types J, so a synthesized Command-C
+/// built from the constant arrives as Command-J and the copy never happens. This
+/// asks the active layout which key produces the letter while Command is held
+/// (so a layout such as "Dvorak - QWERTY Command" resolves to the key its
+/// shortcuts really use) and falls back to the ANSI position when it cannot tell.
+enum LayoutKeyCode {
+    static func forCommandShortcut(_ character: String, fallback: Int) -> CGKeyCode {
+        guard let source = TISCopyCurrentKeyboardLayoutInputSource()?.takeRetainedValue(),
+              let raw = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData)
+        else { return CGKeyCode(fallback) }
+        let layoutData = Unmanaged<CFData>.fromOpaque(raw).takeUnretainedValue() as Data
+        let commandState = UInt32((cmdKey >> 8) & 0xFF)
+        let match: CGKeyCode? = layoutData.withUnsafeBytes { buffer -> CGKeyCode? in
+            guard let layout = buffer.bindMemory(to: UCKeyboardLayout.self).baseAddress else {
+                return nil
+            }
+            for code in UInt16(0)..<UInt16(128) {
+                var deadKeys: UInt32 = 0
+                var length = 0
+                var chars = [UniChar](repeating: 0, count: 4)
+                let status = UCKeyTranslate(layout, code, UInt16(kUCKeyActionDown), commandState,
+                                            UInt32(LMGetKbdType()),
+                                            OptionBits(1 << kUCKeyTranslateNoDeadKeysBit),
+                                            &deadKeys, 4, &length, &chars)
+                if status == noErr, length > 0,
+                   String(utf16CodeUnits: chars, count: length).lowercased() == character {
+                    return CGKeyCode(code)
+                }
+            }
+            return nil
+        }
+        return match ?? CGKeyCode(fallback)
     }
 }

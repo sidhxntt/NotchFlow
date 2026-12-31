@@ -120,7 +120,8 @@ deadlock. `NotesError` lets the UI show a specific recovery state.
 `RemindersService` uses EventKit's async authorization/create path and exposes
 typed failure reasons. `QuickNoteStore`, `QuickReminderStore`, and their
 overlays reuse those services from Utilities instead of creating a separate
-write implementation.
+write implementation. Both cards write only on an explicit save; until then the
+draft is kept in UserDefaults, across closing the card and relaunching.
 
 ## Agent tasks: process ownership and engine-specific contracts
 
@@ -170,8 +171,9 @@ never impersonated through this private connection.
 
 ### Terminal Codex: additive hook wiring
 
-`CodexTerminalHookBridge.startIfNeeded` writes a narrowly managed Python hook
-in the user's Codex configuration area, creates a per-user Unix listener, and
+`CodexTerminalHookBridge.startIfNeeded` creates a per-user Unix listener and,
+once the person has allowed it from the Agent tab (`TerminalHookConsent`),
+writes a narrowly managed Python hook in the user's Codex configuration area and
 merges only NotchFlow groups into `hooks.json`. It installs `PermissionRequest`
 as the hook's `gate` command and `Stop`/`UserPromptSubmit` as `clear`
 commands to remove stale state. The merge is idempotent, preserves other tools'
@@ -180,7 +182,7 @@ config, and writes atomically. The hook sends a structured request over the
 socket; the bridge stores the live connection by approval ID; the notch action
 replies on the same connection.
 
-The hook configuration makes re-routing automatic on app launch, but Codex's
+Once allowed, the hook configuration re-routes automatically on app launch, but Codex's
 own hook-trust acceptance remains a deliberate user action. NotchFlow does not
 write a trust cache or bypass `/hooks`. It scans for stale NotchFlow hook paths,
 offers an explicit backed-up repair, and leaves unfamiliar commands for review.
@@ -191,8 +193,15 @@ out, the hook emits no decision and Codex retains its normal terminal prompt.
 
 `ClaudeHookBridge` writes an app-owned hook script and settings JSON in managed
 application support, opens a Unix socket, and returns `--settings` only to a
-NotchFlow-launched Claude process. It does not overwrite the user's global
-Claude settings. `AgentTaskManager` adds that argument on initial and resumed
+NotchFlow-launched Claude process. That per-launch file is separate from the
+user's global Claude settings. With the same consent as the Codex hooks,
+`ensureGlobalPermissionHook` also adds one `PermissionRequest` entry to
+`~/.claude/settings.json`, so sessions started in Terminal reach the notch, plus
+the lifecycle entries (`NotchFlowHookEntries.claudeLifecycleHooks`) that run
+`~/.claude/notchflow/notchflow-hook.py` for question, plan, idle and done; the
+first change keeps a backup, and Settings → Agent → Remove terminal hooks takes
+NotchFlow's entries out of both files again without touching other hooks.
+`AgentTaskManager` adds the `--settings` argument on initial and resumed
 launches because `--resume` does not carry flags forward.
 
 The generated `PreToolUse` hook gates Bash, Edit, Write, NotebookEdit, and
@@ -207,7 +216,11 @@ Claude Code's ordinary permission model in charge.
 `AgentTranscriptFiles` discovers recent Codex/Claude JSONL files and
 `AgentTranscriptStatus` derives structured activity, session, plan, and usage
 state. The manager merges that slower observation with callbacks;
-`AIActivityMonitorView` renders it. Queue, transcript, and bridge behavior is
+`AIActivityMonitorView` renders it. `AgentWork.swift` reads the same files for
+Settings → Stats: each transcript is read in full once, then from where the last
+read stopped; events are joined into stretches of work and kept, with token and
+line totals, in `AgentWork.json`, because the CLIs delete their own logs. The
+same read feeds `TokenMeter`. Queue, transcript, and bridge behavior is
 exercised by `CodexApprovalQueueTests`, `ClaudeApprovalQueueTests`,
 agent-session/transcript tests, and `Tests/verify_approval_bridges.sh`.
 
@@ -237,8 +250,21 @@ seek/open-original path available in a release artifact as well as `make dev`.
 
 `ShelfDropService` accepts drops and opens the shelf; `ShelfItem` is the
 stable item contract; `ShelfPersistenceService` writes/restores local shelf
-records; `NotchShelfView` renders handoff. `FileConversionService` manages
-supported conversion processes and safely drains output. `ClipboardHistoryService`
+records; `NotchShelfView` renders handoff. `FileConversionService` runs
+conversions inside the app, a few at a time, and owns their progress, outcome
+and cancellation; it starts no other program. `FileConversionCatalog` decides
+what the menu offers, filtered by what the running macOS can encode and, for
+video, by the tracks actually in the file. `ConversionEngine` picks the
+converter: ImageIO and Vision for pictures (plus the vendored libwebp and an
+indexed PNG writer), AVFoundation for video, `MP3Encoder` and `GIFConverter` for
+the two formats macOS cannot write well, `MatroskaDemuxer` for MKV and WebM,
+WebKit for PDF, and small readers and writers for Word, Excel, Markdown, HTML,
+CSV, JSON and YAML. Dropped files are untrusted: parsers are bounds-checked,
+zip entries have size limits, and a page being printed can load nothing from the
+network and run no script. `ConversionOutput` writes a hidden working file and
+renames it into place only when it is complete, so a failed run never disturbs
+an earlier result and nothing NotchFlow did not write is overwritten.
+`ClipboardHistoryService`
 is opt-in, polls `NSPasteboard` changes at a paced interval, ignores concealed,
 transient, and autogenerated types, and resets its change baseline after a
 restore. `ClipboardHistoryStore` manages limits, dedupe, pinning, removal, and
@@ -336,7 +362,7 @@ the evidence that the contracts described above remain executable:
 | --- | --- |
 | Agent state and external observation | `AgentSessionStateTests`, `AgentTranscriptFilesTests`, `AgentTranscriptStatusTests`, `CodexApprovalQueueTests`, `ClaudeApprovalQueueTests`, `verify_approval_bridges.sh` |
 | Capability state and policy | `AboutContentConfigurationTests`, `AlertBannerTextTests`, `AlertFeedStoreTests`, `ForceClickPressurePolicyTests`, `HoverDwellPolicyTests`, `MediaCapabilityServiceRankingTests`, `NotchCapabilityStoreTests`, `RestingNotchPriorityTests`, `SustainedAlertGateTests`, `SettingsPolicyTests` |
-| Local storage and utilities | Clipboard store/service, command query, file conversion, meeting-link, snippets, URL-cleaning, utility registry/process/backup, weather, window-layout, system-monitor, and system-utility test suites |
+| Local storage and utilities | Clipboard store/service, command query, file conversion (catalog, output safety, and real image, media, document and data conversions decoded back by macOS), meeting-link, snippets, URL-cleaning, utility registry/process/backup, weather, window-layout, system-monitor, and system-utility test suites |
 | Product gate and updates | `LicenseServiceTests`, updater artifact/install tests, `verify_install_artifact_safety.sh`, `verify_updater_artifact_safety.sh` |
 | Notch presentation and local run | menu-bar icon/about, force-click layout, power layout, fullscreen/display placement, accessibility refresh, make-dev entrypoint/readiness, TCC identity, and development-install-location checks |
 | Distribution | signing, identity, release metadata, next-version, conventional-commit, DMG, ZIP, GitHub icon, intro, and English-only checks |

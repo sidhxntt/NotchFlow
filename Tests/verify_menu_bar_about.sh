@@ -12,6 +12,6 @@ rg -F 'var openAbout: () -> Void' "$menu" >/dev/null
 rg -F '@objc private func openAbout() { actions.openAbout() }' "$menu" >/dev/null
 rg -U '(?s)openAbout: \{ \[weak self\] in.*?self\?\.model\.settingsSection = InlineSettingsView\.Section\.about\.rawValue.*?NotificationCenter\.default\.post\(name: \.openSettingsRequested' "$delegate" >/dev/null
 
-# Every supported interface language needs an About label; otherwise the menu
-# exposes the localization key itself.
-test "$(rg -F '"menuBar.about":' "$strings" | wc -l | tr -d ' ')" -eq 7
+# The app ships one English catalog (see verify_english_only.sh). It needs
+# exactly one About label; a missing one makes the menu show the key itself.
+test "$(rg -F '"menuBar.about": "About"' "$strings" | wc -l | tr -d ' ')" -eq 1

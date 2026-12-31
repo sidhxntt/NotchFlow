@@ -13,7 +13,33 @@ final class AboutContentConfigurationTests: XCTestCase {
 
         XCTAssertEqual(configuration.name, "NotchFlow")
         XCTAssertEqual(configuration.tagline, "Your menu-bar AI workspace")
-        XCTAssertEqual(configuration.aboutMeURL, "https://www.notch.website")
+        XCTAssertEqual(configuration.website, "https://notchflow.netlify.app/")
+        XCTAssertEqual(configuration.privacyURL, "https://sidhxntt.github.io/NotchFlow/privacy/")
+        XCTAssertEqual(configuration.aboutMeURL, "https://sidhxntt.dev/")
+        XCTAssertEqual(configuration.xURL, "https://x.com/sidhxntt")
+        XCTAssertEqual(configuration.termsURL, "https://sidhxntt.github.io/NotchFlow/terms/")
+        XCTAssertEqual(configuration.acceptableUseURL, "https://sidhxntt.github.io/NotchFlow/acceptable-use/")
+        XCTAssertEqual(configuration.pricingURL, "https://sidhxntt.github.io/NotchFlow/pricing/")
+        XCTAssertEqual(configuration.feedbackURL, "mailto:siddhantg2002@gmail.com")
+        XCTAssertEqual(configuration.supportEmail, "siddhantg2002@gmail.com")
+        XCTAssertEqual(configuration, AboutContentConfiguration.default)
+    }
+
+    func testLegalPagesAreOptionalButMustBeWebLinks() throws {
+        let base = """
+          "name": "NotchFlow",
+          "tagline": "Your menu-bar AI workspace",
+          "website": "https://notchflow.netlify.app/",
+          "aboutMeURL": "",
+          "xURL": "",
+          "privacyURL": "",
+          "feedbackURL": "mailto:help@example.com?subject=Hi"
+        """
+        let withoutLegal = try AboutContentConfiguration.load(from: Data("{\(base)}".utf8))
+        XCTAssertEqual(withoutLegal.termsURL, "")
+        XCTAssertEqual(withoutLegal.supportEmail, "help@example.com")
+        XCTAssertThrowsError(try AboutContentConfiguration.load(
+            from: Data("{\(base), \"termsURL\": \"ftp://example.com/terms\"}".utf8)))
     }
 
     func testInvalidInputJSONIsRejected() {
@@ -25,10 +51,10 @@ final class AboutContentConfigurationTests: XCTestCase {
         {
           "name": "NotchFlow",
           "tagline": "Your menu-bar AI workspace",
-          "website": "https://www.notch.website",
-          "aboutMeURL": "https://www.notch.website/about",
+          "website": "https://notchflow.netlify.app/",
+          "aboutMeURL": "https://sidhxntt.dev/",
           "xURL": "https://x.com/notchflow",
-          "privacyURL": "https://www.notch.website/privacy",
+          "privacyURL": "https://sidhxntt.github.io/NotchFlow/privacy/",
           "feedbackURL": "https://github.com/sidhxntt/NotchFlow/issues"
         }
         """
