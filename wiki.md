@@ -96,7 +96,7 @@ Apple Notes Automation uses a synchronous Apple Event. The first attempt can tri
 
 ### Streaming subprocesses
 
-Agent CLIs, media adapters, and file conversion processes can emit partial records, malformed lines, or enough stderr to block a child process. NotchFlow treats output as a long-lived stream, handles partial/malformed events, supports cancellation, and drains output safely. For chatty converters, stdout and stderr are managed so a full error pipe cannot stall the process.
+Agent CLIs and media adapters can emit partial records, malformed lines, or enough stderr to block a child process. NotchFlow treats output as a long-lived stream, handles partial/malformed events, supports cancellation, and drains output safely. For chatty tools, stdout and stderr are managed so a full error pipe cannot stall the process. File conversions run inside the app and start no process at all.
 
 ### Agent diversity and safe authority
 

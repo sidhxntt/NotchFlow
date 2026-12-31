@@ -41,7 +41,6 @@ struct NotchShelfView: View {
                     } else {
                         shelfRows
                     }
-                    missingCLINote
                 }
             }
         .padding(10)
@@ -67,9 +66,6 @@ struct NotchShelfView: View {
             }
             return true
         }
-        // Resolving `auto` costs a login-shell PATH probe plus a spawn, so it
-        // happens once, off the main thread, the first time the tray is drawn.
-        .task { conversions.prepare(shell: .notch) }
     }
 
     private var shelfRows: some View {
@@ -114,8 +110,7 @@ struct NotchShelfView: View {
             // it gets the dimmed wand rather than a menu that would half-apply.
             if let batch = ShelfTraySelection.sameTypeFiles(selectedItems) {
                 conversionMenu(for: batch)
-            } else if conversions.resolvedBinary != nil,
-                      selectedItems.contains(where: { $0.url?.isFileURL == true }) {
+            } else if selectedItems.contains(where: { $0.url?.isFileURL == true }) {
                 ShelfActionButton(symbol: "wand.and.rays", label: "Select files of one type to convert") {}
                     .disabled(true).opacity(0.35)
             }
@@ -136,12 +131,8 @@ struct NotchShelfView: View {
                 removeSelection()
             }
         } else {
-            // Without the CLI there is no convert menu at all (as the help
-            // page says), so no placeholder for one either.
-            if conversions.resolvedBinary != nil {
-                ShelfActionButton(symbol: "wand.and.rays", label: "Convert or process") {}
-                    .disabled(true).opacity(0.35)
-            }
+            ShelfActionButton(symbol: "wand.and.rays", label: "Convert or process") {}
+                .disabled(true).opacity(0.35)
             ShelfActionButton(symbol: "eye", label: "Quick Look") {}
                 .disabled(true).opacity(0.35)
             ShelfActionButton(symbol: "square.and.arrow.up", label: "Share") {}
@@ -266,7 +257,7 @@ struct NotchShelfView: View {
                     .controlSize(.mini)
                     .scaleEffect(0.62)
                     .frame(width: 9, height: 9)
-                Text(progressLabel(action))
+                Text(progressLabel(action, progress: conversions.progress[key]))
                     .font(.sf(9.5, weight: .medium)).foregroundStyle(Tokens.text3)
                     .lineLimit(1)
             }
@@ -274,8 +265,8 @@ struct NotchShelfView: View {
             Text(outcomeLabel(outcome))
                 .font(.sf(9.5, weight: .medium))
                 // Only a genuine failure gets colour. "Nothing to do" is a real
-                // answer from these tools (an already-optimal image, a photo
-                // Vision finds no subject in) and should not read as an error.
+                // answer (an already-optimal image, a photo Vision finds no
+                // subject in) and should not read as an error.
                 .foregroundStyle(outcome.kind == .failure ? Tokens.danger : Tokens.text3)
                 .lineLimit(1).truncationMode(.tail)
                 .help(outcome.message)
@@ -308,12 +299,17 @@ struct NotchShelfView: View {
         }
     }
 
-    private func progressLabel(_ action: FileConversionAction) -> String {
+    /// A percentage joins the label once there is one worth reading; short jobs
+    /// are over before that.
+    private func progressLabel(_ action: FileConversionAction, progress: Double?) -> String {
+        let label: String
         switch action.tool {
-        case .convert, .image: return "Converting to \(action.label)…"
-        case .bg: return "Removing background…"
-        case .compress: return "Compressing (\(action.label.lowercased()))…"
+        case .convert, .image: label = "Converting to \(action.label)…"
+        case .bg: label = "Removing background…"
+        case .compress: label = "Compressing (\(action.label.lowercased()))…"
         }
+        guard let progress, progress >= 0.01 else { return label }
+        return "\(label) \(Int((progress * 100).rounded()))%"
     }
 
     private func outcomeLabel(_ outcome: FileConversionOutcome) -> String {
@@ -323,12 +319,11 @@ struct NotchShelfView: View {
         }
     }
 
-    /// Only rendered for a file the CLI can actually do something with, and only
-    /// once `auto` has resolved — a row with nothing to offer, or an unresolved
-    /// binary, gets no affordance at all rather than a dropdown that opens onto
-    /// an apology.
+    /// Only rendered for a file something can be done with: a row with nothing
+    /// to offer gets no affordance at all rather than a dropdown that opens
+    /// onto an apology.
     @ViewBuilder private func conversionMenu(for batch: [(item: NotchShelfItem, url: URL)]) -> some View {
-        if conversions.resolvedBinary != nil, let first = batch.first {
+        if let first = batch.first {
             // Same extension throughout, so the first file's actions are every
             // file's actions.
             let actions = FileConversionCatalog.actions(for: first.url)
@@ -359,29 +354,11 @@ struct NotchShelfView: View {
             }
         }
     }
-
-    /// One quiet line for the whole tray, not a dead control on every row. Shown
-    /// only when the CLI is genuinely absent *and* something in the tray could
-    /// have used it — otherwise it is an advert for a feature nobody asked for.
-    @ViewBuilder private var missingCLINote: some View {
-        if conversions.availability == .missing, hasConvertibleFile {
-            Text("Conversions need the Media Automations CLI — npm i -g my_media_automations")
-                .font(.sf(9, weight: .medium)).foregroundStyle(Tokens.text3)
-                .lineLimit(2).fixedSize(horizontal: false, vertical: true)
-        }
-    }
-
-    private var hasConvertibleFile: Bool {
-        capabilities.shelfItems.contains { item in
-            guard let url = item.url, url.isFileURL else { return false }
-            return !FileConversionCatalog.actions(for: url).isEmpty
-        }
-    }
 }
 
 /// The per-file dropdown. Sized and coloured exactly like `ShelfActionButton`
 /// so the row reads as one cluster of affordances rather than a button strip
-/// with a menu bolted on, and grouped by tool so a PNG's nine options arrive as
+/// with a menu bolted on, and grouped by tool so a PNG's dozen options arrive as
 /// three short lists instead of one wall.
 private struct ShelfConversionMenu: View {
     let actions: [FileConversionAction]
@@ -433,17 +410,6 @@ private struct ShelfConversionMenu: View {
         }
         return ordered.map { ($0, grouped[$0] ?? []) }
     }
-}
-
-private extension FileConversionShell {
-    /// Joins `FileConversionService` (which compiles as part of
-    /// `NotchCapabilities`) to `ShellEnvironment` (which does not). Without the
-    /// login-shell PATH, `auto` is invisible to a GUI process — it lives under
-    /// nvm — and even once found, its `#!/usr/bin/env node` shebang needs the
-    /// same PATH to resolve `node`.
-    static let notch = FileConversionShell(
-        which: { ShellEnvironment.which($0) },
-        makeProcess: { ShellEnvironment.makeProcess($0, $1, cwd: $2) })
 }
 
 /// A row action in the File tray. The tray's actions used to be raw SF Symbols

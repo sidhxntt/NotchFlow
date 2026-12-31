@@ -9,6 +9,7 @@ All notable user-facing changes to NotchFlow are documented here.
 ### Added
 
 - Stats shows what your agents did today, over 7 days or over 30: how long Claude Code and Codex worked, on which projects, with which models, and the tokens, lines and files that went into it. It is read from the session logs on this Mac and stays here.
+- File conversions are built in. Drop a file on the notch to convert images, video, audio, documents and spreadsheets, remove a photo's background, or make a file smaller. It all happens on your Mac, with nothing else to install.
 - NotchFlow licenses are now sold and checked through Dodo Payments: $9.99 once, for one Mac.
 - An activation cut off by a dropped connection can be retried safely, deactivating a Mac asks you first, and when a trial ends, work that is already running gets up to 10 minutes to finish.
 - Respect auto mode, on by default: when Claude Code's auto mode or Codex's auto-review is on, they decide their own approvals instead of sending every one to the notch. Session cards show an Auto badge.
@@ -37,7 +38,7 @@ All notable user-facing changes to NotchFlow are documented here.
 - OpenAI answers use the model you picked, and local models without tool support answer instead of failing.
 - Answers from Codex, Claude Code, Grok and PI no longer lose their last lines, and Try again keeps the same question, screenshot and model without a duplicate in Recent.
 - Lines that name a time are filed as reminders.
-- A file conversion that fails is reported as failed, cancelling stops it, and the converter appears as soon as its command-line tool is installed.
+- A file conversion shows how far along it is, says why when it fails, and stops when you remove the file. Your originals and other files are never replaced.
 - Clipboard history records from launch and shows every item and pin.
 - Clear in the Clipboard card responds across the whole button, not only on the word. Pinned items stay.
 - Small buttons in the cards, such as Retry, Eject and Open Reminders, are easier to click.

@@ -1,329 +1,287 @@
 import XCTest
 @testable import NotchCapabilities
 
-/// TRY-11, TRY-13, TRY-14 and TRY-15: which binary the tray may run, how file
-/// names reach it, and what is left on disk when a run does not finish.
-final class FileConversionSafetyTests: XCTestCase {
-    private var root: URL!
+/// What a conversion may touch on disk, and what is left there when a run does
+/// not finish. The work itself is stood in for, so every ending can be staged.
+final class FileConversionSafetyTests: ConversionTestCase {
+    private let pdf = FileConversionAction(tool: .convert, argument: "pdf", label: "PDF", outputExtension: "pdf")
 
-    override func setUpWithError() throws {
-        root = FileManager.default.temporaryDirectory
-            .appendingPathComponent("FileConversionSafetyTests-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-    }
-
-    override func tearDownWithError() throws {
-        try? FileManager.default.removeItem(at: root)
-    }
-
-    private func write(_ text: String, to relative: String, executable: Bool = false) throws -> URL {
-        let url = root.appendingPathComponent(relative)
-        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try Data(text.utf8).write(to: url)
-        if executable {
-            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.path)
-        }
-        return url
-    }
-
-    private func link(_ relative: String, to destination: String) throws -> URL {
-        let url = root.appendingPathComponent(relative)
-        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try FileManager.default.createSymbolicLink(atPath: url.path, withDestinationPath: destination)
-        return url
-    }
-
-    /// An npm global prefix: `bin/<name>` symlinked into `lib/node_modules/<package>`.
-    private func npmInstall(package: String, bins: [String]) throws -> [URL] {
-        _ = try write(#"{"name": "\#(package)", "version": "1.0.0"}"#, to: "lib/node_modules/\(package)/package.json")
-        _ = try write("#!/usr/bin/env node\n", to: "lib/node_modules/\(package)/dist/index.js", executable: true)
-        return try bins.map { try link("bin/\($0)", to: "../lib/node_modules/\(package)/dist/index.js") }
-    }
-
-    // MARK: - TRY-13: identity before execution
-
-    func testTheGenuineLauncherIsRecognisedFromDisk() throws {
-        let bins = try npmInstall(package: "my_media_automations", bins: ["auto", "my_media_automations"])
-        for bin in bins {
-            XCTAssertTrue(FileConversionService.isMediaAutomationsLauncher(at: bin.path), bin.lastPathComponent)
+    /// An engine that writes `text` and then ends the way it is told to.
+    private func engine(_ text: String, then error: Error? = nil) -> FileConversionService.Engine {
+        { _, _, output, _ in
+            try Data(text.utf8).write(to: output)
+            if let error { throw error }
+            return nil
         }
     }
 
-    func testAnotherPackagesAutoIsRejected() throws {
-        let bins = try npmInstall(package: "auto", bins: ["auto"])
-        XCTAssertFalse(FileConversionService.isMediaAutomationsLauncher(at: bins[0].path))
+    private func content(_ relative: String) -> String? {
+        try? String(contentsOf: root.appendingPathComponent(relative), encoding: .utf8)
     }
 
-    func testAPlainBinaryWithNoPackageIsRejected() throws {
-        let binary = try write("#!/bin/sh\necho hi\n", to: "usr/local/bin/auto", executable: true)
-        XCTAssertFalse(FileConversionService.isMediaAutomationsLauncher(at: binary.path))
+    // MARK: - Success
+
+    func testAResultIsNamedAfterTheSourceAndTheSourceIsUntouched() throws {
+        let input = try write("source", to: "Docs/notes.md")
+        let outcome = FileConversionService.execute(action: pdf, input: input, engine: engine("new"))
+        XCTAssertEqual(outcome.kind, .success)
+        XCTAssertEqual(outcome.message, "notes.pdf")
+        XCTAssertEqual(outcome.outputs.map(\.lastPathComponent), ["notes.pdf"])
+        XCTAssertEqual(names(in: "Docs"), ["converted", "notes.md"])
+        XCTAssertEqual(names(in: "Docs/converted"), ["notes.pdf"], "no working file is left behind")
+        XCTAssertEqual(content("Docs/notes.md"), "source")
     }
 
-    func testAnNpmLinkedCheckoutIsRecognised() throws {
-        // `npm link`: the package folder in node_modules is itself a symlink to
-        // a source checkout, and the bin points through it.
-        _ = try write(#"{"name": "my_media_automations"}"#, to: "src/Media Automations/package.json")
-        _ = try write("#!/usr/bin/env node\n", to: "src/Media Automations/dist/index.js", executable: true)
-        _ = try link("prefix/lib/node_modules/my_media_automations", to: root.appendingPathComponent("src/Media Automations").path)
-        let bin = try link("prefix/bin/auto", to: "../lib/node_modules/my_media_automations/dist/index.js")
-        XCTAssertTrue(FileConversionService.isMediaAutomationsLauncher(at: bin.path))
+    func testAwkwardNamesAreJustNames() throws {
+        for name in ["-rf.md", "--help.md", "my notes.md", "it's \"quoted\".md", "🎵 mix.md", "a:b.md", "$(x) `y`.md"] {
+            let input = try write("source", to: "Docs/\(name)")
+            let outcome = FileConversionService.execute(action: pdf, input: input, engine: engine("new"))
+            XCTAssertEqual(outcome.outputs.first?.lastPathComponent, name.replacingOccurrences(of: ".md", with: ".pdf"))
+        }
     }
 
-    func testANamelessNestedPackageJsonIsSkipped() throws {
-        let bins = try npmInstall(package: "my_media_automations", bins: ["auto"])
-        _ = try write(#"{"type": "module"}"#, to: "lib/node_modules/my_media_automations/dist/package.json")
-        XCTAssertTrue(FileConversionService.isMediaAutomationsLauncher(at: bins[0].path))
+    // MARK: - What may be replaced
+
+    func testRunningTheSameConversionAgainReplacesItsOwnResult() throws {
+        let input = try write("source", to: "Docs/notes.md")
+        _ = FileConversionService.execute(action: pdf, input: input, engine: engine("old"))
+        let outcome = FileConversionService.execute(action: pdf, input: input, engine: engine("new"))
+        XCTAssertEqual(outcome.message, "notes.pdf")
+        XCTAssertEqual(names(in: "Docs/converted"), ["notes.pdf"])
+        XCTAssertEqual(content("Docs/converted/notes.pdf"), "new")
     }
 
-    func testAPnpmShimThatNamesThePackageIsRecognised() throws {
-        let shim = try write("""
-        #!/bin/sh
-        basedir=$(dirname "$(echo "$0" | sed -e 's,\\\\,/,g')")
-        exec node "$basedir/global/5/node_modules/my_media_automations/dist/index.js" "$@"
-        """, to: "pnpm/auto", executable: true)
-        XCTAssertTrue(FileConversionService.isMediaAutomationsLauncher(at: shim.path))
+    func testAFileSomeoneElsePutThereIsNeverOverwritten() throws {
+        let input = try write("source", to: "Docs/notes.md")
+        _ = try write("the user's own", to: "Docs/converted/notes.pdf")
+        let outcome = FileConversionService.execute(action: pdf, input: input, engine: engine("new"))
+        XCTAssertEqual(outcome.message, "notes-md.pdf")
+        XCTAssertEqual(content("Docs/converted/notes.pdf"), "the user's own")
+        XCTAssertEqual(content("Docs/converted/notes-md.pdf"), "new")
     }
 
-    func testAForeignAutoIsNeverExecutedEvenForTheProbe() throws {
-        let foreign = try npmInstall(package: "auto", bins: ["auto"])[0]
-        let spawned = SpawnLog()
-        let shell = FileConversionShell(
-            which: { names in names == ["auto"] ? foreign.path : nil },
-            makeProcess: { path, arguments, _ in
-                spawned.record(path)
-                let process = Process()
-                process.executableURL = URL(fileURLWithPath: "/bin/echo")
-                process.arguments = ["Unknown tool"]
-                return process
+    func testAResultTheUserEditedSinceIsNotOursToReplace() throws {
+        let input = try write("source", to: "Docs/notes.md")
+        _ = FileConversionService.execute(action: pdf, input: input, engine: engine("old"))
+        let handle = try FileHandle(forWritingTo: root.appendingPathComponent("Docs/converted/notes.pdf"))
+        try handle.write(contentsOf: Data("annotated by hand".utf8))
+        try handle.close()
+        XCTAssertEqual(FileConversionService.execute(action: pdf, input: input, engine: engine("new")).message, "notes-md.pdf")
+        XCTAssertEqual(content("Docs/converted/notes.pdf"), "annotated by hand")
+    }
+
+    func testTwoSourcesWithOneNameKeepTheirResultsApart() throws {
+        let markdown = try write("a", to: "Docs/report.md"), word = try write("b", to: "Docs/report.docx")
+        for _ in 0..<2 {
+            XCTAssertEqual(FileConversionService.execute(action: pdf, input: markdown, engine: engine("from md")).message, "report.pdf")
+            XCTAssertEqual(FileConversionService.execute(action: pdf, input: word, engine: engine("from docx")).message, "report-docx.pdf")
+        }
+        XCTAssertEqual(names(in: "Docs/converted"), ["report-docx.pdf", "report.pdf"], "running again adds no copies")
+        XCTAssertEqual(content("Docs/converted/report.pdf"), "from md")
+    }
+
+    func testManyAtOnceNeverClaimTheSameName() throws {
+        let inputs = try (0..<24).map { try write("\($0)", to: "Docs/same.x\($0 % 3 == 0 ? "" : "\($0)")") }
+        let results = ResultBox()
+        DispatchQueue.concurrentPerform(iterations: inputs.count) { index in
+            let outcome = FileConversionService.execute(action: self.pdf, input: inputs[index], engine: { _, input, output, _ in
+                try FileManager.default.copyItem(at: input, to: output)
+                return nil
             })
-
-        XCTAssertNil(FileConversionService.locateBinary(shell: shell))
-        XCTAssertEqual(spawned.paths, [], "the foreign binary must not run at all")
-    }
-
-    func testTheGenuineLauncherIsProbedAndAccepted() throws {
-        let genuine = try npmInstall(package: "my_media_automations", bins: ["my_media_automations"])[0]
-        let spawned = SpawnLog()
-        let shell = FileConversionShell(
-            which: { names in names == ["my_media_automations"] ? genuine.path : nil },
-            makeProcess: { path, _, _ in
-                spawned.record(path)
-                let process = Process()
-                process.executableURL = URL(fileURLWithPath: "/bin/echo")
-                process.arguments = [#"Unknown tool "__notchflow_probe__""#]
-                return process
-            })
-
-        XCTAssertEqual(FileConversionService.locateBinary(shell: shell), genuine.path)
-        XCTAssertEqual(spawned.paths, [genuine.path])
-    }
-
-    // MARK: - TRY-14: awkward file names
-
-    func testAwkwardNamesReachTheToolAsOneAbsolutePath() {
-        let action = FileConversionAction(tool: .convert, argument: "pdf", label: "PDF", outputExtension: "pdf")
-        for name in ["-rf.md", "--help.md", "my notes.md", "it's \"quoted\".md", "🎵 mix.md"] {
-            let input = URL(fileURLWithPath: "/Users/me/Desktop").appendingPathComponent(name)
-            let arguments = action.arguments(input: input)
-            XCTAssertEqual(arguments[1], input.path, name)
-            XCTAssertTrue(arguments[1].hasPrefix("/"), "a leading dash can never be read as an option: \(name)")
-            XCTAssertEqual(arguments.count, 3, "no shell splitting: \(name)")
+            results.add(outcome.outputs.map(\.lastPathComponent))
         }
+        XCTAssertEqual(names(in: "Docs/converted"), Set(results.names).sorted())
+        let kept = Set(names(in: "Docs/converted").compactMap { content("Docs/converted/\($0)") })
+        XCTAssertEqual(kept.count, Set(inputs.compactMap { try? String(contentsOf: $0, encoding: .utf8) }).count, "every source has a result")
     }
 
-    // MARK: - TRY-11 / TRY-15: what a run that does not finish leaves behind
+    // MARK: - TRY-11 / TRY-15: runs that do not finish
 
     func testAFailedRunLeavesNoPartialFileAndRemovesTheFolderItCreated() throws {
         let input = try write("data", to: "Movies/clip.mov")
-        let action = FileConversionAction(tool: .convert, argument: "gif", extraArguments: ["15", "640"],
-                                          label: "GIF", outputExtension: "gif")
-        let startedAt = Date().addingTimeInterval(-1)
-        let partial = try write("half", to: "Movies/converted/clip.gif")
-
-        FileConversionService.discardOutputs(for: action, input: input, since: startedAt, removingEmptyFolder: true)
-
-        XCTAssertFalse(FileManager.default.fileExists(atPath: partial.path))
-        XCTAssertFalse(FileManager.default.fileExists(atPath: partial.deletingLastPathComponent().path))
-    }
-
-    func testAnOutputFromAnEarlierRunIsNeverDeleted() throws {
-        let input = try write("data", to: "Docs/notes.md")
-        let action = FileConversionAction(tool: .convert, argument: "pdf", label: "PDF", outputExtension: "pdf")
-        let earlier = try write("old pdf", to: "Docs/converted/notes.pdf")
-        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -3_600)],
-                                              ofItemAtPath: earlier.path)
-
-        FileConversionService.discardOutputs(for: action, input: input, since: Date().addingTimeInterval(-1),
-                                             removingEmptyFolder: false)
-
-        XCTAssertTrue(FileManager.default.fileExists(atPath: earlier.path), "no silent loss of an earlier result")
-    }
-
-    func testAFailedReRunPutsTheEarlierOutputBack() throws {
-        let input = try write("source", to: "Docs/notes.md")
-        let action = FileConversionAction(tool: .convert, argument: "pdf", label: "PDF", outputExtension: "pdf")
-        let earlier = try write("good pdf", to: "Docs/converted/notes.pdf")
-        let shell = FileConversionShell(
-            which: { _ in nil },
-            makeProcess: { _, _, _ in
-                // Overwrites the earlier output with half a file, then fails.
-                let process = Process()
-                process.executableURL = URL(fileURLWithPath: "/bin/sh")
-                process.arguments = ["-c", "printf half > \"$0\"; exit 1", earlier.path]
-                return process
-            })
-
-        let outcome = FileConversionService.execute(action: action, input: input, binary: "/bin/sh", shell: shell)
-
+        let outcome = FileConversionService.execute(action: pdf, input: input, engine: engine("half", then: ConversionError.failed("No good")))
         XCTAssertEqual(outcome.kind, .failure)
-        XCTAssertEqual(try String(contentsOf: earlier, encoding: .utf8), "good pdf")
-        let leftovers = try FileManager.default.contentsOfDirectory(atPath: earlier.deletingLastPathComponent().path)
-        XCTAssertEqual(leftovers, ["notes.pdf"], "no backup or partial file is left behind")
-    }
-
-    func testASuccessfulReRunKeepsTheNewOutputAndDropsTheBackup() throws {
-        let input = try write("source", to: "Docs/notes.md")
-        let action = FileConversionAction(tool: .convert, argument: "pdf", label: "PDF", outputExtension: "pdf")
-        let earlier = try write("old pdf", to: "Docs/converted/notes.pdf")
-        let shell = FileConversionShell(
-            which: { _ in nil },
-            makeProcess: { _, _, _ in
-                let process = Process()
-                process.executableURL = URL(fileURLWithPath: "/bin/sh")
-                process.arguments = ["-c", "printf new > \"$0\"", earlier.path]
-                return process
-            })
-
-        let outcome = FileConversionService.execute(action: action, input: input, binary: "/bin/sh", shell: shell)
-
-        XCTAssertEqual(outcome.kind, .success)
-        XCTAssertEqual(try String(contentsOf: earlier, encoding: .utf8), "new")
-        let leftovers = try FileManager.default.contentsOfDirectory(atPath: earlier.deletingLastPathComponent().path)
-        XCTAssertEqual(leftovers, ["notes.pdf"])
-    }
-
-    func testACancelledJobStopsItsProcessAndReportsCancelled() throws {
-        let input = try write("data", to: "Docs/report.md")
-        let action = FileConversionAction(tool: .convert, argument: "pdf", label: "PDF", outputExtension: "pdf")
-        let job = FileConversionService.ConversionJob()
-        let shell = FileConversionShell(
-            which: { _ in nil },
-            makeProcess: { _, _, _ in
-                let process = Process()
-                process.executableURL = URL(fileURLWithPath: "/bin/sleep")
-                process.arguments = ["30"]
-                return process
-            })
-        DispatchQueue.global().asyncAfter(deadline: .now() + 0.3) { job.cancel() }
-
-        let started = Date()
-        let outcome = FileConversionService.execute(action: action, input: input, binary: "/bin/sleep",
-                                                    shell: shell, job: job)
-
-        XCTAssertLessThan(Date().timeIntervalSince(started), 10)
-        XCTAssertEqual(outcome.kind, .failure)
-        XCTAssertEqual(outcome.message, "Cancelled")
+        XCTAssertEqual(outcome.message, "No good")
         XCTAssertTrue(outcome.outputs.isEmpty)
+        XCTAssertEqual(names(in: "Movies"), ["clip.mov"])
     }
 
-    func testACleanExitWithAFailedJobIsAFailureAndItsPartialFileIsDiscarded() throws {
-        // The launcher exits 0 even when its one job failed, and ffmpeg leaves
-        // what it half-wrote at the expected path.
-        let input = try write("source", to: "Movies/clip.mov")
-        let action = FileConversionAction(tool: .convert, argument: "mp3", label: "MP3", outputExtension: "mp3")
-        let earlier = try write("good mp3", to: "Movies/converted/clip.mp3")
-        let shell = FileConversionShell(
-            which: { _ in nil },
-            makeProcess: { _, _, _ in
-                let process = Process()
-                process.executableURL = URL(fileURLWithPath: "/bin/sh")
-                process.arguments = ["-c",
-                                     "printf partial > \"$0\"; printf '◇  ❌ Failed: clip.mov -> .mp3\\n■  No space left on device\\n'; exit 0",
-                                     earlier.path]
-                return process
-            })
+    func testAFailedReRunLeavesTheEarlierOutputAlone() throws {
+        let input = try write("source", to: "Docs/notes.md")
+        _ = FileConversionService.execute(action: pdf, input: input, engine: engine("good pdf"))
+        let outcome = FileConversionService.execute(action: pdf, input: input, engine: engine("half", then: POSIXError(.ENOSPC)))
+        XCTAssertEqual(outcome.message, "Not enough disk space")
+        XCTAssertEqual(content("Docs/converted/notes.pdf"), "good pdf")
+        XCTAssertEqual(names(in: "Docs/converted"), ["notes.pdf"])
+    }
 
-        let outcome = FileConversionService.execute(action: action, input: input, binary: "/bin/sh", shell: shell)
+    func testNothingToDoIsNotAFailureAndLeavesNoFile() throws {
+        let input = try write("source", to: "Docs/pic.png")
+        let action = FileConversionAction(tool: .compress, argument: "normal", label: "Normal", outputExtension: "png")
+        let outcome = FileConversionService.execute(action: action, input: input,
+                                                    engine: engine("no smaller", then: ConversionError.noChange("Already well compressed")))
+        XCTAssertEqual(outcome.kind, .noChange)
+        XCTAssertEqual(outcome.message, "Already well compressed")
+        XCTAssertEqual(names(in: "Docs"), ["pic.png"])
+    }
 
+    func testAFolderThatWasThereBeforeIsKeptEvenIfEmpty() throws {
+        let input = try write("source", to: "Docs/notes.md")
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("Docs/converted"), withIntermediateDirectories: true)
+        _ = FileConversionService.execute(action: pdf, input: input, engine: engine("half", then: ConversionError.failed("x")))
+        XCTAssertEqual(names(in: "Docs"), ["converted", "notes.md"])
+    }
+
+    func testMissingFilesFoldersAndLockedPlacesHavePlainReasons() throws {
+        let missing = root.appendingPathComponent("gone.md")
+        XCTAssertEqual(FileConversionService.execute(action: pdf, input: missing, engine: engine("x")).message, "The file is missing")
+        let folder = root.appendingPathComponent("folder.md")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        XCTAssertEqual(FileConversionService.execute(action: pdf, input: folder, engine: engine("x")).message, "Folders can't be converted")
+
+        let input = try write("source", to: "Locked/notes.md")
+        let locked = input.deletingLastPathComponent()
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: locked.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: locked.path) }
+        let outcome = FileConversionService.execute(action: pdf, input: input, engine: engine("x"))
         XCTAssertEqual(outcome.kind, .failure)
-        XCTAssertEqual(outcome.message, "No space left on device")
-        XCTAssertTrue(outcome.outputs.isEmpty)
-        XCTAssertEqual(try String(contentsOf: earlier, encoding: .utf8), "good mp3",
-                       "the earlier good result is put back, not replaced by the partial file")
+        XCTAssertTrue(outcome.message.hasPrefix("No permission"), outcome.message)
+
+        _ = try write("in the way", to: "Docs/converted")
+        let blocked = try write("source", to: "Docs/notes.md")
+        XCTAssertEqual(FileConversionService.execute(action: pdf, input: blocked, engine: engine("x")).message,
+                       "A file named “converted” is in the way of the output folder")
     }
 
-    func testACancelStopsTheToolTheLauncherSpawnedNotOnlyTheLauncher() throws {
-        // The launcher runs each tool as a child sharing its stdout. Killing
-        // the launcher alone leaves the child holding the pipe open.
+    func testWorkingFilesFromACrashAreClearedButFreshOnesAreNot() throws {
+        let input = try write("source", to: "Docs/notes.md")
+        let old = try write("half", to: "Docs/converted/.AAAA.notchflow-partial.pdf")
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -86_400)], ofItemAtPath: old.path)
+        _ = try write("busy", to: "Docs/converted/.BBBB.notchflow-partial.pdf")
+        _ = FileConversionService.execute(action: pdf, input: input, engine: engine("new"))
+        XCTAssertEqual(names(in: "Docs/converted"), [".BBBB.notchflow-partial.pdf", "notes.pdf"])
+    }
+
+    func testAJobWaitingInTheQueueIsNotStuck() throws {
+        let job = ConversionJob()
+        let later = Date().addingTimeInterval(FileConversionService.stallLimit * 10)
+        XCTAssertEqual(job.idleTime(now: later), 0)
+        try job.checkpoint()
+        XCTAssertGreaterThan(job.idleTime(now: later), FileConversionService.stallLimit)
+    }
+
+    // MARK: - Cancelling
+
+    func testACancelledRunStopsAndCleansUp() throws {
         let input = try write("data", to: "Docs/report.md")
-        let action = FileConversionAction(tool: .convert, argument: "pdf", label: "PDF", outputExtension: "pdf")
-        let job = FileConversionService.ConversionJob()
-        let shell = FileConversionShell(
-            which: { _ in nil },
-            makeProcess: { _, _, _ in
-                let process = Process()
-                process.executableURL = URL(fileURLWithPath: "/bin/sh")
-                // `; true` keeps sh from exec-ing sleep, so sleep is a child.
-                process.arguments = ["-c", "/bin/sleep 30; true"]
-                return process
-            })
-        DispatchQueue.global().asyncAfter(deadline: .now() + 0.5) { job.cancel() }
-
-        let started = Date()
-        let outcome = FileConversionService.execute(action: action, input: input, binary: "/bin/sh",
-                                                    shell: shell, job: job)
-
-        XCTAssertLessThan(Date().timeIntervalSince(started), 10, "the child must be stopped too")
+        let job = ConversionJob()
+        let outcome = FileConversionService.execute(action: pdf, input: input, job: job) { _, _, output, job in
+            try Data("half".utf8).write(to: output)
+            job.cancel()
+            try job.checkpoint()
+            return nil
+        }
         XCTAssertEqual(outcome.message, "Cancelled")
+        XCTAssertEqual(names(in: "Docs"), ["report.md"])
     }
 
-    func testDiscardingOneJobsOutputLeavesBatchSiblingsWithALongerName() throws {
-        let input = try write("a", to: "Pictures/IMG_1.png")
-        let action = FileConversionAction(tool: .image, argument: "jpeg", label: "JPEG", outputExtension: "jpeg")
-        let own = try write("partial", to: "Pictures/converted/IMG_1.jpeg")
-        let collision = try write("partial", to: "Pictures/converted/IMG_1-png.jpeg")
-        let counter = try write("partial", to: "Pictures/converted/IMG_1-2.jpeg")
-        let sibling10 = try write("done", to: "Pictures/converted/IMG_10.jpeg")
-        let sibling11 = try write("done", to: "Pictures/converted/IMG_11.jpeg")
-        let siblingSuffixed = try write("done", to: "Pictures/converted/IMG_1-edit.jpeg")
-
-        FileConversionService.discardOutputs(for: action, input: input, since: Date().addingTimeInterval(-60),
-                                             removingEmptyFolder: true)
-
-        for gone in [own, collision, counter] {
-            XCTAssertFalse(FileManager.default.fileExists(atPath: gone.path), gone.lastPathComponent)
-        }
-        for kept in [sibling10, sibling11, siblingSuffixed] {
-            XCTAssertTrue(FileManager.default.fileExists(atPath: kept.path), kept.lastPathComponent)
-        }
-    }
-
-    func testOutputNamesMatchOnlyTheStemAndTheCLIsCollisionForms() {
-        XCTAssertTrue(FileConversionService.isOutputName("IMG_1", stem: "IMG_1", sourceExtension: "png"))
-        XCTAssertTrue(FileConversionService.isOutputName("IMG_1-png", stem: "IMG_1", sourceExtension: "png"))
-        XCTAssertTrue(FileConversionService.isOutputName("IMG_1-3", stem: "IMG_1", sourceExtension: "png"))
-        XCTAssertFalse(FileConversionService.isOutputName("IMG_10", stem: "IMG_1", sourceExtension: "png"))
-        XCTAssertFalse(FileConversionService.isOutputName("IMG_1-", stem: "IMG_1", sourceExtension: "png"))
-        XCTAssertFalse(FileConversionService.isOutputName("IMG_1-final", stem: "IMG_1", sourceExtension: "png"))
-    }
-
-    func testACancelBeforeTheSpawnIsHonoured() throws {
-        let job = FileConversionService.ConversionJob()
+    func testACancelBeforeTheStartMeansNoWorkAtAll() throws {
+        let input = try write("data", to: "Docs/report.md")
+        let job = ConversionJob()
         job.cancel()
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/bin/sleep")
-        process.arguments = ["30"]
-        try process.run()
-        job.attach(process)
-        process.waitUntilExit()
-        XCTAssertTrue(job.isCancelled)
-        XCTAssertEqual(process.terminationReason, .uncaughtSignal)
+        let outcome = FileConversionService.execute(action: pdf, input: input, job: job) { _, _, _, _ in
+            XCTFail("the engine must not run")
+            return nil
+        }
+        XCTAssertEqual(outcome.message, "Cancelled")
+        XCTAssertEqual(names(in: "Docs"), ["report.md"])
+    }
+
+    func testCancelHandlersRunOnceAndOnlyWhileRegistered() {
+        let job = ConversionJob()
+        let calls = ResultBox()
+        job.onCancel({ calls.add(["early"]) }) {}
+        job.onCancel({ calls.add(["during"]) }) { job.cancel(); job.cancel() }
+        job.onCancel({ calls.add(["after"]) }) {}
+        XCTAssertEqual(calls.names, ["during", "after"], "a late handler hears of a cancel it missed")
+    }
+
+    func testProgressOnlyMovesForwardInWholePercents() {
+        let seen = ResultBox()
+        let job = ConversionJob { seen.add([String(Int(($0 * 100).rounded()))]) }
+        for value in [0, 0.001, 0.01, 0.0149, 0.5, 0.3, .nan, 1, 2] { job.report(value) }
+        XCTAssertEqual(seen.names, ["0", "1", "50", "99"])
+    }
+
+    // MARK: - The service the tray talks to
+
+    @MainActor
+    func testARowReportsProgressThenItsResultAndRunsOneJobAtATime() async throws {
+        let input = try write("source", to: "Docs/notes.md")
+        let gate = DispatchSemaphore(value: 0)
+        let service = FileConversionService { _, _, output, job in
+            job.report(0.4)
+            gate.wait()
+            try Data("new".utf8).write(to: output)
+            return nil
+        }
+        var finished: [URL] = []
+        service.run(pdf, on: input, key: "row") { finished += $0 }
+        service.run(pdf, on: input, key: "row") { _ in XCTFail("a second job on a busy row") }
+        XCTAssertTrue(service.isRunning(key: "row"))
+        try await wait { service.progress["row"] == 0.4 }
+        gate.signal()
+        try await wait { service.outcomes["row"] != nil }
+        XCTAssertEqual(service.outcomes["row"]?.kind, .success)
+        XCTAssertEqual(finished.map(\.lastPathComponent), ["notes.pdf"])
+        XCTAssertFalse(service.isRunning(key: "row"))
+        XCTAssertNil(service.progress["row"])
+    }
+
+    @MainActor
+    func testARemovedRowsJobStopsAndItsResultNeverReachesTheTray() async throws {
+        let input = try write("source", to: "Docs/notes.md")
+        let service = FileConversionService { _, _, output, job in
+            try Data("half".utf8).write(to: output)
+            while true { try job.checkpoint(); usleep(1000) }
+        }
+        service.run(pdf, on: input, key: "row") { _ in XCTFail("the row is gone") }
+        try await wait { self.names(in: "Docs").contains("converted") }
+        service.cancel(key: "row")
+        try await wait { !service.isRunning(key: "row") }
+        XCTAssertNil(service.outcomes["row"])
+        XCTAssertEqual(names(in: "Docs"), ["notes.md"])
+    }
+
+    @MainActor
+    func testAStuckJobIsGivenUpOnAndABusyOneIsNot() async throws {
+        let input = try write("source", to: "Docs/notes.md")
+        let gate = DispatchSemaphore(value: 0)
+        let started = ResultBox()
+        let service = FileConversionService { _, _, _, _ in started.add(["yes"]); gate.wait(); return nil }
+        service.run(pdf, on: input, key: "row")
+        try await wait { !started.names.isEmpty }
+        service.giveUpOnStalledJobs(now: Date().addingTimeInterval(FileConversionService.stallLimit - 5))
+        XCTAssertTrue(service.isRunning(key: "row"))
+        service.giveUpOnStalledJobs(now: Date().addingTimeInterval(FileConversionService.stallLimit + 5))
+        XCTAssertFalse(service.isRunning(key: "row"))
+        XCTAssertEqual(service.outcomes["row"]?.kind, .failure)
+        gate.signal()
+    }
+
+    @MainActor
+    private func wait(_ condition: @MainActor () -> Bool, file: StaticString = #filePath, line: UInt = #line) async throws {
+        for _ in 0..<500 {
+            if condition() { return }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTFail("timed out", file: file, line: line)
     }
 }
 
-private final class SpawnLog: @unchecked Sendable {
+final class ResultBox: @unchecked Sendable {
     private let lock = NSLock()
-    private var recorded: [String] = []
-    var paths: [String] { lock.lock(); defer { lock.unlock() }; return recorded }
-    func record(_ path: String) { lock.lock(); recorded.append(path); lock.unlock() }
+    private var stored: [String] = []
+    var names: [String] { lock.withLock { stored } }
+    func add(_ names: [String]) { lock.withLock { stored += names } }
 }

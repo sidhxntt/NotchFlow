@@ -253,6 +253,160 @@
 		D1F81D3F16E26E4C8151C1B3 /* SecurePromptGuard.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1C8FE7405E97BE6F0EA21A61 /* SecurePromptGuard.swift */; };
 		BAE5ECE55F357D5D97710A9E /* SecurePromptPolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7BCDD3C9579DCC8AE7574E13 /* SecurePromptPolicy.swift */; };
 		C06320692CB77D07C19BFD77 /* FileDragProximityMonitor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A937B1FC3A990D2FD958046 /* FileDragProximityMonitor.swift */; };
+		C0DEC0CFA7217AE2F747B837 /* AudioConverter.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC003B3E8CB2ED72084D6 /* AudioConverter.swift */; };
+		C0DEC0171093711D4E956D5B /* BackgroundRemover.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC0D3BD041F8092F478DE /* BackgroundRemover.swift */; };
+		C0DEC076F182DF85FCE472DF /* ColourPalette.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC0CE3E011D8923CA7124 /* ColourPalette.swift */; };
+		C0DEC025D0B331D90D2D5810 /* ConversionCatalog.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC04F536A573A334CAEB4 /* ConversionCatalog.swift */; };
+		C0DEC04A87FB7BD148309C93 /* ConversionEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC001C3263001EFFA33DB /* ConversionEngine.swift */; };
+		C0DEC0B05A0229E659AA7C58 /* ConversionJob.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC0821301708831892FEC /* ConversionJob.swift */; };
+		C0DEC0526C47091AC4405792 /* ConversionOutput.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC066795F8B478054A87F /* ConversionOutput.swift */; };
+		C0DEC03B5623720C29A5B42D /* DataConverter.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC05CB8FFD070087921D9 /* DataConverter.swift */; };
+		C0DEC0D381AF9990FD602B18 /* DataValue.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC09621555E7270FFFE1E /* DataValue.swift */; };
+		C0DEC055920E5F3025D3525C /* Deflate.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC0061FB51204838B82A2 /* Deflate.swift */; };
+		C0DEC0484518F225C9228FCF /* DemuxedMovie.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC0E187F26494CE0D5756 /* DemuxedMovie.swift */; };
+		C0DEC0644AC9F8C172FFFBA5 /* DocumentConverter.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC0FE9E940C233B17060C /* DocumentConverter.swift */; };
+		C0DEC07DEEDCF0CF43293617 /* DocumentModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC00ABD26FF1872CC9875 /* DocumentModel.swift */; };
+		C0DEC05C2F1B8AD9809DD382 /* DocumentWriters.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC08080DF83C309014FA6 /* DocumentWriters.swift */; };
+		C0DEC0287BE487D788C28283 /* GIFConverter.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC0A06B48B7C7ADEF88C4 /* GIFConverter.swift */; };
+		C0DEC0BE4F443CFD96379FC0 /* HTMLReader.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC01CE3089385669E29A3 /* HTMLReader.swift */; };
+		C0DEC0AED6D80CF0BE5A047D /* ImageConverter.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC0DEB13863B74E4DE299 /* ImageConverter.swift */; };
+		C0DEC03C27D2B7A60DE79910 /* ImageDecoding.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC0FAFB667E954E65AB50 /* ImageDecoding.swift */; };
+		C0DEC0B22602D1CBDB22CB35 /* LegacyDemuxers.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC0598ABF5E72EE0D21AF /* LegacyDemuxers.swift */; };
+		C0DEC097EE9C8CD701DD82A2 /* MP3Encoder.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC071290FDA7CED33488F /* MP3Encoder.swift */; };
+		C0DEC0761946AF9FA3F7F2D1 /* MP3Tables.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC0D8C03D9AF9AFCC47AF /* MP3Tables.swift */; };
+		C0DEC031648C7E4D49ACBB83 /* MatroskaDemuxer.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC0E8131E6DE2C24305F1 /* MatroskaDemuxer.swift */; };
+		C0DEC01350C1C9CEC9087FBC /* MediaInput.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC0A14C63808C7A4C4E21 /* MediaInput.swift */; };
+		C0DEC061C07AEE89DD37E3DB /* MediaTranscoder.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC025F41E7B7526343145 /* MediaTranscoder.swift */; };
+		C0DEC04EF6FE4531ABB2FB60 /* MovieRepacker.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC0AD018DCCC2C6725C60 /* MovieRepacker.swift */; };
+		C0DEC091F14C7692E6C3EBEA /* PCMSource.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC0E1F1305F6E1B9190B0 /* PCMSource.swift */; };
+		C0DEC077A95ACD89497CB4E0 /* PDFRenderer.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC0037E96DB2EF376DFD9 /* PDFRenderer.swift */; };
+		C0DEC0FAC6BF8352F0766DCD /* PNGCompressor.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC0F47369207D40648BE3 /* PNGCompressor.swift */; };
+		C0DEC034E9A17202AFA2FFE8 /* VideoFrames.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC0587651BF81B5812F19 /* VideoFrames.swift */; };
+		C0DEC09BEF0BC5332A494AB0 /* WebPEncoder.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC08F94848E1BA6827C89 /* WebPEncoder.swift */; };
+		C0DEC01F538114C5B5AB28C3 /* WordReader.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC0C6516D732D6662A125 /* WordReader.swift */; };
+		C0DEC041A1FE6455D4827F81 /* WordWriter.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC0E2D4B199056C8A0871 /* WordWriter.swift */; };
+		C0DEC00D974381731161EFC6 /* ZipArchive.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC04F06D1FC9C6A21021F /* ZipArchive.swift */; };
+		C0DEC058F89B60B8DC23F595 /* autolink.c in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC0E90339D7397511660F /* autolink.c */; settings = {COMPILER_FLAGS = "-w -O2"; }; };
+		C0DEC0B6543C56413FF2839C /* core-extensions.c in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC0A44FF9F7657660450B /* core-extensions.c */; settings = {COMPILER_FLAGS = "-w -O2"; }; };
+		C0DEC06B0C99FCE0E48B027E /* ext_scanners.c in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC0DAF2F43DB52C9CF12B /* ext_scanners.c */; settings = {COMPILER_FLAGS = "-w -O2"; }; };
+		C0DEC0010AAC3E714AA8A35B /* strikethrough.c in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC0ACF76401ADAEB7C927 /* strikethrough.c */; settings = {COMPILER_FLAGS = "-w -O2"; }; };
+		C0DEC058F8045A3377610B3E /* table.c in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC00DAA7B77DFA25C9F3A /* table.c */; settings = {COMPILER_FLAGS = "-w -O2"; }; };
+		C0DEC0BB9D205F1DF4863491 /* tagfilter.c in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC007FCAC548C5D3F56E2 /* tagfilter.c */; settings = {COMPILER_FLAGS = "-w -O2"; }; };
+		C0DEC07D343CD9ECF369B9C8 /* tasklist.c in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC08223517099A997BAD5 /* tasklist.c */; settings = {COMPILER_FLAGS = "-w -O2"; }; };
+		C0DEC0A9D1EDBAEAB3895507 /* arena.c in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC00EC77F662591494BC3 /* arena.c */; settings = {COMPILER_FLAGS = "-w -O2"; }; };
+		C0DEC0F4F2166EE375FA2478 /* blocks.c in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC074196C59BEEBADB286 /* blocks.c */; settings = {COMPILER_FLAGS = "-w -O2"; }; };
+		C0DEC00550D3A736F81C767B /* buffer.c in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC08AB4DAAAF70337673C /* buffer.c */; settings = {COMPILER_FLAGS = "-w -O2"; }; };
+		C0DEC08590A130DAE83C1511 /* cmark.c in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC0857A23105E8230E124 /* cmark.c */; settings = {COMPILER_FLAGS = "-w -O2"; }; };
+		C0DEC0631532D4082E0831DD /* cmark_ctype.c in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC011935F82F2544D1348 /* cmark_ctype.c */; settings = {COMPILER_FLAGS = "-w -O2"; }; };
+		C0DEC07306879C120643EAFB /* footnotes.c in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC0F7017670B9D6D49258 /* footnotes.c */; settings = {COMPILER_FLAGS = "-w -O2"; }; };
+		C0DEC09411AD5B40853054DC /* houdini_href_e.c in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC0A8DB19AA5074688AE9 /* houdini_href_e.c */; settings = {COMPILER_FLAGS = "-w -O2"; }; };
+		C0DEC0FB491D7ABA54912BCC /* houdini_html_e.c in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC0D820ED1E54554F9C7D /* houdini_html_e.c */; settings = {COMPILER_FLAGS = "-w -O2"; }; };
+		C0DEC0F69509C7248243FE05 /* houdini_html_u.c in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC0633ABBDAB5E57AEC2C /* houdini_html_u.c */; settings = {COMPILER_FLAGS = "-w -O2"; }; };
+		C0DEC05410976A4592740240 /* html.c in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC0B025E60FADFF182C32 /* html.c */; settings = {COMPILER_FLAGS = "-w -O2"; }; };
+		C0DEC01CCDFB9BE79CAA0537 /* inlines.c in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC01D73417ED15B2A9B88 /* inlines.c */; settings = {COMPILER_FLAGS = "-w -O2"; }; };
+		C0DEC042ED40978054266833 /* iterator.c in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC049F760A4EF5E775317 /* iterator.c */; settings = {COMPILER_FLAGS = "-w -O2"; }; };
+		C0DEC0101E9215E9391BFA97 /* linked_list.c in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC024BEB6B65A29727A27 /* linked_list.c */; settings = {COMPILER_FLAGS = "-w -O2"; }; };
+		C0DEC07611F93E1008CC0F28 /* map.c in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC0472F178C897091690C /* map.c */; settings = {COMPILER_FLAGS = "-w -O2"; }; };
+		C0DEC075F4ED76F1722AEAAC /* node.c in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC077B31A65EB2A333BD2 /* node.c */; settings = {COMPILER_FLAGS = "-w -O2"; }; };
+		C0DEC01B48901326AA4DF59B /* plugin.c in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC0BEA923697DC96BB188 /* plugin.c */; settings = {COMPILER_FLAGS = "-w -O2"; }; };
+		C0DEC0E766A28A0B646DFB4A /* references.c in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC099F6BD39EC1407D7F1 /* references.c */; settings = {COMPILER_FLAGS = "-w -O2"; }; };
+		C0DEC0A6B6EBE6262590D16E /* registry.c in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC07166F9CFAB214642F0 /* registry.c */; settings = {COMPILER_FLAGS = "-w -O2"; }; };
+		C0DEC083406BB25325702114 /* render.c in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC024C504C8223B8D5F42 /* render.c */; settings = {COMPILER_FLAGS = "-w -O2"; }; };
+		C0DEC0F4252FED9743C8AB28 /* scanners.c in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC0260F4C6D68E171998E /* scanners.c */; settings = {COMPILER_FLAGS = "-w -O2"; }; };
+		C0DEC076E824A65747B05BA9 /* syntax_extension.c in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC024A08C3B14D5331B09 /* syntax_extension.c */; settings = {COMPILER_FLAGS = "-w -O2"; }; };
+		C0DEC076B1885DCDF8109BE7 /* utf8.c in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC0A811B55A6B066A0546 /* utf8.c */; settings = {COMPILER_FLAGS = "-w -O2"; }; };
+		C0DEC01AE30D68217235E350 /* sharpyuv.c in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC026CC47B2720295A1AA /* sharpyuv.c */; settings = {COMPILER_FLAGS = "-w -O2"; }; };
+		C0DEC0B402C0F85C743BC99F /* sharpyuv_cpu.c in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC0549DE1C3F503C4CE3F /* sharpyuv_cpu.c */; settings = {COMPILER_FLAGS = "-w -O2"; }; };
+		C0DEC0BF826123F8FF6E4DC0 /* sharpyuv_csp.c in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC092FD13CEAD4D68D8E5 /* sharpyuv_csp.c */; settings = {COMPILER_FLAGS = "-w -O2"; }; };
+		C0DEC050648F86C998C310BF /* sharpyuv_dsp.c in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC0421087AB6A8627B120 /* sharpyuv_dsp.c */; settings = {COMPILER_FLAGS = "-w -O2"; }; };
+		C0DEC09A1A7FB39939A7873B /* sharpyuv_gamma.c in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC078B2F7A3B40ECD97F6 /* sharpyuv_gamma.c */; settings = {COMPILER_FLAGS = "-w -O2"; }; };
+		C0DEC0CEF86781A221AA845D /* sharpyuv_neon.c in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC09967AD2B96047590D7 /* sharpyuv_neon.c */; settings = {COMPILER_FLAGS = "-w -O2"; }; };
+		C0DEC0CB4E9E4782E9C605A5 /* sharpyuv_sse2.c in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC0A744FD7C4E7008EB49 /* sharpyuv_sse2.c */; settings = {COMPILER_FLAGS = "-w -O2"; }; };
+		C0DEC08FC30C7170B8E02F34 /* alpha_processing.c in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC040AACA57D1AADE8A5D /* alpha_processing.c */; settings = {COMPILER_FLAGS = "-w -O2"; }; };
+		C0DEC0BC87EC1D63DD948215 /* alpha_processing_neon.c in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC0441C1DF0129D426611 /* alpha_processing_neon.c */; settings = {COMPILER_FLAGS = "-w -O2"; }; };
+		C0DEC085353323EB020565DF /* alpha_processing_sse2.c in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC0F3F510DAE42708BA37 /* alpha_processing_sse2.c */; settings = {COMPILER_FLAGS = "-w -O2"; }; };
+		C0DEC02CF996018634476734 /* alpha_processing_sse41.c in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC007904682E5C995057E /* alpha_processing_sse41.c */; settings = {COMPILER_FLAGS = "-w -O2"; }; };
+		C0DEC01778A47F420B695161 /* cost.c in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC0F0527658ED81C10D11 /* cost.c */; settings = {COMPILER_FLAGS = "-w -O2"; }; };
+		C0DEC0DA935E7A0CBF9C2F76 /* cost_neon.c in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC027ECD49BBBBB89BD69 /* cost_neon.c */; settings = {COMPILER_FLAGS = "-w -O2"; }; };
+		C0DEC0F96C4D011487779850 /* cost_sse2.c in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC0482E4FB8632BD10463 /* cost_sse2.c */; settings = {COMPILER_FLAGS = "-w -O2"; }; };
+		C0DEC09F348D16173EF158A5 /* cpu.c in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC0B7CD4E8446ED121DE6 /* cpu.c */; settings = {COMPILER_FLAGS = "-w -O2"; }; };
+		C0DEC0368FCE243C27568681 /* dec.c in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC082F2A23E68A4D2CDF3 /* dec.c */; settings = {COMPILER_FLAGS = "-w -O2"; }; };
+		C0DEC0A9C2B41D2EA599D555 /* dec_clip_tables.c in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC038A416B84658A24118 /* dec_clip_tables.c */; settings = {COMPILER_FLAGS = "-w -O2"; }; };
+		C0DEC058DC01F70BBD2E0B8B /* dec_neon.c in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC0EE2FA9CEAF9A276510 /* dec_neon.c */; settings = {COMPILER_FLAGS = "-w -O2"; }; };
+		C0DEC08294F966CDD4149F96 /* dec_sse2.c in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC0167C699973B302DDE1 /* dec_sse2.c */; settings = {COMPILER_FLAGS = "-w -O2"; }; };
+		C0DEC09703FC07E54DA9BFD5 /* dec_sse41.c in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC000132075DA7B483291 /* dec_sse41.c */; settings = {COMPILER_FLAGS = "-w -O2"; }; };
+		C0DEC0D9A246FA49128CF779 /* enc.c in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC009D0BBBC695FA8B315 /* enc.c */; settings = {COMPILER_FLAGS = "-w -O2"; }; };
+		C0DEC0D2F519CFEAD9C00994 /* enc_neon.c in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC05FB310B81AF589ABE1 /* enc_neon.c */; settings = {COMPILER_FLAGS = "-w -O2"; }; };
+		C0DEC085A2E8E92980D780E8 /* enc_sse2.c in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC0E1F3B4CDDFBDF1A3D8 /* enc_sse2.c */; settings = {COMPILER_FLAGS = "-w -O2"; }; };
+		C0DEC0D404EA4138E1616392 /* enc_sse41.c in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC0F6AF15EDC9C5B4398D /* enc_sse41.c */; settings = {COMPILER_FLAGS = "-w -O2"; }; };
+		C0DEC0DE21B06405E7E4BC04 /* filters.c in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC08999184370994B8845 /* filters.c */; settings = {COMPILER_FLAGS = "-w -O2"; }; };
+		C0DEC0B32A1F2364FC5AB875 /* filters_neon.c in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC0759A69E3008C9F4BC6 /* filters_neon.c */; settings = {COMPILER_FLAGS = "-w -O2"; }; };
+		C0DEC0F18EDB4F8CC431FCDA /* filters_sse2.c in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC08BFAC4D05FAFB8376B /* filters_sse2.c */; settings = {COMPILER_FLAGS = "-w -O2"; }; };
+		C0DEC044C18B941B73D27DB0 /* lossless.c in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC093ECB6D604CE30C23D /* lossless.c */; settings = {COMPILER_FLAGS = "-w -O2"; }; };
+		C0DEC045F93B3DF6329FE55F /* lossless_avx2.c in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC07AF9577A8983C25713 /* lossless_avx2.c */; settings = {COMPILER_FLAGS = "-w -O2"; }; };
+		C0DEC013DC6A12310760CAF3 /* lossless_enc.c in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC0F18D8B1D75AD3C02E0 /* lossless_enc.c */; settings = {COMPILER_FLAGS = "-w -O2"; }; };
+		C0DEC0C3E6B5373435FE0BEC /* lossless_enc_avx2.c in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC03C8A1FD2BAF7F75959 /* lossless_enc_avx2.c */; settings = {COMPILER_FLAGS = "-w -O2"; }; };
+		C0DEC00810A74F34F1350C33 /* lossless_enc_neon.c in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC04C17F42F95440B2D84 /* lossless_enc_neon.c */; settings = {COMPILER_FLAGS = "-w -O2"; }; };
+		C0DEC01E25F47F1774E4154E /* lossless_enc_sse2.c in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC04D9EDED573D7550A55 /* lossless_enc_sse2.c */; settings = {COMPILER_FLAGS = "-w -O2"; }; };
+		C0DEC07996E56BFEEA5AA005 /* lossless_enc_sse41.c in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC016B3A09584D293EDAD /* lossless_enc_sse41.c */; settings = {COMPILER_FLAGS = "-w -O2"; }; };
+		C0DEC0D1F306F7BA45F17034 /* lossless_neon.c in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC0A4A56E3CC0A9538139 /* lossless_neon.c */; settings = {COMPILER_FLAGS = "-w -O2"; }; };
+		C0DEC08972ADE9C1B28E36E4 /* lossless_sse2.c in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC06DA6A324F1F8CC4DC3 /* lossless_sse2.c */; settings = {COMPILER_FLAGS = "-w -O2"; }; };
+		C0DEC0FC385C86DB891C1ED8 /* lossless_sse41.c in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC0B928C0D3756E47B5E2 /* lossless_sse41.c */; settings = {COMPILER_FLAGS = "-w -O2"; }; };
+		C0DEC0EADD3CB6EB5BAABB9F /* rescaler.c in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC0C3A09913B2D74D1997 /* rescaler.c */; settings = {COMPILER_FLAGS = "-w -O2"; }; };
+		C0DEC0B9FAD84F5F39B1D3F7 /* rescaler_neon.c in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC09E792C13000240E9A2 /* rescaler_neon.c */; settings = {COMPILER_FLAGS = "-w -O2"; }; };
+		C0DEC0C46BE4ED9A6CAFC38F /* rescaler_sse2.c in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC035A73A13E656F288E6 /* rescaler_sse2.c */; settings = {COMPILER_FLAGS = "-w -O2"; }; };
+		C0DEC0FC3B7835B9A79B5409 /* ssim.c in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC02F78DF52CB7D5DDA70 /* ssim.c */; settings = {COMPILER_FLAGS = "-w -O2"; }; };
+		C0DEC0C4EB94C0C5FDE6C99D /* ssim_sse2.c in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC03B7D5E1BE35E5F7026 /* ssim_sse2.c */; settings = {COMPILER_FLAGS = "-w -O2"; }; };
+		C0DEC0CF79A8B1D7125FF5EE /* upsampling.c in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC0FACD729B91114427F4 /* upsampling.c */; settings = {COMPILER_FLAGS = "-w -O2"; }; };
+		C0DEC018DF7C41843E7404B3 /* upsampling_neon.c in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC02578CB05ECBDA6C9F5 /* upsampling_neon.c */; settings = {COMPILER_FLAGS = "-w -O2"; }; };
+		C0DEC03B894A680359E88743 /* upsampling_sse2.c in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC0067E7E8F54592AD31E /* upsampling_sse2.c */; settings = {COMPILER_FLAGS = "-w -O2"; }; };
+		C0DEC0933BCDDA8D890C7B43 /* upsampling_sse41.c in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC031393A25A796E82B8C /* upsampling_sse41.c */; settings = {COMPILER_FLAGS = "-w -O2"; }; };
+		C0DEC0DDD114422E16FDB417 /* yuv.c in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC078EBE21B3925524D7C /* yuv.c */; settings = {COMPILER_FLAGS = "-w -O2"; }; };
+		C0DEC0D3C27F7ABAD8197777 /* yuv_neon.c in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC02C52E1BA3B3B17C514 /* yuv_neon.c */; settings = {COMPILER_FLAGS = "-w -O2"; }; };
+		C0DEC02055C33092192A1861 /* yuv_sse2.c in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC02B199D1CD8C957598B /* yuv_sse2.c */; settings = {COMPILER_FLAGS = "-w -O2"; }; };
+		C0DEC05FCC25ACB7CCBC38C8 /* yuv_sse41.c in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC0E0C794858F42BC12F6 /* yuv_sse41.c */; settings = {COMPILER_FLAGS = "-w -O2"; }; };
+		C0DEC0BA28CEE3FA8886FE17 /* alpha_enc.c in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC0AFDA84ECCD58B323FD /* alpha_enc.c */; settings = {COMPILER_FLAGS = "-w -O2"; }; };
+		C0DEC00D05D46F0348166B7D /* analysis_enc.c in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC04CE136C63499439AA8 /* analysis_enc.c */; settings = {COMPILER_FLAGS = "-w -O2"; }; };
+		C0DEC03726777A7B1BC5B6B9 /* backward_references_cost_enc.c in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC050FD0F6D113C3FB1E8 /* backward_references_cost_enc.c */; settings = {COMPILER_FLAGS = "-w -O2"; }; };
+		C0DEC09F9E10B2AE85BD206A /* backward_references_enc.c in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC092429160EA2990B6E0 /* backward_references_enc.c */; settings = {COMPILER_FLAGS = "-w -O2"; }; };
+		C0DEC0AA980224A81F61893E /* config_enc.c in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC02F8D933D5DD9743349 /* config_enc.c */; settings = {COMPILER_FLAGS = "-w -O2"; }; };
+		C0DEC0B9F0BA9CB91C9AF3CF /* cost_enc.c in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC044E325C98BB128BD46 /* cost_enc.c */; settings = {COMPILER_FLAGS = "-w -O2"; }; };
+		C0DEC0B7DF5C08F5E42D8D64 /* filter_enc.c in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC0C75D33F380A6738262 /* filter_enc.c */; settings = {COMPILER_FLAGS = "-w -O2"; }; };
+		C0DEC0CA1E28FD6A99018108 /* frame_enc.c in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC0EF0D1803425207B37E /* frame_enc.c */; settings = {COMPILER_FLAGS = "-w -O2"; }; };
+		C0DEC07C84E71E1794406C5A /* histogram_enc.c in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC006C11135C8BBE32F64 /* histogram_enc.c */; settings = {COMPILER_FLAGS = "-w -O2"; }; };
+		C0DEC0CDC49779BA212710C4 /* iterator_enc.c in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC07AA0A25C32A3629E1A /* iterator_enc.c */; settings = {COMPILER_FLAGS = "-w -O2"; }; };
+		C0DEC04CA2DAAAB14C6437A9 /* near_lossless_enc.c in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC0DC093F31DCE47C5D44 /* near_lossless_enc.c */; settings = {COMPILER_FLAGS = "-w -O2"; }; };
+		C0DEC00286C9EAA55A00EF3E /* picture_csp_enc.c in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC001AA1A03A7A31294A3 /* picture_csp_enc.c */; settings = {COMPILER_FLAGS = "-w -O2"; }; };
+		C0DEC075480438C626F65CD5 /* picture_enc.c in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC0BE9DCE5F60D9A3950D /* picture_enc.c */; settings = {COMPILER_FLAGS = "-w -O2"; }; };
+		C0DEC098392B45F57A813A70 /* picture_psnr_enc.c in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC081B3F8B59CDD4E40E5 /* picture_psnr_enc.c */; settings = {COMPILER_FLAGS = "-w -O2"; }; };
+		C0DEC0CEC002AB4E5D070599 /* picture_rescale_enc.c in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC0D9572C7C1C67A8C1D4 /* picture_rescale_enc.c */; settings = {COMPILER_FLAGS = "-w -O2"; }; };
+		C0DEC06FE7BFD36AA7901B96 /* picture_tools_enc.c in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC0176B25FF8072F6C765 /* picture_tools_enc.c */; settings = {COMPILER_FLAGS = "-w -O2"; }; };
+		C0DEC0FC2A84F1B789E550D6 /* predictor_enc.c in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC096732E27C502666A5D /* predictor_enc.c */; settings = {COMPILER_FLAGS = "-w -O2"; }; };
+		C0DEC0DB072FB1B2A8BAB262 /* quant_enc.c in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC082CC29159285386D1C /* quant_enc.c */; settings = {COMPILER_FLAGS = "-w -O2"; }; };
+		C0DEC0898C0A9606E25B7C53 /* syntax_enc.c in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC004CF7BF72508AE69F0 /* syntax_enc.c */; settings = {COMPILER_FLAGS = "-w -O2"; }; };
+		C0DEC042A2CE95B065266217 /* token_enc.c in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC0BDD1891A7D16340E8D /* token_enc.c */; settings = {COMPILER_FLAGS = "-w -O2"; }; };
+		C0DEC0C2520A791E587618AC /* tree_enc.c in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC0C48D1BB7E431763951 /* tree_enc.c */; settings = {COMPILER_FLAGS = "-w -O2"; }; };
+		C0DEC03969E134205E2850C8 /* vp8l_enc.c in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC0860BA4198666537666 /* vp8l_enc.c */; settings = {COMPILER_FLAGS = "-w -O2"; }; };
+		C0DEC063643875B22AB492EC /* webp_enc.c in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC05B7EAF1490A78A523F /* webp_enc.c */; settings = {COMPILER_FLAGS = "-w -O2"; }; };
+		C0DEC0B4373789ABF2CB9962 /* bit_reader_utils.c in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC059E3609CB26DF26201 /* bit_reader_utils.c */; settings = {COMPILER_FLAGS = "-w -O2"; }; };
+		C0DEC0A2C56BC0EEE1AEB9B1 /* bit_writer_utils.c in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC046B3E419F2F7F5B7AD /* bit_writer_utils.c */; settings = {COMPILER_FLAGS = "-w -O2"; }; };
+		C0DEC0211FF87EF67CDBCB34 /* color_cache_utils.c in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC0451628B8FBCDDFFC48 /* color_cache_utils.c */; settings = {COMPILER_FLAGS = "-w -O2"; }; };
+		C0DEC09C8A6D7F4E3E6231EC /* filters_utils.c in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC025BEB1295BCC60EFCB /* filters_utils.c */; settings = {COMPILER_FLAGS = "-w -O2"; }; };
+		C0DEC020A5407E0D1CD5F9A4 /* huffman_encode_utils.c in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC0013F7DA36E143D8237 /* huffman_encode_utils.c */; settings = {COMPILER_FLAGS = "-w -O2"; }; };
+		C0DEC01CA3F3034F43F02694 /* huffman_utils.c in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC04E9CA25BA172B938C2 /* huffman_utils.c */; settings = {COMPILER_FLAGS = "-w -O2"; }; };
+		C0DEC02447B7CA341C7CAFE1 /* palette.c in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC0D2D7BFE916869DCC54 /* palette.c */; settings = {COMPILER_FLAGS = "-w -O2"; }; };
+		C0DEC06FBEC8C75140CE8454 /* quant_levels_dec_utils.c in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC08C29580F769205DD2B /* quant_levels_dec_utils.c */; settings = {COMPILER_FLAGS = "-w -O2"; }; };
+		C0DEC09D228FF6AE42FD407E /* quant_levels_utils.c in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC03576D0F64194C9B3CB /* quant_levels_utils.c */; settings = {COMPILER_FLAGS = "-w -O2"; }; };
+		C0DEC04CB925052E158D6056 /* random_utils.c in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC06D6B88D77D87CB75B8 /* random_utils.c */; settings = {COMPILER_FLAGS = "-w -O2"; }; };
+		C0DEC0EECEB8E6F2706904C9 /* rescaler_utils.c in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC0E62E86EBF7639F9CB4 /* rescaler_utils.c */; settings = {COMPILER_FLAGS = "-w -O2"; }; };
+		C0DEC03B58A70C5270D9546E /* thread_utils.c in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC07C0CF42F10E118D950 /* thread_utils.c */; settings = {COMPILER_FLAGS = "-w -O2"; }; };
+		C0DEC0E89B041445B0A9F0C3 /* utils.c in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC027AAB6E4ABB374E696 /* utils.c */; settings = {COMPILER_FLAGS = "-w -O2"; }; };
+		C0DEC0D3DF066715F5828DC0 /* api.c in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC096B57E748F0F89A2FF /* api.c */; settings = {COMPILER_FLAGS = "-w -O2"; }; };
+		C0DEC020AA01781413200BEB /* parser.c in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC08719B7ACE4CDB2A369 /* parser.c */; settings = {COMPILER_FLAGS = "-w -O2"; }; };
+		C0DEC0E09AA83FF94F90BB18 /* reader.c in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC01249258308A6859537 /* reader.c */; settings = {COMPILER_FLAGS = "-w -O2"; }; };
+		C0DEC0F57B1F4B5314CD71F6 /* scanner.c in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC02FA1DE8862D0AB0BCD /* scanner.c */; settings = {COMPILER_FLAGS = "-w -O2"; }; };
+		C0DEC04ECABD4D202C561C5E /* notch_markdown.c in Sources */ = {isa = PBXBuildFile; fileRef = C0DEC0B47CCA8B05CBF17D53 /* notch_markdown.c */; settings = {COMPILER_FLAGS = "-w -O2"; }; };
+		C0DEC087C548F1D2BE62B8A1 /* THIRD_PARTY_NOTICES.md in Resources */ = {isa = PBXBuildFile; fileRef = C0DEC0093DE934AC18947F0E /* THIRD_PARTY_NOTICES.md */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -504,6 +658,160 @@
 		1C8FE7405E97BE6F0EA21A61 /* SecurePromptGuard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SecurePromptGuard.swift; sourceTree = "<group>"; };
 		7BCDD3C9579DCC8AE7574E13 /* SecurePromptPolicy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Capabilities/SecurePromptPolicy.swift; sourceTree = "<group>"; };
 		1A937B1FC3A990D2FD958046 /* FileDragProximityMonitor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FileDragProximityMonitor.swift; sourceTree = "<group>"; };
+		C0DEC003B3E8CB2ED72084D6 /* AudioConverter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Capabilities/Conversion/AudioConverter.swift; sourceTree = "<group>"; };
+		C0DEC0D3BD041F8092F478DE /* BackgroundRemover.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Capabilities/Conversion/BackgroundRemover.swift; sourceTree = "<group>"; };
+		C0DEC0CE3E011D8923CA7124 /* ColourPalette.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Capabilities/Conversion/ColourPalette.swift; sourceTree = "<group>"; };
+		C0DEC04F536A573A334CAEB4 /* ConversionCatalog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Capabilities/Conversion/ConversionCatalog.swift; sourceTree = "<group>"; };
+		C0DEC001C3263001EFFA33DB /* ConversionEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Capabilities/Conversion/ConversionEngine.swift; sourceTree = "<group>"; };
+		C0DEC0821301708831892FEC /* ConversionJob.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Capabilities/Conversion/ConversionJob.swift; sourceTree = "<group>"; };
+		C0DEC066795F8B478054A87F /* ConversionOutput.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Capabilities/Conversion/ConversionOutput.swift; sourceTree = "<group>"; };
+		C0DEC05CB8FFD070087921D9 /* DataConverter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Capabilities/Conversion/DataConverter.swift; sourceTree = "<group>"; };
+		C0DEC09621555E7270FFFE1E /* DataValue.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Capabilities/Conversion/DataValue.swift; sourceTree = "<group>"; };
+		C0DEC0061FB51204838B82A2 /* Deflate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Capabilities/Conversion/Deflate.swift; sourceTree = "<group>"; };
+		C0DEC0E187F26494CE0D5756 /* DemuxedMovie.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Capabilities/Conversion/DemuxedMovie.swift; sourceTree = "<group>"; };
+		C0DEC0FE9E940C233B17060C /* DocumentConverter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Capabilities/Conversion/DocumentConverter.swift; sourceTree = "<group>"; };
+		C0DEC00ABD26FF1872CC9875 /* DocumentModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Capabilities/Conversion/DocumentModel.swift; sourceTree = "<group>"; };
+		C0DEC08080DF83C309014FA6 /* DocumentWriters.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Capabilities/Conversion/DocumentWriters.swift; sourceTree = "<group>"; };
+		C0DEC0A06B48B7C7ADEF88C4 /* GIFConverter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Capabilities/Conversion/GIFConverter.swift; sourceTree = "<group>"; };
+		C0DEC01CE3089385669E29A3 /* HTMLReader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Capabilities/Conversion/HTMLReader.swift; sourceTree = "<group>"; };
+		C0DEC0DEB13863B74E4DE299 /* ImageConverter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Capabilities/Conversion/ImageConverter.swift; sourceTree = "<group>"; };
+		C0DEC0FAFB667E954E65AB50 /* ImageDecoding.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Capabilities/Conversion/ImageDecoding.swift; sourceTree = "<group>"; };
+		C0DEC0598ABF5E72EE0D21AF /* LegacyDemuxers.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Capabilities/Conversion/LegacyDemuxers.swift; sourceTree = "<group>"; };
+		C0DEC071290FDA7CED33488F /* MP3Encoder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Capabilities/Conversion/MP3Encoder.swift; sourceTree = "<group>"; };
+		C0DEC0D8C03D9AF9AFCC47AF /* MP3Tables.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Capabilities/Conversion/MP3Tables.swift; sourceTree = "<group>"; };
+		C0DEC0E8131E6DE2C24305F1 /* MatroskaDemuxer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Capabilities/Conversion/MatroskaDemuxer.swift; sourceTree = "<group>"; };
+		C0DEC0A14C63808C7A4C4E21 /* MediaInput.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Capabilities/Conversion/MediaInput.swift; sourceTree = "<group>"; };
+		C0DEC025F41E7B7526343145 /* MediaTranscoder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Capabilities/Conversion/MediaTranscoder.swift; sourceTree = "<group>"; };
+		C0DEC0AD018DCCC2C6725C60 /* MovieRepacker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Capabilities/Conversion/MovieRepacker.swift; sourceTree = "<group>"; };
+		C0DEC0E1F1305F6E1B9190B0 /* PCMSource.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Capabilities/Conversion/PCMSource.swift; sourceTree = "<group>"; };
+		C0DEC0037E96DB2EF376DFD9 /* PDFRenderer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Capabilities/Conversion/PDFRenderer.swift; sourceTree = "<group>"; };
+		C0DEC0F47369207D40648BE3 /* PNGCompressor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Capabilities/Conversion/PNGCompressor.swift; sourceTree = "<group>"; };
+		C0DEC0587651BF81B5812F19 /* VideoFrames.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Capabilities/Conversion/VideoFrames.swift; sourceTree = "<group>"; };
+		C0DEC08F94848E1BA6827C89 /* WebPEncoder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Capabilities/Conversion/WebPEncoder.swift; sourceTree = "<group>"; };
+		C0DEC0C6516D732D6662A125 /* WordReader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Capabilities/Conversion/WordReader.swift; sourceTree = "<group>"; };
+		C0DEC0E2D4B199056C8A0871 /* WordWriter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Capabilities/Conversion/WordWriter.swift; sourceTree = "<group>"; };
+		C0DEC04F06D1FC9C6A21021F /* ZipArchive.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Capabilities/Conversion/ZipArchive.swift; sourceTree = "<group>"; };
+		C0DEC0E90339D7397511660F /* autolink.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Vendor/ConversionLibraries/cmark/extensions/autolink.c; sourceTree = SOURCE_ROOT; };
+		C0DEC0A44FF9F7657660450B /* core-extensions.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Vendor/ConversionLibraries/cmark/extensions/core-extensions.c; sourceTree = SOURCE_ROOT; };
+		C0DEC0DAF2F43DB52C9CF12B /* ext_scanners.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Vendor/ConversionLibraries/cmark/extensions/ext_scanners.c; sourceTree = SOURCE_ROOT; };
+		C0DEC0ACF76401ADAEB7C927 /* strikethrough.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Vendor/ConversionLibraries/cmark/extensions/strikethrough.c; sourceTree = SOURCE_ROOT; };
+		C0DEC00DAA7B77DFA25C9F3A /* table.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Vendor/ConversionLibraries/cmark/extensions/table.c; sourceTree = SOURCE_ROOT; };
+		C0DEC007FCAC548C5D3F56E2 /* tagfilter.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Vendor/ConversionLibraries/cmark/extensions/tagfilter.c; sourceTree = SOURCE_ROOT; };
+		C0DEC08223517099A997BAD5 /* tasklist.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Vendor/ConversionLibraries/cmark/extensions/tasklist.c; sourceTree = SOURCE_ROOT; };
+		C0DEC00EC77F662591494BC3 /* arena.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Vendor/ConversionLibraries/cmark/src/arena.c; sourceTree = SOURCE_ROOT; };
+		C0DEC074196C59BEEBADB286 /* blocks.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Vendor/ConversionLibraries/cmark/src/blocks.c; sourceTree = SOURCE_ROOT; };
+		C0DEC08AB4DAAAF70337673C /* buffer.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Vendor/ConversionLibraries/cmark/src/buffer.c; sourceTree = SOURCE_ROOT; };
+		C0DEC0857A23105E8230E124 /* cmark.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Vendor/ConversionLibraries/cmark/src/cmark.c; sourceTree = SOURCE_ROOT; };
+		C0DEC011935F82F2544D1348 /* cmark_ctype.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Vendor/ConversionLibraries/cmark/src/cmark_ctype.c; sourceTree = SOURCE_ROOT; };
+		C0DEC0F7017670B9D6D49258 /* footnotes.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Vendor/ConversionLibraries/cmark/src/footnotes.c; sourceTree = SOURCE_ROOT; };
+		C0DEC0A8DB19AA5074688AE9 /* houdini_href_e.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Vendor/ConversionLibraries/cmark/src/houdini_href_e.c; sourceTree = SOURCE_ROOT; };
+		C0DEC0D820ED1E54554F9C7D /* houdini_html_e.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Vendor/ConversionLibraries/cmark/src/houdini_html_e.c; sourceTree = SOURCE_ROOT; };
+		C0DEC0633ABBDAB5E57AEC2C /* houdini_html_u.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Vendor/ConversionLibraries/cmark/src/houdini_html_u.c; sourceTree = SOURCE_ROOT; };
+		C0DEC0B025E60FADFF182C32 /* html.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Vendor/ConversionLibraries/cmark/src/html.c; sourceTree = SOURCE_ROOT; };
+		C0DEC01D73417ED15B2A9B88 /* inlines.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Vendor/ConversionLibraries/cmark/src/inlines.c; sourceTree = SOURCE_ROOT; };
+		C0DEC049F760A4EF5E775317 /* iterator.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Vendor/ConversionLibraries/cmark/src/iterator.c; sourceTree = SOURCE_ROOT; };
+		C0DEC024BEB6B65A29727A27 /* linked_list.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Vendor/ConversionLibraries/cmark/src/linked_list.c; sourceTree = SOURCE_ROOT; };
+		C0DEC0472F178C897091690C /* map.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Vendor/ConversionLibraries/cmark/src/map.c; sourceTree = SOURCE_ROOT; };
+		C0DEC077B31A65EB2A333BD2 /* node.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Vendor/ConversionLibraries/cmark/src/node.c; sourceTree = SOURCE_ROOT; };
+		C0DEC0BEA923697DC96BB188 /* plugin.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Vendor/ConversionLibraries/cmark/src/plugin.c; sourceTree = SOURCE_ROOT; };
+		C0DEC099F6BD39EC1407D7F1 /* references.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Vendor/ConversionLibraries/cmark/src/references.c; sourceTree = SOURCE_ROOT; };
+		C0DEC07166F9CFAB214642F0 /* registry.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Vendor/ConversionLibraries/cmark/src/registry.c; sourceTree = SOURCE_ROOT; };
+		C0DEC024C504C8223B8D5F42 /* render.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Vendor/ConversionLibraries/cmark/src/render.c; sourceTree = SOURCE_ROOT; };
+		C0DEC0260F4C6D68E171998E /* scanners.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Vendor/ConversionLibraries/cmark/src/scanners.c; sourceTree = SOURCE_ROOT; };
+		C0DEC024A08C3B14D5331B09 /* syntax_extension.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Vendor/ConversionLibraries/cmark/src/syntax_extension.c; sourceTree = SOURCE_ROOT; };
+		C0DEC0A811B55A6B066A0546 /* utf8.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Vendor/ConversionLibraries/cmark/src/utf8.c; sourceTree = SOURCE_ROOT; };
+		C0DEC026CC47B2720295A1AA /* sharpyuv.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Vendor/ConversionLibraries/libwebp/sharpyuv/sharpyuv.c; sourceTree = SOURCE_ROOT; };
+		C0DEC0549DE1C3F503C4CE3F /* sharpyuv_cpu.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Vendor/ConversionLibraries/libwebp/sharpyuv/sharpyuv_cpu.c; sourceTree = SOURCE_ROOT; };
+		C0DEC092FD13CEAD4D68D8E5 /* sharpyuv_csp.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Vendor/ConversionLibraries/libwebp/sharpyuv/sharpyuv_csp.c; sourceTree = SOURCE_ROOT; };
+		C0DEC0421087AB6A8627B120 /* sharpyuv_dsp.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Vendor/ConversionLibraries/libwebp/sharpyuv/sharpyuv_dsp.c; sourceTree = SOURCE_ROOT; };
+		C0DEC078B2F7A3B40ECD97F6 /* sharpyuv_gamma.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Vendor/ConversionLibraries/libwebp/sharpyuv/sharpyuv_gamma.c; sourceTree = SOURCE_ROOT; };
+		C0DEC09967AD2B96047590D7 /* sharpyuv_neon.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Vendor/ConversionLibraries/libwebp/sharpyuv/sharpyuv_neon.c; sourceTree = SOURCE_ROOT; };
+		C0DEC0A744FD7C4E7008EB49 /* sharpyuv_sse2.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Vendor/ConversionLibraries/libwebp/sharpyuv/sharpyuv_sse2.c; sourceTree = SOURCE_ROOT; };
+		C0DEC040AACA57D1AADE8A5D /* alpha_processing.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Vendor/ConversionLibraries/libwebp/src/dsp/alpha_processing.c; sourceTree = SOURCE_ROOT; };
+		C0DEC0441C1DF0129D426611 /* alpha_processing_neon.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Vendor/ConversionLibraries/libwebp/src/dsp/alpha_processing_neon.c; sourceTree = SOURCE_ROOT; };
+		C0DEC0F3F510DAE42708BA37 /* alpha_processing_sse2.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Vendor/ConversionLibraries/libwebp/src/dsp/alpha_processing_sse2.c; sourceTree = SOURCE_ROOT; };
+		C0DEC007904682E5C995057E /* alpha_processing_sse41.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Vendor/ConversionLibraries/libwebp/src/dsp/alpha_processing_sse41.c; sourceTree = SOURCE_ROOT; };
+		C0DEC0F0527658ED81C10D11 /* cost.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Vendor/ConversionLibraries/libwebp/src/dsp/cost.c; sourceTree = SOURCE_ROOT; };
+		C0DEC027ECD49BBBBB89BD69 /* cost_neon.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Vendor/ConversionLibraries/libwebp/src/dsp/cost_neon.c; sourceTree = SOURCE_ROOT; };
+		C0DEC0482E4FB8632BD10463 /* cost_sse2.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Vendor/ConversionLibraries/libwebp/src/dsp/cost_sse2.c; sourceTree = SOURCE_ROOT; };
+		C0DEC0B7CD4E8446ED121DE6 /* cpu.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Vendor/ConversionLibraries/libwebp/src/dsp/cpu.c; sourceTree = SOURCE_ROOT; };
+		C0DEC082F2A23E68A4D2CDF3 /* dec.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Vendor/ConversionLibraries/libwebp/src/dsp/dec.c; sourceTree = SOURCE_ROOT; };
+		C0DEC038A416B84658A24118 /* dec_clip_tables.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Vendor/ConversionLibraries/libwebp/src/dsp/dec_clip_tables.c; sourceTree = SOURCE_ROOT; };
+		C0DEC0EE2FA9CEAF9A276510 /* dec_neon.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Vendor/ConversionLibraries/libwebp/src/dsp/dec_neon.c; sourceTree = SOURCE_ROOT; };
+		C0DEC0167C699973B302DDE1 /* dec_sse2.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Vendor/ConversionLibraries/libwebp/src/dsp/dec_sse2.c; sourceTree = SOURCE_ROOT; };
+		C0DEC000132075DA7B483291 /* dec_sse41.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Vendor/ConversionLibraries/libwebp/src/dsp/dec_sse41.c; sourceTree = SOURCE_ROOT; };
+		C0DEC009D0BBBC695FA8B315 /* enc.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Vendor/ConversionLibraries/libwebp/src/dsp/enc.c; sourceTree = SOURCE_ROOT; };
+		C0DEC05FB310B81AF589ABE1 /* enc_neon.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Vendor/ConversionLibraries/libwebp/src/dsp/enc_neon.c; sourceTree = SOURCE_ROOT; };
+		C0DEC0E1F3B4CDDFBDF1A3D8 /* enc_sse2.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Vendor/ConversionLibraries/libwebp/src/dsp/enc_sse2.c; sourceTree = SOURCE_ROOT; };
+		C0DEC0F6AF15EDC9C5B4398D /* enc_sse41.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Vendor/ConversionLibraries/libwebp/src/dsp/enc_sse41.c; sourceTree = SOURCE_ROOT; };
+		C0DEC08999184370994B8845 /* filters.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Vendor/ConversionLibraries/libwebp/src/dsp/filters.c; sourceTree = SOURCE_ROOT; };
+		C0DEC0759A69E3008C9F4BC6 /* filters_neon.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Vendor/ConversionLibraries/libwebp/src/dsp/filters_neon.c; sourceTree = SOURCE_ROOT; };
+		C0DEC08BFAC4D05FAFB8376B /* filters_sse2.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Vendor/ConversionLibraries/libwebp/src/dsp/filters_sse2.c; sourceTree = SOURCE_ROOT; };
+		C0DEC093ECB6D604CE30C23D /* lossless.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Vendor/ConversionLibraries/libwebp/src/dsp/lossless.c; sourceTree = SOURCE_ROOT; };
+		C0DEC07AF9577A8983C25713 /* lossless_avx2.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Vendor/ConversionLibraries/libwebp/src/dsp/lossless_avx2.c; sourceTree = SOURCE_ROOT; };
+		C0DEC0F18D8B1D75AD3C02E0 /* lossless_enc.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Vendor/ConversionLibraries/libwebp/src/dsp/lossless_enc.c; sourceTree = SOURCE_ROOT; };
+		C0DEC03C8A1FD2BAF7F75959 /* lossless_enc_avx2.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Vendor/ConversionLibraries/libwebp/src/dsp/lossless_enc_avx2.c; sourceTree = SOURCE_ROOT; };
+		C0DEC04C17F42F95440B2D84 /* lossless_enc_neon.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Vendor/ConversionLibraries/libwebp/src/dsp/lossless_enc_neon.c; sourceTree = SOURCE_ROOT; };
+		C0DEC04D9EDED573D7550A55 /* lossless_enc_sse2.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Vendor/ConversionLibraries/libwebp/src/dsp/lossless_enc_sse2.c; sourceTree = SOURCE_ROOT; };
+		C0DEC016B3A09584D293EDAD /* lossless_enc_sse41.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Vendor/ConversionLibraries/libwebp/src/dsp/lossless_enc_sse41.c; sourceTree = SOURCE_ROOT; };
+		C0DEC0A4A56E3CC0A9538139 /* lossless_neon.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Vendor/ConversionLibraries/libwebp/src/dsp/lossless_neon.c; sourceTree = SOURCE_ROOT; };
+		C0DEC06DA6A324F1F8CC4DC3 /* lossless_sse2.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Vendor/ConversionLibraries/libwebp/src/dsp/lossless_sse2.c; sourceTree = SOURCE_ROOT; };
+		C0DEC0B928C0D3756E47B5E2 /* lossless_sse41.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Vendor/ConversionLibraries/libwebp/src/dsp/lossless_sse41.c; sourceTree = SOURCE_ROOT; };
+		C0DEC0C3A09913B2D74D1997 /* rescaler.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Vendor/ConversionLibraries/libwebp/src/dsp/rescaler.c; sourceTree = SOURCE_ROOT; };
+		C0DEC09E792C13000240E9A2 /* rescaler_neon.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Vendor/ConversionLibraries/libwebp/src/dsp/rescaler_neon.c; sourceTree = SOURCE_ROOT; };
+		C0DEC035A73A13E656F288E6 /* rescaler_sse2.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Vendor/ConversionLibraries/libwebp/src/dsp/rescaler_sse2.c; sourceTree = SOURCE_ROOT; };
+		C0DEC02F78DF52CB7D5DDA70 /* ssim.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Vendor/ConversionLibraries/libwebp/src/dsp/ssim.c; sourceTree = SOURCE_ROOT; };
+		C0DEC03B7D5E1BE35E5F7026 /* ssim_sse2.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Vendor/ConversionLibraries/libwebp/src/dsp/ssim_sse2.c; sourceTree = SOURCE_ROOT; };
+		C0DEC0FACD729B91114427F4 /* upsampling.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Vendor/ConversionLibraries/libwebp/src/dsp/upsampling.c; sourceTree = SOURCE_ROOT; };
+		C0DEC02578CB05ECBDA6C9F5 /* upsampling_neon.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Vendor/ConversionLibraries/libwebp/src/dsp/upsampling_neon.c; sourceTree = SOURCE_ROOT; };
+		C0DEC0067E7E8F54592AD31E /* upsampling_sse2.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Vendor/ConversionLibraries/libwebp/src/dsp/upsampling_sse2.c; sourceTree = SOURCE_ROOT; };
+		C0DEC031393A25A796E82B8C /* upsampling_sse41.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Vendor/ConversionLibraries/libwebp/src/dsp/upsampling_sse41.c; sourceTree = SOURCE_ROOT; };
+		C0DEC078EBE21B3925524D7C /* yuv.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Vendor/ConversionLibraries/libwebp/src/dsp/yuv.c; sourceTree = SOURCE_ROOT; };
+		C0DEC02C52E1BA3B3B17C514 /* yuv_neon.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Vendor/ConversionLibraries/libwebp/src/dsp/yuv_neon.c; sourceTree = SOURCE_ROOT; };
+		C0DEC02B199D1CD8C957598B /* yuv_sse2.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Vendor/ConversionLibraries/libwebp/src/dsp/yuv_sse2.c; sourceTree = SOURCE_ROOT; };
+		C0DEC0E0C794858F42BC12F6 /* yuv_sse41.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Vendor/ConversionLibraries/libwebp/src/dsp/yuv_sse41.c; sourceTree = SOURCE_ROOT; };
+		C0DEC0AFDA84ECCD58B323FD /* alpha_enc.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Vendor/ConversionLibraries/libwebp/src/enc/alpha_enc.c; sourceTree = SOURCE_ROOT; };
+		C0DEC04CE136C63499439AA8 /* analysis_enc.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Vendor/ConversionLibraries/libwebp/src/enc/analysis_enc.c; sourceTree = SOURCE_ROOT; };
+		C0DEC050FD0F6D113C3FB1E8 /* backward_references_cost_enc.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Vendor/ConversionLibraries/libwebp/src/enc/backward_references_cost_enc.c; sourceTree = SOURCE_ROOT; };
+		C0DEC092429160EA2990B6E0 /* backward_references_enc.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Vendor/ConversionLibraries/libwebp/src/enc/backward_references_enc.c; sourceTree = SOURCE_ROOT; };
+		C0DEC02F8D933D5DD9743349 /* config_enc.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Vendor/ConversionLibraries/libwebp/src/enc/config_enc.c; sourceTree = SOURCE_ROOT; };
+		C0DEC044E325C98BB128BD46 /* cost_enc.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Vendor/ConversionLibraries/libwebp/src/enc/cost_enc.c; sourceTree = SOURCE_ROOT; };
+		C0DEC0C75D33F380A6738262 /* filter_enc.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Vendor/ConversionLibraries/libwebp/src/enc/filter_enc.c; sourceTree = SOURCE_ROOT; };
+		C0DEC0EF0D1803425207B37E /* frame_enc.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Vendor/ConversionLibraries/libwebp/src/enc/frame_enc.c; sourceTree = SOURCE_ROOT; };
+		C0DEC006C11135C8BBE32F64 /* histogram_enc.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Vendor/ConversionLibraries/libwebp/src/enc/histogram_enc.c; sourceTree = SOURCE_ROOT; };
+		C0DEC07AA0A25C32A3629E1A /* iterator_enc.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Vendor/ConversionLibraries/libwebp/src/enc/iterator_enc.c; sourceTree = SOURCE_ROOT; };
+		C0DEC0DC093F31DCE47C5D44 /* near_lossless_enc.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Vendor/ConversionLibraries/libwebp/src/enc/near_lossless_enc.c; sourceTree = SOURCE_ROOT; };
+		C0DEC001AA1A03A7A31294A3 /* picture_csp_enc.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Vendor/ConversionLibraries/libwebp/src/enc/picture_csp_enc.c; sourceTree = SOURCE_ROOT; };
+		C0DEC0BE9DCE5F60D9A3950D /* picture_enc.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Vendor/ConversionLibraries/libwebp/src/enc/picture_enc.c; sourceTree = SOURCE_ROOT; };
+		C0DEC081B3F8B59CDD4E40E5 /* picture_psnr_enc.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Vendor/ConversionLibraries/libwebp/src/enc/picture_psnr_enc.c; sourceTree = SOURCE_ROOT; };
+		C0DEC0D9572C7C1C67A8C1D4 /* picture_rescale_enc.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Vendor/ConversionLibraries/libwebp/src/enc/picture_rescale_enc.c; sourceTree = SOURCE_ROOT; };
+		C0DEC0176B25FF8072F6C765 /* picture_tools_enc.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Vendor/ConversionLibraries/libwebp/src/enc/picture_tools_enc.c; sourceTree = SOURCE_ROOT; };
+		C0DEC096732E27C502666A5D /* predictor_enc.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Vendor/ConversionLibraries/libwebp/src/enc/predictor_enc.c; sourceTree = SOURCE_ROOT; };
+		C0DEC082CC29159285386D1C /* quant_enc.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Vendor/ConversionLibraries/libwebp/src/enc/quant_enc.c; sourceTree = SOURCE_ROOT; };
+		C0DEC004CF7BF72508AE69F0 /* syntax_enc.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Vendor/ConversionLibraries/libwebp/src/enc/syntax_enc.c; sourceTree = SOURCE_ROOT; };
+		C0DEC0BDD1891A7D16340E8D /* token_enc.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Vendor/ConversionLibraries/libwebp/src/enc/token_enc.c; sourceTree = SOURCE_ROOT; };
+		C0DEC0C48D1BB7E431763951 /* tree_enc.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Vendor/ConversionLibraries/libwebp/src/enc/tree_enc.c; sourceTree = SOURCE_ROOT; };
+		C0DEC0860BA4198666537666 /* vp8l_enc.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Vendor/ConversionLibraries/libwebp/src/enc/vp8l_enc.c; sourceTree = SOURCE_ROOT; };
+		C0DEC05B7EAF1490A78A523F /* webp_enc.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Vendor/ConversionLibraries/libwebp/src/enc/webp_enc.c; sourceTree = SOURCE_ROOT; };
+		C0DEC059E3609CB26DF26201 /* bit_reader_utils.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Vendor/ConversionLibraries/libwebp/src/utils/bit_reader_utils.c; sourceTree = SOURCE_ROOT; };
+		C0DEC046B3E419F2F7F5B7AD /* bit_writer_utils.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Vendor/ConversionLibraries/libwebp/src/utils/bit_writer_utils.c; sourceTree = SOURCE_ROOT; };
+		C0DEC0451628B8FBCDDFFC48 /* color_cache_utils.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Vendor/ConversionLibraries/libwebp/src/utils/color_cache_utils.c; sourceTree = SOURCE_ROOT; };
+		C0DEC025BEB1295BCC60EFCB /* filters_utils.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Vendor/ConversionLibraries/libwebp/src/utils/filters_utils.c; sourceTree = SOURCE_ROOT; };
+		C0DEC0013F7DA36E143D8237 /* huffman_encode_utils.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Vendor/ConversionLibraries/libwebp/src/utils/huffman_encode_utils.c; sourceTree = SOURCE_ROOT; };
+		C0DEC04E9CA25BA172B938C2 /* huffman_utils.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Vendor/ConversionLibraries/libwebp/src/utils/huffman_utils.c; sourceTree = SOURCE_ROOT; };
+		C0DEC0D2D7BFE916869DCC54 /* palette.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Vendor/ConversionLibraries/libwebp/src/utils/palette.c; sourceTree = SOURCE_ROOT; };
+		C0DEC08C29580F769205DD2B /* quant_levels_dec_utils.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Vendor/ConversionLibraries/libwebp/src/utils/quant_levels_dec_utils.c; sourceTree = SOURCE_ROOT; };
+		C0DEC03576D0F64194C9B3CB /* quant_levels_utils.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Vendor/ConversionLibraries/libwebp/src/utils/quant_levels_utils.c; sourceTree = SOURCE_ROOT; };
+		C0DEC06D6B88D77D87CB75B8 /* random_utils.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Vendor/ConversionLibraries/libwebp/src/utils/random_utils.c; sourceTree = SOURCE_ROOT; };
+		C0DEC0E62E86EBF7639F9CB4 /* rescaler_utils.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Vendor/ConversionLibraries/libwebp/src/utils/rescaler_utils.c; sourceTree = SOURCE_ROOT; };
+		C0DEC07C0CF42F10E118D950 /* thread_utils.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Vendor/ConversionLibraries/libwebp/src/utils/thread_utils.c; sourceTree = SOURCE_ROOT; };
+		C0DEC027AAB6E4ABB374E696 /* utils.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Vendor/ConversionLibraries/libwebp/src/utils/utils.c; sourceTree = SOURCE_ROOT; };
+		C0DEC096B57E748F0F89A2FF /* api.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Vendor/ConversionLibraries/libyaml/api.c; sourceTree = SOURCE_ROOT; };
+		C0DEC08719B7ACE4CDB2A369 /* parser.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Vendor/ConversionLibraries/libyaml/parser.c; sourceTree = SOURCE_ROOT; };
+		C0DEC01249258308A6859537 /* reader.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Vendor/ConversionLibraries/libyaml/reader.c; sourceTree = SOURCE_ROOT; };
+		C0DEC02FA1DE8862D0AB0BCD /* scanner.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Vendor/ConversionLibraries/libyaml/scanner.c; sourceTree = SOURCE_ROOT; };
+		C0DEC0B47CCA8B05CBF17D53 /* notch_markdown.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Vendor/ConversionLibraries/notch_markdown.c; sourceTree = SOURCE_ROOT; };
+		C0DEC0093DE934AC18947F0E /* THIRD_PARTY_NOTICES.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = THIRD_PARTY_NOTICES.md; sourceTree = SOURCE_ROOT; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -600,6 +908,40 @@
 				B40B61116E068AFC15212020 /* UnitConversion.swift */,
 				A1001214 /* SystemUtilityService.swift */,
 				A1001400 /* FileConversionService.swift */,
+				C0DEC003B3E8CB2ED72084D6 /* AudioConverter.swift */,
+				C0DEC0D3BD041F8092F478DE /* BackgroundRemover.swift */,
+				C0DEC0CE3E011D8923CA7124 /* ColourPalette.swift */,
+				C0DEC04F536A573A334CAEB4 /* ConversionCatalog.swift */,
+				C0DEC001C3263001EFFA33DB /* ConversionEngine.swift */,
+				C0DEC0821301708831892FEC /* ConversionJob.swift */,
+				C0DEC066795F8B478054A87F /* ConversionOutput.swift */,
+				C0DEC05CB8FFD070087921D9 /* DataConverter.swift */,
+				C0DEC09621555E7270FFFE1E /* DataValue.swift */,
+				C0DEC0061FB51204838B82A2 /* Deflate.swift */,
+				C0DEC0E187F26494CE0D5756 /* DemuxedMovie.swift */,
+				C0DEC0FE9E940C233B17060C /* DocumentConverter.swift */,
+				C0DEC00ABD26FF1872CC9875 /* DocumentModel.swift */,
+				C0DEC08080DF83C309014FA6 /* DocumentWriters.swift */,
+				C0DEC0A06B48B7C7ADEF88C4 /* GIFConverter.swift */,
+				C0DEC01CE3089385669E29A3 /* HTMLReader.swift */,
+				C0DEC0DEB13863B74E4DE299 /* ImageConverter.swift */,
+				C0DEC0FAFB667E954E65AB50 /* ImageDecoding.swift */,
+				C0DEC0598ABF5E72EE0D21AF /* LegacyDemuxers.swift */,
+				C0DEC071290FDA7CED33488F /* MP3Encoder.swift */,
+				C0DEC0D8C03D9AF9AFCC47AF /* MP3Tables.swift */,
+				C0DEC0E8131E6DE2C24305F1 /* MatroskaDemuxer.swift */,
+				C0DEC0A14C63808C7A4C4E21 /* MediaInput.swift */,
+				C0DEC025F41E7B7526343145 /* MediaTranscoder.swift */,
+				C0DEC0AD018DCCC2C6725C60 /* MovieRepacker.swift */,
+				C0DEC0E1F1305F6E1B9190B0 /* PCMSource.swift */,
+				C0DEC0037E96DB2EF376DFD9 /* PDFRenderer.swift */,
+				C0DEC0F47369207D40648BE3 /* PNGCompressor.swift */,
+				C0DEC0587651BF81B5812F19 /* VideoFrames.swift */,
+				C0DEC08F94848E1BA6827C89 /* WebPEncoder.swift */,
+				C0DEC0C6516D732D6662A125 /* WordReader.swift */,
+				C0DEC0E2D4B199056C8A0871 /* WordWriter.swift */,
+				C0DEC04F06D1FC9C6A21021F /* ZipArchive.swift */,
+				C0DEC0F210C9EE6325F5268D /* ConversionLibraries */,
 				A1001300 /* SystemMonitorService.swift */,
 				A1001900 /* UtilityFeatureRegistry.swift */,
 				A1001902 /* UtilityProcessPolicy.swift */,
@@ -686,6 +1028,7 @@
 				A1000C14 /* strokes.bin */,
 				A10004B2 /* buy-me-a-coffee.gif */,
 				A1002002 /* mediaremote-adapter.pl */,
+				C0DEC0093DE934AC18947F0E /* THIRD_PARTY_NOTICES.md */,
 				A1002004 /* MediaRemoteAdapter.framework */,
 				A1000913 /* PrivacyInfo.xcprivacy */,
 			);
@@ -851,6 +1194,133 @@
 			path = Components;
 			sourceTree = "<group>";
 		};
+		C0DEC0F210C9EE6325F5268D /* ConversionLibraries */ = {
+			isa = PBXGroup;
+			children = (
+				C0DEC0E90339D7397511660F /* autolink.c */,
+				C0DEC0A44FF9F7657660450B /* core-extensions.c */,
+				C0DEC0DAF2F43DB52C9CF12B /* ext_scanners.c */,
+				C0DEC0ACF76401ADAEB7C927 /* strikethrough.c */,
+				C0DEC00DAA7B77DFA25C9F3A /* table.c */,
+				C0DEC007FCAC548C5D3F56E2 /* tagfilter.c */,
+				C0DEC08223517099A997BAD5 /* tasklist.c */,
+				C0DEC00EC77F662591494BC3 /* arena.c */,
+				C0DEC074196C59BEEBADB286 /* blocks.c */,
+				C0DEC08AB4DAAAF70337673C /* buffer.c */,
+				C0DEC0857A23105E8230E124 /* cmark.c */,
+				C0DEC011935F82F2544D1348 /* cmark_ctype.c */,
+				C0DEC0F7017670B9D6D49258 /* footnotes.c */,
+				C0DEC0A8DB19AA5074688AE9 /* houdini_href_e.c */,
+				C0DEC0D820ED1E54554F9C7D /* houdini_html_e.c */,
+				C0DEC0633ABBDAB5E57AEC2C /* houdini_html_u.c */,
+				C0DEC0B025E60FADFF182C32 /* html.c */,
+				C0DEC01D73417ED15B2A9B88 /* inlines.c */,
+				C0DEC049F760A4EF5E775317 /* iterator.c */,
+				C0DEC024BEB6B65A29727A27 /* linked_list.c */,
+				C0DEC0472F178C897091690C /* map.c */,
+				C0DEC077B31A65EB2A333BD2 /* node.c */,
+				C0DEC0BEA923697DC96BB188 /* plugin.c */,
+				C0DEC099F6BD39EC1407D7F1 /* references.c */,
+				C0DEC07166F9CFAB214642F0 /* registry.c */,
+				C0DEC024C504C8223B8D5F42 /* render.c */,
+				C0DEC0260F4C6D68E171998E /* scanners.c */,
+				C0DEC024A08C3B14D5331B09 /* syntax_extension.c */,
+				C0DEC0A811B55A6B066A0546 /* utf8.c */,
+				C0DEC026CC47B2720295A1AA /* sharpyuv.c */,
+				C0DEC0549DE1C3F503C4CE3F /* sharpyuv_cpu.c */,
+				C0DEC092FD13CEAD4D68D8E5 /* sharpyuv_csp.c */,
+				C0DEC0421087AB6A8627B120 /* sharpyuv_dsp.c */,
+				C0DEC078B2F7A3B40ECD97F6 /* sharpyuv_gamma.c */,
+				C0DEC09967AD2B96047590D7 /* sharpyuv_neon.c */,
+				C0DEC0A744FD7C4E7008EB49 /* sharpyuv_sse2.c */,
+				C0DEC040AACA57D1AADE8A5D /* alpha_processing.c */,
+				C0DEC0441C1DF0129D426611 /* alpha_processing_neon.c */,
+				C0DEC0F3F510DAE42708BA37 /* alpha_processing_sse2.c */,
+				C0DEC007904682E5C995057E /* alpha_processing_sse41.c */,
+				C0DEC0F0527658ED81C10D11 /* cost.c */,
+				C0DEC027ECD49BBBBB89BD69 /* cost_neon.c */,
+				C0DEC0482E4FB8632BD10463 /* cost_sse2.c */,
+				C0DEC0B7CD4E8446ED121DE6 /* cpu.c */,
+				C0DEC082F2A23E68A4D2CDF3 /* dec.c */,
+				C0DEC038A416B84658A24118 /* dec_clip_tables.c */,
+				C0DEC0EE2FA9CEAF9A276510 /* dec_neon.c */,
+				C0DEC0167C699973B302DDE1 /* dec_sse2.c */,
+				C0DEC000132075DA7B483291 /* dec_sse41.c */,
+				C0DEC009D0BBBC695FA8B315 /* enc.c */,
+				C0DEC05FB310B81AF589ABE1 /* enc_neon.c */,
+				C0DEC0E1F3B4CDDFBDF1A3D8 /* enc_sse2.c */,
+				C0DEC0F6AF15EDC9C5B4398D /* enc_sse41.c */,
+				C0DEC08999184370994B8845 /* filters.c */,
+				C0DEC0759A69E3008C9F4BC6 /* filters_neon.c */,
+				C0DEC08BFAC4D05FAFB8376B /* filters_sse2.c */,
+				C0DEC093ECB6D604CE30C23D /* lossless.c */,
+				C0DEC07AF9577A8983C25713 /* lossless_avx2.c */,
+				C0DEC0F18D8B1D75AD3C02E0 /* lossless_enc.c */,
+				C0DEC03C8A1FD2BAF7F75959 /* lossless_enc_avx2.c */,
+				C0DEC04C17F42F95440B2D84 /* lossless_enc_neon.c */,
+				C0DEC04D9EDED573D7550A55 /* lossless_enc_sse2.c */,
+				C0DEC016B3A09584D293EDAD /* lossless_enc_sse41.c */,
+				C0DEC0A4A56E3CC0A9538139 /* lossless_neon.c */,
+				C0DEC06DA6A324F1F8CC4DC3 /* lossless_sse2.c */,
+				C0DEC0B928C0D3756E47B5E2 /* lossless_sse41.c */,
+				C0DEC0C3A09913B2D74D1997 /* rescaler.c */,
+				C0DEC09E792C13000240E9A2 /* rescaler_neon.c */,
+				C0DEC035A73A13E656F288E6 /* rescaler_sse2.c */,
+				C0DEC02F78DF52CB7D5DDA70 /* ssim.c */,
+				C0DEC03B7D5E1BE35E5F7026 /* ssim_sse2.c */,
+				C0DEC0FACD729B91114427F4 /* upsampling.c */,
+				C0DEC02578CB05ECBDA6C9F5 /* upsampling_neon.c */,
+				C0DEC0067E7E8F54592AD31E /* upsampling_sse2.c */,
+				C0DEC031393A25A796E82B8C /* upsampling_sse41.c */,
+				C0DEC078EBE21B3925524D7C /* yuv.c */,
+				C0DEC02C52E1BA3B3B17C514 /* yuv_neon.c */,
+				C0DEC02B199D1CD8C957598B /* yuv_sse2.c */,
+				C0DEC0E0C794858F42BC12F6 /* yuv_sse41.c */,
+				C0DEC0AFDA84ECCD58B323FD /* alpha_enc.c */,
+				C0DEC04CE136C63499439AA8 /* analysis_enc.c */,
+				C0DEC050FD0F6D113C3FB1E8 /* backward_references_cost_enc.c */,
+				C0DEC092429160EA2990B6E0 /* backward_references_enc.c */,
+				C0DEC02F8D933D5DD9743349 /* config_enc.c */,
+				C0DEC044E325C98BB128BD46 /* cost_enc.c */,
+				C0DEC0C75D33F380A6738262 /* filter_enc.c */,
+				C0DEC0EF0D1803425207B37E /* frame_enc.c */,
+				C0DEC006C11135C8BBE32F64 /* histogram_enc.c */,
+				C0DEC07AA0A25C32A3629E1A /* iterator_enc.c */,
+				C0DEC0DC093F31DCE47C5D44 /* near_lossless_enc.c */,
+				C0DEC001AA1A03A7A31294A3 /* picture_csp_enc.c */,
+				C0DEC0BE9DCE5F60D9A3950D /* picture_enc.c */,
+				C0DEC081B3F8B59CDD4E40E5 /* picture_psnr_enc.c */,
+				C0DEC0D9572C7C1C67A8C1D4 /* picture_rescale_enc.c */,
+				C0DEC0176B25FF8072F6C765 /* picture_tools_enc.c */,
+				C0DEC096732E27C502666A5D /* predictor_enc.c */,
+				C0DEC082CC29159285386D1C /* quant_enc.c */,
+				C0DEC004CF7BF72508AE69F0 /* syntax_enc.c */,
+				C0DEC0BDD1891A7D16340E8D /* token_enc.c */,
+				C0DEC0C48D1BB7E431763951 /* tree_enc.c */,
+				C0DEC0860BA4198666537666 /* vp8l_enc.c */,
+				C0DEC05B7EAF1490A78A523F /* webp_enc.c */,
+				C0DEC059E3609CB26DF26201 /* bit_reader_utils.c */,
+				C0DEC046B3E419F2F7F5B7AD /* bit_writer_utils.c */,
+				C0DEC0451628B8FBCDDFFC48 /* color_cache_utils.c */,
+				C0DEC025BEB1295BCC60EFCB /* filters_utils.c */,
+				C0DEC0013F7DA36E143D8237 /* huffman_encode_utils.c */,
+				C0DEC04E9CA25BA172B938C2 /* huffman_utils.c */,
+				C0DEC0D2D7BFE916869DCC54 /* palette.c */,
+				C0DEC08C29580F769205DD2B /* quant_levels_dec_utils.c */,
+				C0DEC03576D0F64194C9B3CB /* quant_levels_utils.c */,
+				C0DEC06D6B88D77D87CB75B8 /* random_utils.c */,
+				C0DEC0E62E86EBF7639F9CB4 /* rescaler_utils.c */,
+				C0DEC07C0CF42F10E118D950 /* thread_utils.c */,
+				C0DEC027AAB6E4ABB374E696 /* utils.c */,
+				C0DEC096B57E748F0F89A2FF /* api.c */,
+				C0DEC08719B7ACE4CDB2A369 /* parser.c */,
+				C0DEC01249258308A6859537 /* reader.c */,
+				C0DEC02FA1DE8862D0AB0BCD /* scanner.c */,
+				C0DEC0B47CCA8B05CBF17D53 /* notch_markdown.c */,
+			);
+			name = ConversionLibraries;
+			sourceTree = "<group>";
+		};
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
@@ -916,6 +1386,7 @@
 				A1000C15 /* strokes.bin in Resources */,
 				A10004B3 /* buy-me-a-coffee.gif in Resources */,
 				A1002001 /* mediaremote-adapter.pl in Resources */,
+				C0DEC087C548F1D2BE62B8A1 /* THIRD_PARTY_NOTICES.md in Resources */,
 				A1002003 /* MediaRemoteAdapter.framework in Resources */,
 				A100AA37 /* input.json in Resources */,
 			);
@@ -1138,6 +1609,159 @@
 				FD74A948D951AD0C353AE42C /* UnitConversion.swift in Sources */,
 				A1001215 /* SystemUtilityService.swift in Sources */,
 				A1001401 /* FileConversionService.swift in Sources */,
+				C0DEC0CFA7217AE2F747B837 /* AudioConverter.swift in Sources */,
+				C0DEC0171093711D4E956D5B /* BackgroundRemover.swift in Sources */,
+				C0DEC076F182DF85FCE472DF /* ColourPalette.swift in Sources */,
+				C0DEC025D0B331D90D2D5810 /* ConversionCatalog.swift in Sources */,
+				C0DEC04A87FB7BD148309C93 /* ConversionEngine.swift in Sources */,
+				C0DEC0B05A0229E659AA7C58 /* ConversionJob.swift in Sources */,
+				C0DEC0526C47091AC4405792 /* ConversionOutput.swift in Sources */,
+				C0DEC03B5623720C29A5B42D /* DataConverter.swift in Sources */,
+				C0DEC0D381AF9990FD602B18 /* DataValue.swift in Sources */,
+				C0DEC055920E5F3025D3525C /* Deflate.swift in Sources */,
+				C0DEC0484518F225C9228FCF /* DemuxedMovie.swift in Sources */,
+				C0DEC0644AC9F8C172FFFBA5 /* DocumentConverter.swift in Sources */,
+				C0DEC07DEEDCF0CF43293617 /* DocumentModel.swift in Sources */,
+				C0DEC05C2F1B8AD9809DD382 /* DocumentWriters.swift in Sources */,
+				C0DEC0287BE487D788C28283 /* GIFConverter.swift in Sources */,
+				C0DEC0BE4F443CFD96379FC0 /* HTMLReader.swift in Sources */,
+				C0DEC0AED6D80CF0BE5A047D /* ImageConverter.swift in Sources */,
+				C0DEC03C27D2B7A60DE79910 /* ImageDecoding.swift in Sources */,
+				C0DEC0B22602D1CBDB22CB35 /* LegacyDemuxers.swift in Sources */,
+				C0DEC097EE9C8CD701DD82A2 /* MP3Encoder.swift in Sources */,
+				C0DEC0761946AF9FA3F7F2D1 /* MP3Tables.swift in Sources */,
+				C0DEC031648C7E4D49ACBB83 /* MatroskaDemuxer.swift in Sources */,
+				C0DEC01350C1C9CEC9087FBC /* MediaInput.swift in Sources */,
+				C0DEC061C07AEE89DD37E3DB /* MediaTranscoder.swift in Sources */,
+				C0DEC04EF6FE4531ABB2FB60 /* MovieRepacker.swift in Sources */,
+				C0DEC091F14C7692E6C3EBEA /* PCMSource.swift in Sources */,
+				C0DEC077A95ACD89497CB4E0 /* PDFRenderer.swift in Sources */,
+				C0DEC0FAC6BF8352F0766DCD /* PNGCompressor.swift in Sources */,
+				C0DEC034E9A17202AFA2FFE8 /* VideoFrames.swift in Sources */,
+				C0DEC09BEF0BC5332A494AB0 /* WebPEncoder.swift in Sources */,
+				C0DEC01F538114C5B5AB28C3 /* WordReader.swift in Sources */,
+				C0DEC041A1FE6455D4827F81 /* WordWriter.swift in Sources */,
+				C0DEC00D974381731161EFC6 /* ZipArchive.swift in Sources */,
+				C0DEC058F89B60B8DC23F595 /* autolink.c in Sources */,
+				C0DEC0B6543C56413FF2839C /* core-extensions.c in Sources */,
+				C0DEC06B0C99FCE0E48B027E /* ext_scanners.c in Sources */,
+				C0DEC0010AAC3E714AA8A35B /* strikethrough.c in Sources */,
+				C0DEC058F8045A3377610B3E /* table.c in Sources */,
+				C0DEC0BB9D205F1DF4863491 /* tagfilter.c in Sources */,
+				C0DEC07D343CD9ECF369B9C8 /* tasklist.c in Sources */,
+				C0DEC0A9D1EDBAEAB3895507 /* arena.c in Sources */,
+				C0DEC0F4F2166EE375FA2478 /* blocks.c in Sources */,
+				C0DEC00550D3A736F81C767B /* buffer.c in Sources */,
+				C0DEC08590A130DAE83C1511 /* cmark.c in Sources */,
+				C0DEC0631532D4082E0831DD /* cmark_ctype.c in Sources */,
+				C0DEC07306879C120643EAFB /* footnotes.c in Sources */,
+				C0DEC09411AD5B40853054DC /* houdini_href_e.c in Sources */,
+				C0DEC0FB491D7ABA54912BCC /* houdini_html_e.c in Sources */,
+				C0DEC0F69509C7248243FE05 /* houdini_html_u.c in Sources */,
+				C0DEC05410976A4592740240 /* html.c in Sources */,
+				C0DEC01CCDFB9BE79CAA0537 /* inlines.c in Sources */,
+				C0DEC042ED40978054266833 /* iterator.c in Sources */,
+				C0DEC0101E9215E9391BFA97 /* linked_list.c in Sources */,
+				C0DEC07611F93E1008CC0F28 /* map.c in Sources */,
+				C0DEC075F4ED76F1722AEAAC /* node.c in Sources */,
+				C0DEC01B48901326AA4DF59B /* plugin.c in Sources */,
+				C0DEC0E766A28A0B646DFB4A /* references.c in Sources */,
+				C0DEC0A6B6EBE6262590D16E /* registry.c in Sources */,
+				C0DEC083406BB25325702114 /* render.c in Sources */,
+				C0DEC0F4252FED9743C8AB28 /* scanners.c in Sources */,
+				C0DEC076E824A65747B05BA9 /* syntax_extension.c in Sources */,
+				C0DEC076B1885DCDF8109BE7 /* utf8.c in Sources */,
+				C0DEC01AE30D68217235E350 /* sharpyuv.c in Sources */,
+				C0DEC0B402C0F85C743BC99F /* sharpyuv_cpu.c in Sources */,
+				C0DEC0BF826123F8FF6E4DC0 /* sharpyuv_csp.c in Sources */,
+				C0DEC050648F86C998C310BF /* sharpyuv_dsp.c in Sources */,
+				C0DEC09A1A7FB39939A7873B /* sharpyuv_gamma.c in Sources */,
+				C0DEC0CEF86781A221AA845D /* sharpyuv_neon.c in Sources */,
+				C0DEC0CB4E9E4782E9C605A5 /* sharpyuv_sse2.c in Sources */,
+				C0DEC08FC30C7170B8E02F34 /* alpha_processing.c in Sources */,
+				C0DEC0BC87EC1D63DD948215 /* alpha_processing_neon.c in Sources */,
+				C0DEC085353323EB020565DF /* alpha_processing_sse2.c in Sources */,
+				C0DEC02CF996018634476734 /* alpha_processing_sse41.c in Sources */,
+				C0DEC01778A47F420B695161 /* cost.c in Sources */,
+				C0DEC0DA935E7A0CBF9C2F76 /* cost_neon.c in Sources */,
+				C0DEC0F96C4D011487779850 /* cost_sse2.c in Sources */,
+				C0DEC09F348D16173EF158A5 /* cpu.c in Sources */,
+				C0DEC0368FCE243C27568681 /* dec.c in Sources */,
+				C0DEC0A9C2B41D2EA599D555 /* dec_clip_tables.c in Sources */,
+				C0DEC058DC01F70BBD2E0B8B /* dec_neon.c in Sources */,
+				C0DEC08294F966CDD4149F96 /* dec_sse2.c in Sources */,
+				C0DEC09703FC07E54DA9BFD5 /* dec_sse41.c in Sources */,
+				C0DEC0D9A246FA49128CF779 /* enc.c in Sources */,
+				C0DEC0D2F519CFEAD9C00994 /* enc_neon.c in Sources */,
+				C0DEC085A2E8E92980D780E8 /* enc_sse2.c in Sources */,
+				C0DEC0D404EA4138E1616392 /* enc_sse41.c in Sources */,
+				C0DEC0DE21B06405E7E4BC04 /* filters.c in Sources */,
+				C0DEC0B32A1F2364FC5AB875 /* filters_neon.c in Sources */,
+				C0DEC0F18EDB4F8CC431FCDA /* filters_sse2.c in Sources */,
+				C0DEC044C18B941B73D27DB0 /* lossless.c in Sources */,
+				C0DEC045F93B3DF6329FE55F /* lossless_avx2.c in Sources */,
+				C0DEC013DC6A12310760CAF3 /* lossless_enc.c in Sources */,
+				C0DEC0C3E6B5373435FE0BEC /* lossless_enc_avx2.c in Sources */,
+				C0DEC00810A74F34F1350C33 /* lossless_enc_neon.c in Sources */,
+				C0DEC01E25F47F1774E4154E /* lossless_enc_sse2.c in Sources */,
+				C0DEC07996E56BFEEA5AA005 /* lossless_enc_sse41.c in Sources */,
+				C0DEC0D1F306F7BA45F17034 /* lossless_neon.c in Sources */,
+				C0DEC08972ADE9C1B28E36E4 /* lossless_sse2.c in Sources */,
+				C0DEC0FC385C86DB891C1ED8 /* lossless_sse41.c in Sources */,
+				C0DEC0EADD3CB6EB5BAABB9F /* rescaler.c in Sources */,
+				C0DEC0B9FAD84F5F39B1D3F7 /* rescaler_neon.c in Sources */,
+				C0DEC0C46BE4ED9A6CAFC38F /* rescaler_sse2.c in Sources */,
+				C0DEC0FC3B7835B9A79B5409 /* ssim.c in Sources */,
+				C0DEC0C4EB94C0C5FDE6C99D /* ssim_sse2.c in Sources */,
+				C0DEC0CF79A8B1D7125FF5EE /* upsampling.c in Sources */,
+				C0DEC018DF7C41843E7404B3 /* upsampling_neon.c in Sources */,
+				C0DEC03B894A680359E88743 /* upsampling_sse2.c in Sources */,
+				C0DEC0933BCDDA8D890C7B43 /* upsampling_sse41.c in Sources */,
+				C0DEC0DDD114422E16FDB417 /* yuv.c in Sources */,
+				C0DEC0D3C27F7ABAD8197777 /* yuv_neon.c in Sources */,
+				C0DEC02055C33092192A1861 /* yuv_sse2.c in Sources */,
+				C0DEC05FCC25ACB7CCBC38C8 /* yuv_sse41.c in Sources */,
+				C0DEC0BA28CEE3FA8886FE17 /* alpha_enc.c in Sources */,
+				C0DEC00D05D46F0348166B7D /* analysis_enc.c in Sources */,
+				C0DEC03726777A7B1BC5B6B9 /* backward_references_cost_enc.c in Sources */,
+				C0DEC09F9E10B2AE85BD206A /* backward_references_enc.c in Sources */,
+				C0DEC0AA980224A81F61893E /* config_enc.c in Sources */,
+				C0DEC0B9F0BA9CB91C9AF3CF /* cost_enc.c in Sources */,
+				C0DEC0B7DF5C08F5E42D8D64 /* filter_enc.c in Sources */,
+				C0DEC0CA1E28FD6A99018108 /* frame_enc.c in Sources */,
+				C0DEC07C84E71E1794406C5A /* histogram_enc.c in Sources */,
+				C0DEC0CDC49779BA212710C4 /* iterator_enc.c in Sources */,
+				C0DEC04CA2DAAAB14C6437A9 /* near_lossless_enc.c in Sources */,
+				C0DEC00286C9EAA55A00EF3E /* picture_csp_enc.c in Sources */,
+				C0DEC075480438C626F65CD5 /* picture_enc.c in Sources */,
+				C0DEC098392B45F57A813A70 /* picture_psnr_enc.c in Sources */,
+				C0DEC0CEC002AB4E5D070599 /* picture_rescale_enc.c in Sources */,
+				C0DEC06FE7BFD36AA7901B96 /* picture_tools_enc.c in Sources */,
+				C0DEC0FC2A84F1B789E550D6 /* predictor_enc.c in Sources */,
+				C0DEC0DB072FB1B2A8BAB262 /* quant_enc.c in Sources */,
+				C0DEC0898C0A9606E25B7C53 /* syntax_enc.c in Sources */,
+				C0DEC042A2CE95B065266217 /* token_enc.c in Sources */,
+				C0DEC0C2520A791E587618AC /* tree_enc.c in Sources */,
+				C0DEC03969E134205E2850C8 /* vp8l_enc.c in Sources */,
+				C0DEC063643875B22AB492EC /* webp_enc.c in Sources */,
+				C0DEC0B4373789ABF2CB9962 /* bit_reader_utils.c in Sources */,
+				C0DEC0A2C56BC0EEE1AEB9B1 /* bit_writer_utils.c in Sources */,
+				C0DEC0211FF87EF67CDBCB34 /* color_cache_utils.c in Sources */,
+				C0DEC09C8A6D7F4E3E6231EC /* filters_utils.c in Sources */,
+				C0DEC020A5407E0D1CD5F9A4 /* huffman_encode_utils.c in Sources */,
+				C0DEC01CA3F3034F43F02694 /* huffman_utils.c in Sources */,
+				C0DEC02447B7CA341C7CAFE1 /* palette.c in Sources */,
+				C0DEC06FBEC8C75140CE8454 /* quant_levels_dec_utils.c in Sources */,
+				C0DEC09D228FF6AE42FD407E /* quant_levels_utils.c in Sources */,
+				C0DEC04CB925052E158D6056 /* random_utils.c in Sources */,
+				C0DEC0EECEB8E6F2706904C9 /* rescaler_utils.c in Sources */,
+				C0DEC03B58A70C5270D9546E /* thread_utils.c in Sources */,
+				C0DEC0E89B041445B0A9F0C3 /* utils.c in Sources */,
+				C0DEC0D3DF066715F5828DC0 /* api.c in Sources */,
+				C0DEC020AA01781413200BEB /* parser.c in Sources */,
+				C0DEC0E09AA83FF94F90BB18 /* reader.c in Sources */,
+				C0DEC0F57B1F4B5314CD71F6 /* scanner.c in Sources */,
+				C0DEC04ECABD4D202C561C5E /* notch_markdown.c in Sources */,
 				A1001301 /* SystemMonitorService.swift in Sources */,
 				A1001901 /* UtilityFeatureRegistry.swift in Sources */,
 				A1001903 /* UtilityProcessPolicy.swift in Sources */,
@@ -1232,6 +1856,12 @@
 				CURRENT_PROJECT_VERSION = 1;
 				ENABLE_HARDENED_RUNTIME = YES;
 				GENERATE_INFOPLIST_FILE = NO;
+				HEADER_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(SRCROOT)/Vendor/ConversionLibraries/libwebp",
+					"$(SRCROOT)/Vendor/ConversionLibraries/cmark/src/include",
+					"$(SRCROOT)/Vendor/ConversionLibraries/cmark/extensions/include",
+				);
 				INFOPLIST_FILE = NotchFlow/Resources/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
@@ -1241,6 +1871,7 @@
 				PRODUCT_BUNDLE_IDENTIFIER = com.notchflow.app;
 				PRODUCT_NAME = NotchFlow;
 				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_INCLUDE_PATHS = "$(SRCROOT)/Vendor/ConversionLibraries/include";
 				SWIFT_VERSION = 5.0;
 			};
 			name = Debug;
@@ -1255,6 +1886,12 @@
 				CURRENT_PROJECT_VERSION = 1;
 				ENABLE_HARDENED_RUNTIME = YES;
 				GENERATE_INFOPLIST_FILE = NO;
+				HEADER_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(SRCROOT)/Vendor/ConversionLibraries/libwebp",
+					"$(SRCROOT)/Vendor/ConversionLibraries/cmark/src/include",
+					"$(SRCROOT)/Vendor/ConversionLibraries/cmark/extensions/include",
+				);
 				INFOPLIST_FILE = NotchFlow/Resources/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
@@ -1264,6 +1901,7 @@
 				PRODUCT_BUNDLE_IDENTIFIER = com.notchflow.app;
 				PRODUCT_NAME = NotchFlow;
 				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_INCLUDE_PATHS = "$(SRCROOT)/Vendor/ConversionLibraries/include";
 				SWIFT_VERSION = 5.0;
 			};
 			name = Release;

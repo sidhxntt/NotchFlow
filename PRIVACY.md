@@ -38,6 +38,8 @@ directory and the app's preferences:
 - Agent-run records and logs, so a run can be reopened or recovered after a restart.
 - File tray items: references to files you drop, plus copies of dropped text,
   images or links, kept until you remove them.
+  Converting a file happens on your Mac: nothing is uploaded, and the result is
+  saved beside the original.
 - Totals of your coding agents' work for the Stats page: when they worked, in
   which project folder, with which model, and how many tokens and lines. They are
   read from the session logs of Claude Code and Codex and kept after those logs

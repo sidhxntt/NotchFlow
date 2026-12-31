@@ -1199,8 +1199,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     /// Agent runs (CLI processes and Codex app-server turns), Ask rounds still
-    /// streaming (on screen or detached) and file tray conversions. A
-    /// conversion times out after 5 minutes, well inside the grace.
+    /// streaming (on screen or detached) and file tray conversions. A long
+    /// video can outlast the grace; `suspendProductServices` stops it then.
     private func runningProductWork() -> Int {
         AgentTaskManager.shared.runningTasks.count + model.roundsInFlight
             + FileConversionService.shared.running.count
@@ -1283,6 +1283,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         productServicesStarted = false
         productServicesWereSuspended = true
+        FileConversionService.shared.cancelAll()
 
         ProductRuntimeSuspension(
             cancelModelWork: { [weak self] in

@@ -21,7 +21,7 @@ export const faqs = [
   ['Where does my data go?', 'Your chats, notes and files stay on your Mac, and requests go straight to the provider you choose. NotchFlow has no account and no server of its own; the app only calls out for updates, license checks, model lists, weather and currency rates.'],
   ['Can I use local models?', 'Yes. Any OpenAI-compatible endpoint works: Ollama, LM Studio, vLLM or your own.'],
   ['Which utilities are built in?', 'Pomodoro, Quick note, Reminder, Calculator, Converter, Power, Devices, Clipboard and Shortcuts. Hide any you don’t use in Settings.'],
-  ['What do file conversions need?', 'The free Media Automations CLI (npm i -g my_media_automations). Without it, the convert menu stays hidden.'],
+  ['What do file conversions need?', 'Nothing else. Images, video, audio, documents and data files convert on your Mac, inside NotchFlow. Nothing is uploaded, and results are saved beside the original.'],
   ['Which agents show up in the Agent tab?', 'Codex and Claude Code sessions appear on their own, even ones started in Terminal. Tasks can also run on Grok or PI.'],
   ['Will an agent ever act without me?', 'Codex and Claude Code send their permission requests to the notch, where you approve or deny them. If you put Claude Code in auto mode or Codex on auto-review, NotchFlow lets their own reviewer decide (Settings → Agent → Respect auto mode). Grok and PI run without asking, so point them at a folder you trust.'],
   ['What is the difference between Generic and Agentic mode?', 'Generic is media, files, notes and utilities, with no AI. Agentic adds chat and agents. Switching keeps everything.'],
