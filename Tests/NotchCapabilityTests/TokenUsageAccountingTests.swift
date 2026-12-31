@@ -2,62 +2,6 @@ import Foundation
 import Testing
 @testable import NotchCapabilities
 
-// MARK: - Codex transcript identifiers
-
-private func codexRecord(_ time: String, total: (Int, Int), last: (Int, Int)? = nil) -> String {
-    let lastJSON = last.map { #","last_token_usage":{"input_tokens":\#($0.0),"output_tokens":\#($0.1)}"# } ?? ""
-    return #"{"timestamp":"\#(time)","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":\#(total.0),"output_tokens":\#(total.1)}\#(lastJSON)}}}"#
-}
-
-@Test("a Codex event keeps its identifier however much of the rollout was read")
-func codexIdentifiersAreStableAcrossTailWindows() {
-    let lines = [
-        codexRecord("2026-08-30T08:00:00.000Z", total: (100, 10)),
-        codexRecord("2026-08-30T08:05:00.000Z", total: (140, 16)),
-        codexRecord("2026-08-30T08:09:00.000Z", total: (200, 30)),
-    ]
-    let whole = CodexTranscriptUsage.incrementalEvents(in: Data(lines.joined(separator: "\n").utf8),
-                                                       identifierPrefix: "codex:s")
-    // A later, shorter tail read: the first record is now only a baseline.
-    let tail = CodexTranscriptUsage.incrementalEvents(in: Data(lines.dropFirst().joined(separator: "\n").utf8),
-                                                      identifierPrefix: "codex:s")
-    #expect(whole.map(\.id).suffix(1) == tail.map(\.id))
-    #expect(tail.map(\.input) == [60])
-    #expect(tail.map(\.output) == [14])
-}
-
-@Test("a session's first Codex request is counted, not spent as a baseline")
-func codexFirstRequestIsCounted() {
-    let data = Data([
-        codexRecord("2026-08-30T08:00:00.000Z", total: (100, 10), last: (100, 10)),
-        codexRecord("2026-08-30T08:05:00.000Z", total: (140, 16), last: (40, 6)),
-    ].joined(separator: "\n").utf8)
-    let events = CodexTranscriptUsage.incrementalEvents(in: data, identifierPrefix: "codex:s")
-    #expect(events.map(\.input) == [100, 40])
-    #expect(events.map(\.output) == [10, 6])
-}
-
-@Test("a first record mid-session stays a baseline")
-func codexMidSessionFirstRecordIsBaseline() {
-    let data = Data([
-        codexRecord("2026-08-30T08:00:00.000Z", total: (1_000, 100), last: (40, 6)),
-        codexRecord("2026-08-30T08:05:00.000Z", total: (1_050, 110), last: (50, 10)),
-    ].joined(separator: "\n").utf8)
-    let events = CodexTranscriptUsage.incrementalEvents(in: data, identifierPrefix: "codex:s")
-    #expect(events.map(\.input) == [50])
-}
-
-@Test("Codex counters that restart are counted from zero, not dropped")
-func codexCounterResetCountsFresh() {
-    let data = Data([
-        codexRecord("2026-08-30T08:00:00.000Z", total: (1_000, 100)),
-        codexRecord("2026-08-30T09:00:00.000Z", total: (30, 4)),
-    ].joined(separator: "\n").utf8)
-    let events = CodexTranscriptUsage.incrementalEvents(in: data, identifierPrefix: "codex:s")
-    #expect(events.map(\.input) == [30])
-    #expect(events.map(\.output) == [4])
-}
-
 // MARK: - Claude stream tally
 
 @Test("one Claude message streamed as several content blocks is one reading")

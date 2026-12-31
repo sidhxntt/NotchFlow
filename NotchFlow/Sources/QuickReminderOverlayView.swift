@@ -93,7 +93,7 @@ struct QuickReminderOverlayView: View {
                         NSWorkspace.shared.open(
                             URL(fileURLWithPath: "/System/Applications/Reminders.app"))
                     }
-                    .buttonStyle(.plain)
+                    .roomyPress()
                     .font(.sf(10, weight: .semibold))
                     .foregroundStyle(Tokens.accent)
                     .lineLimit(1)

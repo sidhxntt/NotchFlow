@@ -177,13 +177,13 @@ struct DeviceUtilityOverlayView: View {
                         Button { system.revealVolume(volume) } label: {
                             Text(volume.name).lineLimit(1)
                         }
-                        .buttonStyle(.plain).foregroundStyle(Tokens.text2)
+                        .roomyPress(horizontal: 3, vertical: 4).foregroundStyle(Tokens.text2)
                         Text(volume.capacityLabel).font(.sf(9.5, weight: .medium)).foregroundStyle(Tokens.text3)
                         Spacer(minLength: 2)
                         Button { system.ejectVolume(volume) } label: {
                             Image(systemName: "eject.fill").font(.system(size: 9, weight: .semibold))
                         }
-                        .buttonStyle(.plain).foregroundStyle(Tokens.text3)
+                        .roomyPress(horizontal: 8, vertical: 4).foregroundStyle(Tokens.text3)
                         .accessibilityLabel("Eject \(volume.name)")
                     }
                     .font(.sf(10, weight: .medium))
@@ -207,7 +207,7 @@ struct DeviceUtilityOverlayView: View {
                         capabilities.stopWebcam()
                     }
                 }
-                .buttonStyle(.plain).font(.sf(10, weight: .semibold)).foregroundStyle(Tokens.accent)
+                .roomyPress().font(.sf(10, weight: .semibold)).foregroundStyle(Tokens.accent)
             }
             if let session = capabilities.webcamSession {
                 CameraPreview(session: session)

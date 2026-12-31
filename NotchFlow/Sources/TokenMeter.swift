@@ -65,18 +65,9 @@ final class TokenMeter: @unchecked Sendable {
         let project: String
         let providers: [String]
         let sessionCount: Int
-        let contextUsed: Int?
-        let contextWindow: Int?
         /// The session ids behind `sessionCount`, so live sessions that also
         /// have recorded usage are not counted a second time.
         var sessionIDs: Set<String> = []
-    }
-
-    private struct ContextEvent: Codable {
-        let date: Date
-        let project: String?
-        let used: Int
-        let window: Int?
     }
 
     private let lock = NSLock()
@@ -89,7 +80,6 @@ final class TokenMeter: @unchecked Sendable {
     private var since: Date?
     private var sinceVersion: String?
     private var events: [UsageEvent]
-    private var latestContextByProvider: [String: ContextEvent]
     /// Every identifier already counted — kept for longer than `events`, so an
     /// importer re-offering an event after it was pruned from the window can't
     /// add it to the lifetime total again (see `CountedUsageIdentifiers`).
@@ -108,7 +98,6 @@ final class TokenMeter: @unchecked Sendable {
         static let since = "stats.tokens.since"
         static let sinceVersion = "stats.tokens.sinceVersion"
         static let events = "stats.tokens.events.v1"
-        static let providerContexts = "stats.tokens.providerContexts.v1"
         static let launchedCodex = "stats.tokens.notchFlowCodexThreads.v1"
     }
 
@@ -136,9 +125,6 @@ final class TokenMeter: @unchecked Sendable {
            (try? ledger.replace(with: records)) != nil {
             defaults.removeObject(forKey: Key.events)
         }
-        latestContextByProvider = (defaults.data(forKey: Key.providerContexts)).flatMap {
-            try? JSONDecoder().decode([String: ContextEvent].self, from: $0)
-        } ?? [:]
         launchedCodex = (defaults.data(forKey: Key.launchedCodex)).flatMap {
             try? JSONDecoder().decode(LaunchedSessionRegistry.self, from: $0)
         } ?? LaunchedSessionRegistry()
@@ -412,8 +398,7 @@ final class TokenMeter: @unchecked Sendable {
     /// fold entries recorded under a bare folder name (before OBS-04) into the
     /// one path with that name (`AIActivityProject.canonical`).
     private func pathKeys() -> Set<String> {
-        Set((events.map(\.project) + latestContextByProvider.values.map(\.project))
-            .compactMap { $0 }.filter { $0.contains("/") })
+        Set(events.compactMap(\.project).filter { $0.contains("/") })
     }
 
     func projectActivities() -> [ProjectActivity] {
@@ -426,30 +411,9 @@ final class TokenMeter: @unchecked Sendable {
                 let parts = id.split(separator: ":")
                 return parts.count >= 3 ? parts.dropFirst().dropLast().joined(separator: ":") : nil
             })
-            let context = latestContextByProvider.values
-                .filter { AIActivityProject.canonical($0.project, among: keys) == project }
-                .max { $0.date < $1.date }
             return .init(id: project, project: project,
-                         providers: Array(Set(entries.map(\.provider))).sorted(), sessionCount: sessions.count,
-                         contextUsed: context?.used, contextWindow: context?.window, sessionIDs: sessions)
+                         providers: Array(Set(entries.map(\.provider))).sorted(), sessionCount: sessions.count, sessionIDs: sessions)
         }.sorted { $0.project.localizedCaseInsensitiveCompare($1.project) == .orderedAscending }
-    }
-
-    func recordContext(provider: String, project: String? = nil, used: Int, window: Int?, at date: Date = Date()) {
-        guard used > 0 else { return }
-        let normalized = provider.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        lock.lock()
-        let key = normalized + "|" + (project ?? "External sessions")
-        if let existing = latestContextByProvider[key], existing.date > date {
-            lock.unlock()
-            return
-        }
-        latestContextByProvider[key] = .init(date: date, project: project, used: used, window: window)
-        let saved = latestContextByProvider
-        lock.unlock()
-        if let encoded = try? JSONEncoder().encode(saved) {
-            defaults.set(encoded, forKey: Key.providerContexts)
-        }
     }
 
     private func persist(appending added: [UsageEvent], snapshot: [UsageEvent], compacted: Bool) {

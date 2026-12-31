@@ -152,6 +152,9 @@ func codexReaderUsage() throws {
             .init(fresh: 20, cached: 0, output: 2),
         ])
         #expect(events.allSatisfy { $0.model == "gpt-5.5" })
+        // The identifier earlier versions gave the same records, so a rollout
+        // they counted is not counted again.
+        #expect(usage(events).map(\.id) == ["1788076860000-100-10", "1788076920000-300-15", "1788076980000-20-2"])
     }
 }
 

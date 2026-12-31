@@ -1205,22 +1205,6 @@ final class NotchCapabilityStoreTests: XCTestCase {
         XCTAssertEqual(ShelfSharingLayout.pickerRect(for: buttonBounds), buttonBounds)
     }
 
-    func testCodexTranscriptUsageRecordsOnlyCumulativeCounterDeltas() {
-        let transcript = Data("""
-        {"timestamp":"2026-08-30T08:00:00.000Z","ordinal":1,"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":100,"output_tokens":10}}}}
-        {"timestamp":"2026-08-30T08:05:00.000Z","ordinal":2,"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":140,"output_tokens":16}}}}
-        """.utf8)
-
-        let events = CodexTranscriptUsage.incrementalEvents(in: transcript, identifierPrefix: "rollout")
-
-        XCTAssertEqual(events.count, 1)
-        // Timestamp (epoch ms) plus the cumulative totals: stable however much
-        // of the file was read.
-        XCTAssertEqual(events[0].id, "rollout:1788077100000-140-16")
-        XCTAssertEqual(events[0].input, 40)
-        XCTAssertEqual(events[0].output, 6)
-    }
-
     func testCodexTranscriptContextUsesLatestTurnInsteadOfLifetimeTotal() {
         let transcript = Data("""
         {"timestamp":"2026-08-30T08:05:00.000Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"total_tokens":79093569},"last_token_usage":{"total_tokens":214020},"model_context_window":258400}}}

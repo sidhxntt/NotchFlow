@@ -255,6 +255,30 @@ struct CardHeaderTextButton: View {
     }
 }
 
+extension View {
+    /// For a small text or icon button inside a card's row ("Retry", an eject
+    /// mark). Like `CardHeaderTextButton`, it takes presses around the label and
+    /// not only on its glyphs. The extra room is given back to the layout, so
+    /// the row keeps its height and spacing. It is given back outside the
+    /// button: inside the style, the press area would shrink with it.
+    func roomyPress(horizontal: CGFloat = 8, vertical: CGFloat = 6) -> some View {
+        buttonStyle(RoomyPressStyle(horizontal: horizontal, vertical: vertical))
+            .padding(.horizontal, -horizontal).padding(.vertical, -vertical)
+    }
+}
+
+private struct RoomyPressStyle: ButtonStyle {
+    let horizontal: CGFloat
+    let vertical: CGFloat
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .padding(.horizontal, horizontal).padding(.vertical, vertical)
+            .contentShape(Rectangle())
+            .opacity(configuration.isPressed ? 0.6 : 1)
+    }
+}
+
 /// Geometry shared with the SwiftUI tree via the environment so views know how
 /// wide the transparent canvas is and can center the notch within it.
 ///

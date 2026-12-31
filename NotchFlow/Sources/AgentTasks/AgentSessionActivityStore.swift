@@ -237,7 +237,6 @@ final class AgentSessionActivityStore: ObservableObject {
             // is not. Publish the small, current roster before starting the
             // eight-day backfill, then keep that backfill out of the UI path.
             if shouldImportCodexUsage {
-                await Self.importRecentCodexUsage(now: now)
                 await Self.importClaudeWork(now: now)
                 await Self.importCodexWork(now: now)
                 Self.finishWorkImport(now: now)
@@ -395,77 +394,6 @@ final class AgentSessionActivityStore: ObservableObject {
                      ))
     }
 
-    /// Codex stores provider-reported counters in its local JSONL transcripts.
-    /// They are cumulative per session, so `CodexTranscriptUsage` converts them
-    /// to timestamped deltas before they enter the local ledger.
-    private nonisolated static func importRecentCodexUsage(now: Date) async {
-        // The meter's own cutoff, so an event this offers is one it still keeps.
-        let oldest = TokenUsageHorizon.oldestCountable(now: now)
-        for file in recentCodexFiles(since: oldest, now: now).sorted(by: { $0.modifiedAt > $1.modifiedAt }) {
-            let url = file.url
-            // Two bounds, both load-bearing on a long-lived session.
-            //
-            // A rollout left running for weeks reaches hundreds of megabytes,
-            // and this used to read every one of them whole, every five
-            // minutes, re-deriving thousands of events the ledger had already
-            // stored and re-encoding each one. Reading a bounded tail is enough:
-            // `incrementalEvents` works from differences between consecutive
-            // counter records, so it only needs the recent ones, and the first
-            // record in the window is spent establishing the baseline.
-            guard importedCodexUsage(url, modifiedAt: file.fileModifiedAt) == false,
-                  let data = read(url, limit: 4 * 1024 * 1024, tail: true) else { continue }
-            // The second bound is time: an actively-written file always looks
-            // changed, so the mtime check above can never skip it. Only events
-            // newer than the newest one already taken from this file are worth
-            // offering to the ledger.
-            let sessionID = url.deletingPathExtension().lastPathComponent
-            // The persisted through-date, or — when it is missing (first run
-            // after an update, or the defaults write was lost) — the newest
-            // event the meter already counted from this session under any
-            // identifier, so a changed identifier scheme can't count it again.
-            let alreadyImportedThrough = max(
-                importedCodexUsageThrough(url),
-                TokenMeter.shared.newestCountedDate(identifierPrefix: "codex:\(sessionID):") ?? .distantPast)
-                // `session_meta` is the rollout's first line, which a tail read
-                // of a long rollout does not reach; the facts read the head.
-                let facts = codexFacts(url, modifiedAt: file.fileModifiedAt)
-                // Only sessions someone worked in, in a folder of their own —
-                // which includes the `codex exec` agents NotchFlow launched
-                // itself, though the roster leaves those out (see
-                // `AgentSessionOrigin.countsCodexUsage`).
-                if let facts {
-                    let launched = TokenMeter.shared.isNotchFlowCodexSession(facts.identity.id)
-                        || TokenMeter.shared.isNotchFlowCodexSession(facts.identity.parentID)
-                    guard AgentSessionOrigin.countsCodexUsage(background: facts.background,
-                                                              launchedByNotchFlow: launched,
-                                                              cwd: facts.cwd) else { continue }
-                }
-                let project = projectKey(for: facts?.cwd) ?? lines(data).first(where: { $0["type"] as? String == "session_meta" })
-                    .flatMap { $0["payload"] as? [String: Any] }
-                    .flatMap { projectKey(for: string($0["cwd"])) }
-                if let context = CodexTranscriptContext.latest(in: data) {
-                    TokenMeter.shared.recordContext(provider: "Codex", project: project, used: context.used,
-                                                    window: context.window, at: file.modifiedAt)
-                }
-                var newest = alreadyImportedThrough
-                for event in CodexTranscriptUsage.incrementalEvents(in: data, identifierPrefix: "codex:\(sessionID)")
-                where event.timestamp >= oldest && event.timestamp <= now
-                    && event.timestamp > alreadyImportedThrough {
-                    TokenMeter.shared.record(input: event.input, output: event.output,
-                                         provider: "Codex", recordedAt: event.timestamp,
-                                         identifier: event.id, project: project)
-                    newest = max(newest, event.timestamp)
-            }
-            noteCodexUsageImported(url, through: newest)
-            // A fresh install can have hundreds of old rollouts. Cooperatively
-            // yielding alone immediately resumes on the same idle core; this
-            // small cadence leaves room for the resting notch and input work
-            // while a durable backfill continues in the background.
-            try? await Task.sleep(for: .milliseconds(250))
-            await Task.yield()
-        }
-    }
-
     /// Counts every Claude transcript, the subagents' included: each subagent
     /// has a file of its own, and on a machine that uses them they are most of
     /// what is spent.
@@ -511,22 +439,37 @@ final class AgentSessionActivityStore: ObservableObject {
         AgentWorkStore.shared.update { $0.add(events, from: file.url.path, source: source) }
     }
 
-    /// Codex's side of Stats' agent work. Its tokens reach the meter through
-    /// `importRecentCodexUsage`.
+    /// The same, for Codex.
     private nonisolated static func importCodexWork(now: Date) async {
+        let oldest = TokenUsageHorizon.oldestCountable(now: now)
         for file in recentCodexFiles(since: .distantPast, now: now) {
-            guard var source = pendingWorkSource(file, now: now, make: codexWorkSource) else { continue }
-            autoreleasepool {
-                var context = source.codex ?? .init()
-                var events: [AgentWorkEvent] = []
-                guard let offset = CodexTranscriptReader.read(file.url, from: source.offset, context: &context,
-                                                              consume: { events += $0 }) else { return }
-                source.offset = offset
-                source.codex = context
-                AgentWorkStore.shared.update { $0.add(events, from: file.url.path, source: source) }
-            }
+            guard let source = pendingWorkSource(file, now: now, make: codexWorkSource) else { continue }
+            autoreleasepool { importCodexWork(file, source: source, oldest: oldest) }
             await pauseImport()
         }
+    }
+
+    private nonisolated static func importCodexWork(_ file: AgentTranscriptFiles.Entry,
+                                                    source: AgentWorkArchive.Source, oldest: Date) {
+        var source = source
+        let prefix = "codex:\(file.url.deletingPathExtension().lastPathComponent)"
+        // The first read of a rollout an earlier version already counted some
+        // of: only what is newer, whatever identifiers that version used.
+        let countedThrough = source.offset > 0 ? Date.distantPast
+            : TokenMeter.shared.newestCountedDate(identifierPrefix: prefix + ":") ?? .distantPast
+        var context = source.codex ?? .init()
+        var events: [AgentWorkEvent] = []
+        guard let offset = CodexTranscriptReader.read(file.url, from: source.offset, context: &context,
+                                                      consume: { events += $0 }) else { return }
+        let readAt = Date()
+        TokenMeter.shared.record(events.compactMap { event in
+            guard case .usage(let id, let counts) = event.kind,
+                  event.date >= oldest, event.date > countedThrough, event.date <= readAt else { return nil }
+            return .init(id: "\(prefix):\(id)", timestamp: event.date, input: counts.input, output: counts.output)
+        }, provider: "Codex", project: source.project == AIActivityProject.externalSessions ? nil : source.project)
+        source.offset = offset
+        source.codex = context
+        AgentWorkStore.shared.update { $0.add(events, from: file.url.path, source: source) }
     }
 
     /// Ends a pass: forgets transcripts that are gone, and saves.
@@ -723,52 +666,6 @@ final class AgentSessionActivityStore: ObservableObject {
     /// re-applied.
     private nonisolated(unsafe) static var codexFactsCache: [String: (stamp: String, facts: CodexFileFacts)] = [:]
     private nonisolated static let codexFactsLock = NSLock()
-
-    /// Whether this rollout has already been imported at exactly this
-    /// modification date. Records the date as a side effect, so a caller that
-    /// gets `false` is the one that must do the reading.
-    private nonisolated(unsafe) static var importedCodexUsageAt: [String: Date] = [:]
-
-    private nonisolated static func importedCodexUsage(_ url: URL, modifiedAt: Date) -> Bool {
-        codexFactsLock.lock(); defer { codexFactsLock.unlock() }
-        if importedCodexUsageAt[url.path] == modifiedAt { return true }
-        importedCodexUsageAt[url.path] = modifiedAt
-        return false
-    }
-
-    /// The newest event timestamp already taken from this rollout. Everything at
-    /// or before it is in the ledger under an identifier the ledger would only
-    /// deduplicate, so re-offering it is pure cost.
-    ///
-    /// Persisted: kept in memory only, every relaunch re-read each rollout's
-    /// tail and re-offered every event in it, leaving the identifiers as the
-    /// only thing between those events and the total. Entries are dropped once
-    /// their date is past the identifier retention window, when nothing that
-    /// old can be offered anyway.
-    private nonisolated(unsafe) static var importedCodexUsageThroughDate: [String: Date] = {
-        let stored = UserDefaults.standard.dictionary(forKey: codexImportedThroughKey) as? [String: Double] ?? [:]
-        return stored.mapValues { Date(timeIntervalSince1970: $0) }
-    }()
-    private nonisolated static let codexImportedThroughKey = "stats.tokens.codexImportedThrough.v1"
-
-    private nonisolated static func importedCodexUsageThrough(_ url: URL) -> Date {
-        codexFactsLock.lock(); defer { codexFactsLock.unlock() }
-        return importedCodexUsageThroughDate[url.path] ?? .distantPast
-    }
-
-    private nonisolated static func noteCodexUsageImported(_ url: URL, through date: Date) {
-        codexFactsLock.lock()
-        guard importedCodexUsageThroughDate[url.path] != date else {
-            codexFactsLock.unlock()
-            return
-        }
-        importedCodexUsageThroughDate[url.path] = date
-        let oldest = Date().addingTimeInterval(-TokenUsageHorizon.identifierRetention)
-        importedCodexUsageThroughDate = importedCodexUsageThroughDate.filter { $0.value >= oldest }
-        let stored = importedCodexUsageThroughDate.mapValues(\.timeIntervalSince1970)
-        codexFactsLock.unlock()
-        UserDefaults.standard.set(stored, forKey: codexImportedThroughKey)
-    }
 
     private nonisolated static func codexFacts(_ url: URL, modifiedAt: Date) -> CodexFileFacts? {
         let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? -1

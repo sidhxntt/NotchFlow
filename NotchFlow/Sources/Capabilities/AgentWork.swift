@@ -375,7 +375,10 @@ public enum CodexTranscriptReader {
         let counts = AgentTokenCounts(fresh: input - before.input - newCached, cached: newCached,
                                       output: output - before.output)
         guard counts.total > 0 else { return nil }
-        return .init(date: date, model: context.model, kind: .usage(id: "\(input)-\(output)", counts))
+        // The record's own time and totals, so it is the same event however
+        // much of the file a read covered.
+        let millis = Int64((date.timeIntervalSince1970 * 1000).rounded())
+        return .init(date: date, model: context.model, kind: .usage(id: "\(millis)-\(input)-\(output)", counts))
     }
 
     /// The files a tool call patches. Codex sends the patch as text, inside a

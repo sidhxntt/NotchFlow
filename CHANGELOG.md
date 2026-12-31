@@ -40,6 +40,7 @@ All notable user-facing changes to NotchFlow are documented here.
 - A file conversion that fails is reported as failed, cancelling stops it, and the converter appears as soon as its command-line tool is installed.
 - Clipboard history records from launch and shows every item and pin.
 - Clear in the Clipboard card responds across the whole button, not only on the word. Pinned items stay.
+- Small buttons in the cards, such as Retry, Eject and Open Reminders, are easier to click.
 - A finished focus or break block stays on the notch until you open it, so you see it when you come back.
 - A folder dropped on the File tray target joins the tray; it sets the project only while you are writing an agent task.
 - NotchFlow no longer asks for access to Music or Spotify before you use media.

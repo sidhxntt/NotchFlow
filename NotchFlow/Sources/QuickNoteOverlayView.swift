@@ -53,6 +53,9 @@ struct QuickNoteOverlayView: View {
     @ObservedObject var store: QuickNoteStore
     let close: () -> Void
     @FocusState private var editorFocused: Bool
+    /// Where the last save went. "Saved to …" names that, even if the setting
+    /// changes while it is still showing.
+    @State private var savedTo: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
@@ -118,6 +121,7 @@ struct QuickNoteOverlayView: View {
         // Mid-composition the text is not finished yet; like the prompt, ⌘↩
         // leaves it to the input method (INP-03).
         if NSApp.currentEvent?.type == .keyDown, PromptField.keyWindowHasMarkedText { return }
+        savedTo = destinationName
         store.save()
     }
 
@@ -128,8 +132,8 @@ struct QuickNoteOverlayView: View {
         case .saving: "Saving to \(destinationName)…"
         case .saved:
             // Text typed while the write was out is still an unsaved draft.
-            store.isBlank ? "Saved to \(destinationName)"
-                : "Saved to \(destinationName). New text is not saved yet."
+            store.isBlank ? "Saved to \(savedTo ?? destinationName)"
+                : "Saved to \(savedTo ?? destinationName). New text is not saved yet."
         case .failed:
             // The service's own reason (Automation denied, folder gone) says
             // what to fix; Save alone would fail the same way forever.

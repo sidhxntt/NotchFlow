@@ -226,7 +226,7 @@ struct ConverterOverlayView: View {
                 ProgressView().controlSize(.mini)
             } else if currency.state == .failed || currency.rates == nil {
                 Button("Retry") { Task { await currency.refresh() } }
-                    .buttonStyle(.plain)
+                    .roomyPress()
                     .font(.sf(10, weight: .semibold))
                     .foregroundStyle(Tokens.accent)
             }
