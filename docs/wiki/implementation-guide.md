@@ -120,7 +120,8 @@ deadlock. `NotesError` lets the UI show a specific recovery state.
 `RemindersService` uses EventKit's async authorization/create path and exposes
 typed failure reasons. `QuickNoteStore`, `QuickReminderStore`, and their
 overlays reuse those services from Utilities instead of creating a separate
-write implementation.
+write implementation. Both cards write only on an explicit save; until then the
+draft is kept in UserDefaults, across closing the card and relaunching.
 
 ## Agent tasks: process ownership and engine-specific contracts
 

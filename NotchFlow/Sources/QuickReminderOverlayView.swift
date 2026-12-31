@@ -18,8 +18,8 @@ extension QuickReminderStore {
 }
 
 /// One line of text, one schedule menu, one Save — the reminder twin of the
-/// Quick note card. Nothing is written on a timer here: a reminder rings, so it
-/// is only ever saved on an explicit Return or Save.
+/// Quick note card. Nothing is written on a timer: it is only ever saved on an
+/// explicit Return or Save.
 struct QuickReminderOverlayView: View {
     @ObservedObject var store: QuickReminderStore
     let close: () -> Void

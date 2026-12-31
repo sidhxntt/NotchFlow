@@ -33,8 +33,8 @@ directory and the app's preferences:
 
 - Your recent prompts and answers, and any screenshots or images you attach to
   a conversation.
-- Note and reminder receipts, and the text of a quick note until Apple Notes
-  confirms it was saved.
+- Note and reminder receipts, and the text of a quick note you have not saved
+  yet. It stays until you save or delete it.
 - Agent-run records and logs, so a run can be reopened or recovered after a restart.
 - File tray items: references to files you drop, plus copies of dropped text,
   images or links, kept until you remove them.

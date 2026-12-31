@@ -998,7 +998,7 @@ final class NotchCapabilityStoreTests: XCTestCase {
         }
         store.draft = "Keep this"
 
-        store.saveNow()
+        store.save()
 
         XCTAssertEqual(store.draft, "Keep this")
         XCTAssertEqual(store.saveState, .failed)
@@ -1012,7 +1012,7 @@ final class NotchCapabilityStoreTests: XCTestCase {
         }
         store.draft = "  \n "
 
-        store.saveNow()
+        store.save()
 
         XCTAssertEqual(writes, 0)
     }
@@ -1026,58 +1026,148 @@ final class NotchCapabilityStoreTests: XCTestCase {
             finish = completion
         }
         store.draft = "Buy milk"
-        store.saveNow()
+        store.save()
         XCTAssertEqual(store.saveState, .saving)
 
         // The user keeps typing while the first write waits (the Automation
         // prompt on first use). No second write starts on top of it.
         store.draft = "Buy milk, eggs"
-        store.saveNow()
+        store.save()
         XCTAssertEqual(written, ["Buy milk"])
 
         finish?(.saved)
 
         XCTAssertEqual(store.saveState, .saved, "a landed write always leaves .saving")
         XCTAssertEqual(store.draft, ", eggs", "only the unsaved remainder stays")
-        XCTAssertTrue(store.hasPendingSave, "the remainder is saved on its own")
-        store.saveNow()
+        XCTAssertEqual(written, ["Buy milk"], "the remainder waits for its own Save")
+        store.save()
         XCTAssertEqual(written, ["Buy milk", ", eggs"])
     }
 
     @MainActor
     func testAQuickNoteEditedDuringItsSaveKeepsTheWholeDraft() {
+        var writes = 0
         var finish: (@MainActor (QuickSaveOutcome) -> Void)?
         let store = QuickNoteStore(defaults: makeDefaults(named: #function)) { _, completion in
+            writes += 1
             finish = completion
         }
         store.draft = "Buy milk"
-        store.saveNow()
+        store.save()
         store.draft = "Buy oat milk"
 
         finish?(.saved)
 
         XCTAssertEqual(store.draft, "Buy oat milk")
-        XCTAssertTrue(store.hasPendingSave)
+        XCTAssertEqual(store.saveState, .saved)
+        XCTAssertTrue(store.canSave)
+        XCTAssertEqual(writes, 1, "the edited draft waits for its own Save")
     }
 
     @MainActor
-    func testARestoredQuickNoteDraftIsScheduledAndFlushedOnClose() {
+    func testAQuickNoteIsWrittenOnlyOnSave() async throws {
         let defaults = makeDefaults(named: #function)
-        defaults.set("Left over", forKey: "notchflow.quickNote.draft.v1")
         var written: [String] = []
-        let store = QuickNoteStore(defaults: defaults) { text, completion in
+        let writer: QuickNoteStore.Writer = { text, completion in
             written.append(text)
             completion(.saved)
         }
+        let typed = QuickNoteStore(defaults: defaults, writer: writer)
+        typed.draft = "Left"
+        typed.draft = "Left over"
+        let restored = QuickNoteStore(defaults: defaults, writer: writer)
 
-        XCTAssertTrue(store.hasPendingSave, "a restored draft is not left unsaved")
-        store.flushPendingSave()
+        // Past the 3 seconds that used to file both of these.
+        try await Task.sleep(for: .seconds(3.5))
 
+        XCTAssertEqual(written, [], "neither a pause nor a restored draft files a note")
+        XCTAssertEqual(typed.saveState, .idle)
+        XCTAssertEqual(restored.draft, "Left over")
+        XCTAssertTrue(restored.canSave)
+
+        restored.save()
         XCTAssertEqual(written, ["Left over"])
+        XCTAssertEqual(restored.draft, "")
+        XCTAssertEqual(QuickNoteStore(defaults: defaults, writer: writer).draft, "",
+                       "a saved note does not come back")
+        restored.save()
+        XCTAssertEqual(written.count, 1)
+    }
+
+    /// The card is a view over the store, so "closing files nothing" is a rule
+    /// about what the view calls: Save is its only route to the writer.
+    func testTheQuickNoteCardFilesNothingWhenItCloses() throws {
+        let source = try String(
+            contentsOf: URL(fileURLWithPath: #filePath)
+                .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+                .appendingPathComponent("NotchFlow/Sources/QuickNoteOverlayView.swift"),
+            encoding: .utf8)
+
+        XCTAssertFalse(source.contains("onDisappear"))
+        XCTAssertEqual(source.components(separatedBy: "store.save()").count - 1, 1)
+    }
+
+    @MainActor
+    func testQuickNoteCanOnlySaveARealDraftOnceAtATime() {
+        let store = QuickNoteStore(defaults: makeDefaults(named: #function)) { _, _ in }
+        XCTAssertFalse(store.canSave)
+        store.draft = " \n "
+        XCTAssertFalse(store.canSave)
+        store.draft = "Buy milk"
+        XCTAssertTrue(store.canSave)
+        store.save()
+        XCTAssertFalse(store.canSave, "a save is already in flight")
+    }
+
+    @MainActor
+    func testTypingClearsAQuickNoteOutcome() {
+        var outcome = QuickSaveOutcome.saved
+        let store = QuickNoteStore(defaults: makeDefaults(named: #function)) { _, completion in
+            completion(outcome)
+        }
+        store.draft = "First"
+        store.save()
+        XCTAssertEqual(store.saveState, .saved)
+        store.draft = ""
+        XCTAssertEqual(store.saveState, .saved, "the editor echoing the cleared text is not typing")
+        store.draft = "S"
+        XCTAssertEqual(store.saveState, .idle)
+
+        outcome = .failed(reason: "Allow access to Notes")
+        store.save()
+        XCTAssertEqual(store.saveState, .failed)
+        store.draft = "Second"
+        XCTAssertEqual(store.saveState, .idle)
+        XCTAssertNil(store.failureReason)
+
+        // Save is the retry.
+        store.save()
+        XCTAssertEqual(store.saveState, .failed)
+        outcome = .saved
+        store.save()
+        XCTAssertEqual(store.saveState, .saved)
+        XCTAssertNil(store.failureReason)
         XCTAssertEqual(store.draft, "")
-        XCTAssertFalse(store.hasPendingSave)
-        store.flushPendingSave()
-        XCTAssertEqual(written.count, 1, "nothing pending, nothing written")
+    }
+
+    @MainActor
+    func testTextTypedDuringAFailedQuickNoteSaveIsKeptAndNotRetried() {
+        var writes = 0
+        var finish: (@MainActor (QuickSaveOutcome) -> Void)?
+        let store = QuickNoteStore(defaults: makeDefaults(named: #function)) { _, completion in
+            writes += 1
+            finish = completion
+        }
+        store.draft = "Buy milk"
+        store.save()
+        store.draft = "Buy milk, eggs"
+
+        finish?(.failed(reason: "Allow access to Notes"))
+
+        XCTAssertEqual(store.draft, "Buy milk, eggs")
+        XCTAssertEqual(store.saveState, .failed)
+        XCTAssertEqual(store.failureReason, "Allow access to Notes")
+        XCTAssertEqual(writes, 1)
     }
 
     @MainActor
@@ -1086,7 +1176,7 @@ final class NotchCapabilityStoreTests: XCTestCase {
             completion(.failed(reason: "Allow access to Notes"))
         }
         note.draft = "Keep this"
-        note.saveNow()
+        note.save()
         XCTAssertEqual(note.failureReason, "Allow access to Notes")
 
         let reminder = QuickReminderStore(defaults: makeDefaults(named: #function + "reminder")) { _, _, done in

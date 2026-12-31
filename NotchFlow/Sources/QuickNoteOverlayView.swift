@@ -47,6 +47,8 @@ enum QuickCaptureHistory {
     }
 }
 
+/// A few lines of text and one Save. The note is filed only on Save or ⌘↩;
+/// until then the draft waits in the store, across folds and relaunches.
 struct QuickNoteOverlayView: View {
     @ObservedObject var store: QuickNoteStore
     let close: () -> Void
@@ -85,14 +87,24 @@ struct QuickNoteOverlayView: View {
                             .allowsHitTesting(false)
                     }
                 }
-            HStack {
+            HStack(spacing: 8) {
                 Text(statusText).font(.sf(10, weight: .medium)).foregroundStyle(statusColor)
                     .fixedSize(horizontal: false, vertical: true)
-                Spacer()
-                if store.saveState == .failed {
-                    Button("Retry", action: store.retry)
-                        .buttonStyle(.plain).font(.sf(10, weight: .semibold)).foregroundStyle(Tokens.accent)
+                Spacer(minLength: 2)
+                // Also the retry after a failed save: the draft is still here.
+                Button(action: save) {
+                    Text(store.saveState == .saving ? "Saving…" : "Save")
+                        .padding(.horizontal, 11).padding(.vertical, 6)
+                        .foregroundStyle(store.canSave ? Tokens.text1 : Tokens.text3)
+                        .background(Tokens.accent.opacity(store.canSave ? 0.28 : 0.12), in: Capsule())
+                        .contentShape(Capsule())
                 }
+                .buttonStyle(.plain)
+                .fixedSize()
+                .keyboardShortcut(.return, modifiers: .command)
+                .disabled(!store.canSave)
+                .help("Save (⌘↩)")
+                .accessibilityLabel(store.saveState == .saving ? "Saving quick note" : "Save quick note")
             }
         }
         .padding(11)
@@ -100,19 +112,27 @@ struct QuickNoteOverlayView: View {
         // The cursor starts in the editor like the other cards' fields, on the
         // next run-loop turn so a card it replaces has let go of the keyboard.
         .onAppear { DispatchQueue.main.async { editorFocused = true } }
-        // Closing the card or folding the panel is the end of the thought: file
-        // it now instead of waiting out the autosave pause.
-        .onDisappear { store.flushPendingSave() }
+    }
+
+    private func save() {
+        // Mid-composition the text is not finished yet; like the prompt, ⌘↩
+        // leaves it to the input method (INP-03).
+        if NSApp.currentEvent?.type == .keyDown, PromptField.keyWindowHasMarkedText { return }
+        store.save()
     }
 
     private var statusText: String {
         switch store.saveState {
-        case .idle: "Saves automatically to \(destinationName)"
-        case .saving: "Saving…"
-        case .saved: "Saved to \(destinationName)"
+        case .idle:
+            store.isBlank ? "Save adds it to \(destinationName)" : "Not saved to \(destinationName) yet"
+        case .saving: "Saving to \(destinationName)…"
+        case .saved:
+            // Text typed while the write was out is still an unsaved draft.
+            store.isBlank ? "Saved to \(destinationName)"
+                : "Saved to \(destinationName). New text is not saved yet."
         case .failed:
             // The service's own reason (Automation denied, folder gone) says
-            // what to fix; Retry alone would fail the same way forever.
+            // what to fix; Save alone would fail the same way forever.
             if let reason = store.failureReason { "Couldn’t save — \(reason)" }
             else { "Couldn’t save — your draft is safe" }
         }

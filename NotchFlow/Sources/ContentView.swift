@@ -129,7 +129,10 @@ struct ContentView: View {
             // to the *other family* — Ask ⇄ Capture (Note/Remind) — as the
             // one-key correction for a misread intent. Fresh prompt only; intent
             // routing never applies to follow-ups. keyCode 36 is Return.
+            // A utility card covers the prompt, and Quick note saves on ⌘↩: a
+            // line still parked in the hidden prompt must not be sent instead.
             if ReservedAppShortcut.sendOther.matches(event),
+               !model.utilityOverlayPresented,
                model.mode == .idle,
                !model.showWhatsNew, !model.showHistory,
                model.agentDetailTaskID == nil {

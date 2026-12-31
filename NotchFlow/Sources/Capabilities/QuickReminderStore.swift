@@ -58,10 +58,10 @@ public enum QuickReminderSchedule: String, CaseIterable, Codable, Identifiable, 
 }
 
 /// The quick-reminder surface's state: one line of text, one schedule, and the
-/// outcome of the last save. Unlike `QuickNoteStore` nothing is written on a
-/// timer — a reminder fires an alarm, so it is only ever saved when the user
-/// says so. The draft and the schedule are persisted, because the panel folds
-/// the moment the pointer leaves and a half-typed reminder must survive that.
+/// outcome of the last save. Like `QuickNoteStore`, nothing is written on a
+/// timer: a reminder is only ever saved when the user says so. The draft and the
+/// schedule are persisted, because the panel folds the moment the pointer leaves
+/// and a half-typed reminder must survive that.
 @MainActor
 public final class QuickReminderStore: ObservableObject {
     /// `(text, due, completion)`. The app layer supplies the EventKit write; the
