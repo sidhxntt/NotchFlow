@@ -56,13 +56,10 @@ struct CalculatorOverlayView: View {
                 .font(.sf(13, weight: .bold)).foregroundStyle(Tokens.text1)
             Spacer()
             if keepsTape && !history.records.isEmpty {
-                Button("Clear tape") {
+                CardHeaderTextButton(title: "Clear tape") {
                     history.clear()
                     history.save()
                 }
-                .buttonStyle(.plain)
-                .font(.sf(10, weight: .semibold))
-                .foregroundStyle(Tokens.text3)
             }
             Button(action: close) {
                 Image(systemName: "xmark").font(.sf(10, weight: .bold))

@@ -155,7 +155,8 @@ public struct ClipboardHistoryStore: Sendable {
     }
 
     public mutating func remove(id: UUID) { items.removeAll { $0.id == id } }
-    public mutating func removeAll() { items.removeAll() }
+    /// Empties the history but for its pins.
+    public mutating func removeUnpinned() { items.removeAll { !$0.isPinned } }
 
     public func search(_ query: String) -> [ClipboardHistoryItem] {
         let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)

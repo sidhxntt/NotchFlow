@@ -225,6 +225,36 @@ extension Font {
     }
 }
 
+/// A text action in a utility card's header ("Clear"), beside the round close
+/// button.
+///
+/// A plain-styled button takes clicks only on its label, and this label is 10pt
+/// text: about 26 x 13pt inside a 25pt row. A press a point or two above, below
+/// or beside the word did nothing at all, while the close button next to it took
+/// the same press. The press area therefore spans the header's full height, with
+/// room either side of the word, and the hover pill shows where it is.
+struct CardHeaderTextButton: View {
+    let title: String
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            Text(title)
+                .font(.sf(10, weight: .semibold))
+                .lineLimit(1)
+                .fixedSize()
+                .foregroundStyle(hovering ? Tokens.text2 : Tokens.text3)
+                .padding(.horizontal, 9)
+                .frame(height: 25)
+                .background(Capsule(style: .continuous).fill(Color.white.opacity(hovering ? 0.08 : 0)))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+    }
+}
+
 /// Geometry shared with the SwiftUI tree via the environment so views know how
 /// wide the transparent canvas is and can center the notch within it.
 ///

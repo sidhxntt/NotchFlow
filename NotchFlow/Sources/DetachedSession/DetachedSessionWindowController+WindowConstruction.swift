@@ -188,13 +188,19 @@ extension DetachedSessionWindowController {
 
         let pasteboard = NSPasteboard.general
         let snapshot = PasteboardSnapshot(pasteboard)
+        // Neither this write nor putting the clipboard back is a copy the user
+        // made, so clipboard history must not list either one.
+        let history = ClipboardHistoryService.shared
+        history.capturePendingCopy()
         pasteboard.clearContents()
         guard pasteboard.setString(text, forType: .string) else {
             snapshot.restore(to: pasteboard)
+            history.ignoreCurrentPasteboardContents()
             return false
         }
         let replacementChangeCount = pasteboard.changeCount
         model?.rebaselineClipboardAfterInAppWrite()
+        history.ignoreCurrentPasteboardContents()
 
         // Let the button render its confirmation before this unpinned utility
         // window yields focus back to the source app.
@@ -203,6 +209,7 @@ extension DetachedSessionWindowController {
                 if pasteboard.changeCount == replacementChangeCount {
                     snapshot.restore(to: pasteboard)
                     self?.model?.rebaselineClipboardAfterInAppWrite()
+                    history.ignoreCurrentPasteboardContents()
                 }
                 return
             }
@@ -212,6 +219,7 @@ extension DetachedSessionWindowController {
                     guard pasteboard.changeCount == replacementChangeCount else { return }
                     snapshot.restore(to: pasteboard)
                     self?.model?.rebaselineClipboardAfterInAppWrite()
+                    history.ignoreCurrentPasteboardContents()
                 }
             }
         }

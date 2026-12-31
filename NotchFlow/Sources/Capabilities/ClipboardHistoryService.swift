@@ -45,6 +45,8 @@ public final class ClipboardHistoryService: ObservableObject {
     /// memory only (tests).
     private let pinsURL: URL?
     private let privacy: PasteboardPrivacyGate
+    /// The clipboard this history follows: the system one, or a private one in tests.
+    private let pasteboard: NSPasteboard
 
     /// `~/Library/Application Support/NotchFlow/ClipboardPins.json`.
     public static var defaultPinsURL: URL? {
@@ -52,7 +54,9 @@ public final class ClipboardHistoryService: ObservableObject {
     }
 
     public init(isEnabled: Bool? = nil, limit: Int? = nil, persistsPreferences: Bool = true,
-                pinsURL: URL? = nil, privacy: PasteboardPrivacyGate? = nil) {
+                pinsURL: URL? = nil, privacy: PasteboardPrivacyGate? = nil,
+                pasteboard: NSPasteboard = .general) {
+        self.pasteboard = pasteboard
         self.persistsPreferences = persistsPreferences
         self.pinsURL = pinsURL ?? (persistsPreferences ? Self.defaultPinsURL : nil)
         self.privacy = privacy ?? .shared
@@ -60,7 +64,7 @@ public final class ClipboardHistoryService: ObservableObject {
         self.limit = max(1, limit ?? storedLimit)
         self.isEnabled = isEnabled ?? (UserDefaults.standard.object(forKey: Self.enabledDefaultsKey) as? Bool ?? false)
         store = ClipboardHistoryStore(limit: self.limit)
-        lastChangeCount = NSPasteboard.general.changeCount
+        lastChangeCount = pasteboard.changeCount
         loadPins()
         if self.isEnabled { beginObservingIfNeeded() }
     }
@@ -77,11 +81,34 @@ public final class ClipboardHistoryService: ObservableObject {
         if item.isPinned { savePins() }
     }
 
-    public func clearHistory() {
-        let hadPins = items.contains(where: \.isPinned)
-        store.removeAll()
+    /// How many entries `clearUnpinned()` would remove right now.
+    public var unpinnedCount: Int { items.filter { !$0.isPinned }.count }
+
+    /// The one "Clear" the Clipboard card and Settings share. Pins are kept on
+    /// purpose, so a one-click clear with no confirmation never takes them; the
+    /// system clipboard itself is left alone. Whatever it holds at this moment
+    /// was copied before the clear, so a copy the half-second timer has not
+    /// picked up yet must not refill the emptied list a beat later.
+    public func clearUnpinned() {
+        store.removeUnpinned()
         refreshItems()
-        if hadPins { savePins() }
+        ignoreCurrentPasteboardContents()
+    }
+
+    /// Treat what is on the clipboard now as already seen. Called after NotchFlow
+    /// itself puts the user's clipboard back (the selected-text shortcut, Replace
+    /// in the original app): that write advances the change counter exactly like
+    /// a copy, and recording it brought a cleared entry straight back.
+    public func ignoreCurrentPasteboardContents() {
+        lastChangeCount = pasteboard.changeCount
+    }
+
+    /// Record a copy the timer has not reached yet. Called before NotchFlow
+    /// borrows the clipboard, so `ignoreCurrentPasteboardContents()` afterwards
+    /// cannot drop something the user copied a moment earlier.
+    public func capturePendingCopy() {
+        guard timer != nil else { return }
+        captureIfChanged()
     }
 
     public func stopObserving() {
@@ -98,7 +125,7 @@ public final class ClipboardHistoryService: ObservableObject {
     /// Writes a selected history item back to the general pasteboard. The change
     /// counter is immediately re-baselined so Notch never records its own restore.
     public func restore(_ item: ClipboardHistoryItem) {
-        let board = NSPasteboard.general
+        let board = pasteboard
         board.clearContents()
         switch item.content {
         case let .text(text): board.setString(text, forType: .string)
@@ -152,7 +179,7 @@ public final class ClipboardHistoryService: ObservableObject {
 
     private func beginObservingIfNeeded() {
         guard timer == nil else { return }
-        lastChangeCount = NSPasteboard.general.changeCount
+        lastChangeCount = pasteboard.changeCount
         let timer = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.captureIfChanged() }
         }
@@ -162,7 +189,7 @@ public final class ClipboardHistoryService: ObservableObject {
     }
 
     private func captureIfChanged() {
-        let board = NSPasteboard.general
+        let board = pasteboard
         guard board.changeCount != lastChangeCount else { return }
         lastChangeCount = board.changeCount
         // The change counter and the type list never raise the system's paste

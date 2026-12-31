@@ -61,11 +61,14 @@ struct ClipboardHistoryOverlayView: View {
             Label("Clipboard", systemImage: "clipboard.fill")
                 .font(.sf(13, weight: .bold)).foregroundStyle(Tokens.text1)
             Spacer()
-            if !history.items.isEmpty {
-                Button("Clear") { history.clearHistory() }
-                    .buttonStyle(.plain)
-                    .font(.sf(10, weight: .semibold))
-                    .foregroundStyle(Tokens.text3)
+            // Pins stay, as they do for Settings' clear, so the button goes away
+            // once only pins are left and says "unpinned" when it will skip some.
+            let unpinned = history.unpinnedCount
+            if unpinned > 0 {
+                CardHeaderTextButton(title: unpinned < history.items.count ? "Clear unpinned" : "Clear") {
+                    history.clearUnpinned()
+                }
+                .accessibilityLabel(unpinned == 1 ? "Clear 1 unpinned item" : "Clear \(unpinned) unpinned items")
             }
             Button(action: close) {
                 Image(systemName: "xmark").font(.sf(10, weight: .bold))

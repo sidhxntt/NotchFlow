@@ -192,14 +192,12 @@ extension InlineSettingsView {
 
             // Pins are kept on purpose, so a one-click clear with no confirmation
             // must not take them too: it clears the unpinned entries and says so.
-            let unpinned = clipboardHistory.items.filter { !$0.isPinned }.count
+            let unpinned = clipboardHistory.unpinnedCount
             if unpinned > 0 {
                 SettingActionButton(title: unpinned == 1
                     ? "Clear 1 unpinned" : "Clear \(unpinned) unpinned") {
                     Haptics.levelChange()
-                    for item in clipboardHistory.items where !item.isPinned {
-                        clipboardHistory.remove(item)
-                    }
+                    clipboardHistory.clearUnpinned()
                 }
             }
         }

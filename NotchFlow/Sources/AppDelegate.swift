@@ -1622,6 +1622,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let early = firstPassEmpty.map { report in
             { report(triggerPoint, sourceApplication) }
         }
+        ClipboardHistoryService.shared.capturePendingCopy()
         SelectedTextCapture.current(
             // A press is aimed at a spot on screen; a chord is not. Only the
             // press lets the capture skip a Command-C that would land on nothing
@@ -1633,7 +1634,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 // restoration itself advances `changeCount`. Account for that
                 // internal write so Copy Sense and the next Ask do not treat the
                 // restored, older clipboard as a fresh user copy.
+                // Clipboard history follows the same counter, and would list the
+                // restored text again after the user cleared it.
                 self?.model.rebaselineClipboardAfterInAppWrite()
+                ClipboardHistoryService.shared.ignoreCurrentPasteboardContents()
             }
         ) { [weak self] result in
             guard let self else { return }
