@@ -64,7 +64,7 @@ is sent anywhere unless a row below says so.
   you copy. Clipboard history is held in memory only, up to the limit you set,
   and is gone when the app quits, except text entries you pin: those are saved
   in `ClipboardPins.json`, readable only by your user account, until you unpin
-  them or clear the history. Items that password managers mark as
+  or remove them; Clear leaves pinned entries in place. Items that password managers mark as
   concealed or transient are skipped.
 - **Selected text.** When you run a prompt shortcut on a selection, the selected
   text is read and sent, with the shortcut's instruction, to the provider you chose.
