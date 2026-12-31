@@ -30,7 +30,7 @@ enum Strings {
         "stats.captures": "Notes & reminders",
         "stats.agentRuns": "Agent msgs",
         "stats.tokens": "Tokens",
-        "stats.tokens.info": "Input (including cached) plus output, as reported by each provider, across NotchFlow chats and agents and your own Claude Code and Codex sessions.",
+        "stats.tokens.info": "Input (including cached) plus output, as reported by each provider, across NotchFlow chats and agents and your own Claude Code and Codex sessions, including their subagents.",
         "stats.tokens.exact": "%@ tokens.",
         "stats.tokens.exact.one": "%@ token.",
         "stats.tokens.since": "Counting since %@.",

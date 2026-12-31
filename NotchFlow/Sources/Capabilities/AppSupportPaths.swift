@@ -53,6 +53,12 @@ public struct TokenLedger: Sendable {
     }
 
     public func append(_ record: Data) throws {
+        try append([record])
+    }
+
+    /// Several records in one write and one flush: a backfill adds thousands.
+    public func append(_ records: [Data]) throws {
+        guard !records.isEmpty else { return }
         let directory = url.deletingLastPathComponent()
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         if !FileManager.default.fileExists(atPath: url.path) {
@@ -62,7 +68,12 @@ public struct TokenLedger: Sendable {
         defer { try? handle.close() }
         try handle.seekToEnd()
         // One write, so a record and its commit newline land together.
-        handle.write(record + Data([0x0A]))
+        var data = Data()
+        for record in records {
+            data.append(record)
+            data.append(0x0A)
+        }
+        handle.write(data)
         try handle.synchronize()
     }
 

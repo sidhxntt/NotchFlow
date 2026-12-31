@@ -464,48 +464,117 @@ final class AgentSessionActivityStore: ObservableObject {
         }
     }
 
+    /// Counts every Claude transcript, the subagents' included: each subagent
+    /// has a file of its own, and on a machine that uses them they are most of
+    /// what is spent.
     private nonisolated static func importRecentClaudeUsage(now: Date) async {
         let oldest = TokenUsageHorizon.oldestCountable(now: now)
         for file in claudeTranscripts.recent(since: oldest, now: now)
-        where !file.url.path.contains("/subagents/") {
+        // A Workflow's journal repeats its agents' results, not their usage.
+        where file.url.lastPathComponent != "journal.jsonl" {
             // An unchanged transcript has nothing new to offer, and a machine
             // with plugins has thousands of them.
-            guard !importedClaudeUsage(file.url, modifiedAt: file.fileModifiedAt) else { continue }
-            let counted = autoreleasepool { importClaudeUsage(file.url, oldest: oldest, now: now) }
+            guard let progress = pendingClaudeUsage(file, now: now) else { continue }
+            let counted = autoreleasepool { importClaudeUsage(file, progress: progress, oldest: oldest) }
             try? await Task.sleep(for: .milliseconds(counted ? 250 : 5))
         }
     }
 
     /// False when the transcript is not one someone worked in.
-    private nonisolated static func importClaudeUsage(_ url: URL, oldest: Date, now: Date) -> Bool {
-        guard let data = read(url, limit: 4 * 1024 * 1024, tail: true),
-              !AgentSessionOrigin.isBackgroundClaude(transcript: data) else { return false }
-        let entries = lines(data)
-        // Usage is shown per project, and only for sessions someone worked
-        // in: a plugin's background runs are not the user's projects.
-        let cwd = claudeLaunchFolder(url, entries: entries)
-        guard AgentSessionOrigin.isUserClaude(entrypoint: entries.compactMap { string($0["entrypoint"]) }.first,
-                                              cwd: cwd) else { return false }
-        let sessionID = entries.compactMap { string($0["sessionId"]) ?? string($0["session_id"]) }.first
-            ?? url.deletingPathExtension().lastPathComponent
-        let project = projectKey(for: cwd)
-        if let project { TokenMeter.shared.assign(project: project, toEventsWithPrefix: "claude:\(sessionID):") }
-        for event in ClaudeTranscriptUsage.events(in: data, identifierPrefix: "claude:\(sessionID)")
-        where event.timestamp >= oldest && event.timestamp <= now {
-            TokenMeter.shared.record(input: event.input, output: event.output, provider: "Claude",
-                                     recordedAt: event.timestamp, identifier: event.id, project: project)
+    private nonisolated static func importClaudeUsage(_ file: AgentTranscriptFiles.Entry, progress: ClaudeUsageProgress,
+                                                      oldest: Date) -> Bool {
+        var progress = progress
+        let url = file.url
+        if progress.session == nil {
+            guard let session = claudeUsageSession(url) else { return false }
+            progress.session = session
         }
+        guard let session = progress.session, session.isUser else {
+            noteClaudeUsage(progress, for: url)
+            return false
+        }
+        let prefix = "claude:\(session.id)"
+        if !session.isSubagent, let project = session.project {
+            TokenMeter.shared.assign(project: project, toEventsWithPrefix: prefix + ":")
+        }
+        guard let offset = ClaudeUsageReader.read(url, from: progress.offset, settled: progress.settled,
+                                                  identifierPrefix: prefix, consume: { events in
+            // Up to this moment, not the pass's start: reading continues past
+            // these events next time, so one dropped here is never offered again.
+            let readAt = Date()
+            TokenMeter.shared.record(events.filter { $0.timestamp >= oldest && $0.timestamp <= readAt },
+                                     provider: "Claude", project: session.project)
+        }) else { return false }
+        progress.offset = offset
+        noteClaudeUsage(progress, for: url)
         return true
     }
 
-    private nonisolated(unsafe) static var importedClaudeUsageAt: [String: Date] = [:]
+    /// Whose usage a transcript holds. Its start says so, and that never
+    /// changes. Nil while the file is too new to say.
+    private nonisolated static func claudeUsageSession(_ url: URL) -> ClaudeUsageSession? {
+        guard let data = read(url, limit: 1024 * 1024, tail: false) else { return nil }
+        // Usage is shown per project, and only for sessions someone worked
+        // in: a plugin's background runs are not the user's projects.
+        if AgentSessionOrigin.isBackgroundClaude(transcript: data) {
+            return .init(id: "", project: nil, isUser: false, isSubagent: false)
+        }
+        let entries = lines(data)
+        guard let cwd = claudeLaunchFolder(url, entries: entries) else { return nil }
+        let isUser = AgentSessionOrigin.isUserClaude(
+            entrypoint: entries.lazy.compactMap { string($0["entrypoint"]) }.first, cwd: cwd)
+        let recordedID = entries.lazy.compactMap { string($0["sessionId"]) ?? string($0["session_id"]) }.first
+        guard let subagents = url.path.range(of: "/subagents/") else {
+            return .init(id: recordedID ?? url.deletingPathExtension().lastPathComponent,
+                         project: projectKey(for: cwd), isUser: isUser, isSubagent: false)
+        }
+        // A subagent is its session's work, in its session's project, even in
+        // a worktree or scratchpad of its own.
+        let root = URL(fileURLWithPath: String(url.path[..<subagents.lowerBound]) + ".jsonl")
+        let rootFolder = read(root, limit: 1024 * 1024, tail: false)
+            .flatMap { claudeLaunchFolder(root, entries: lines($0)) }
+        return .init(id: recordedID ?? root.deletingPathExtension().lastPathComponent,
+                     project: projectKey(for: rootFolder ?? cwd), isUser: isUser, isSubagent: true)
+    }
 
-    /// `importedCodexUsage`, for Claude: records the date as a side effect.
-    private nonisolated static func importedClaudeUsage(_ url: URL, modifiedAt: Date) -> Bool {
+    private struct ClaudeUsageSession {
+        let id: String
+        let project: String?
+        /// A session someone worked in, not a plugin's background run.
+        let isUser: Bool
+        let isSubagent: Bool
+    }
+
+    /// How far one transcript has been counted. Kept for this launch only: the
+    /// first pass after a launch reads each recent transcript whole, and the
+    /// meter ignores what it has already counted.
+    private struct ClaudeUsageProgress {
+        var modifiedAt: Date
+        var settled: Bool
+        var offset: UInt64 = 0
+        var session: ClaudeUsageSession?
+    }
+
+    private nonisolated(unsafe) static var claudeUsageProgress: [String: ClaudeUsageProgress] = [:]
+
+    /// Where to continue counting `file`, or nil when it holds nothing new. A
+    /// transcript read while its last message was still open is read once more
+    /// after it settles, though the file has not changed since.
+    private nonisolated static func pendingClaudeUsage(_ file: AgentTranscriptFiles.Entry, now: Date) -> ClaudeUsageProgress? {
+        let settled = now.timeIntervalSince(file.fileModifiedAt) >= ClaudeUsageReader.settledAfter
         claudeFactsLock.lock(); defer { claudeFactsLock.unlock() }
-        if importedClaudeUsageAt[url.path] == modifiedAt { return true }
-        importedClaudeUsageAt[url.path] = modifiedAt
-        return false
+        guard var progress = claudeUsageProgress[file.url.path] else {
+            return .init(modifiedAt: file.fileModifiedAt, settled: settled)
+        }
+        if progress.modifiedAt == file.fileModifiedAt, progress.settled || !settled { return nil }
+        progress.modifiedAt = file.fileModifiedAt
+        progress.settled = settled
+        return progress
+    }
+
+    private nonisolated static func noteClaudeUsage(_ progress: ClaudeUsageProgress, for url: URL) {
+        claudeFactsLock.lock(); defer { claudeFactsLock.unlock() }
+        claudeUsageProgress[url.path] = progress
     }
 
     private struct CodexRecord {

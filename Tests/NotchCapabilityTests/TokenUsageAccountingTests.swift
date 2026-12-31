@@ -227,3 +227,78 @@ func threadMessageTimeline() {
     #expect(ThreadMessageTimeline.messageDates(turns: nil, rowDate: row, failed: false) == [row, row])
     #expect(ThreadMessageTimeline.messageDates(turns: nil, rowDate: row, failed: true) == [row])
 }
+
+// MARK: - Reading Claude transcripts of any size
+
+private func claudeRecord(_ id: String, output: Int, padding: Int = 0) -> String {
+    let text = String(repeating: "x", count: padding)
+    return #"{"type":"assistant","timestamp":"2026-08-30T08:00:00.000Z","message":{"id":"\#(id)","content":"\#(text)","usage":{"input_tokens":10,"output_tokens":\#(output)}}}"# + "\n"
+}
+
+private func withTranscript(_ text: String, _ body: (URL) throws -> Void) throws {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent("usage-\(UUID().uuidString).jsonl")
+    try Data(text.utf8).write(to: url)
+    defer { try? FileManager.default.removeItem(at: url) }
+    try body(url)
+}
+
+private func append(_ text: String, to url: URL) throws {
+    let handle = try FileHandle(forWritingTo: url)
+    defer { try? handle.close() }
+    try handle.seekToEnd()
+    try handle.write(contentsOf: Data(text.utf8))
+}
+
+private func readUsage(_ url: URL, from offset: UInt64 = 0, settled: Bool,
+                       chunkSize: Int = 64) -> (events: [CodexTranscriptUsageEvent], offset: UInt64?) {
+    var events: [CodexTranscriptUsageEvent] = []
+    let next = ClaudeUsageReader.read(url, from: offset, settled: settled, identifierPrefix: "claude:s",
+                                      chunkSize: chunkSize) { events += $0 }
+    return (events, next)
+}
+
+@Test("usage before the last 4 MB of a Claude transcript is counted")
+func claudeUsageReaderReadsWholeLargeFile() throws {
+    let records = (0..<6).map { claudeRecord("msg-\($0)", output: $0 + 1, padding: 1024 * 1024) }
+    try withTranscript(records.joined()) { url in
+        let read = readUsage(url, settled: true, chunkSize: 4 * 1024 * 1024)
+        #expect(read.events.map(\.id) == (0..<6).map { "claude:s:msg-\($0)" })
+        #expect(read.events.map(\.output) == [1, 2, 3, 4, 5, 6])
+    }
+}
+
+@Test("a message still being written is held back, then counted at its final size")
+func claudeUsageReaderHoldsOpenMessage() throws {
+    try withTranscript(claudeRecord("msg-a", output: 5) + claudeRecord("msg-b", output: 2)) { url in
+        let first = readUsage(url, settled: false)
+        #expect(first.events.map(\.id) == ["claude:s:msg-a"])
+
+        try append(claudeRecord("msg-b", output: 90) + claudeRecord("msg-c", output: 7), to: url)
+        let second = readUsage(url, from: try #require(first.offset), settled: false)
+        #expect(second.events.map(\.id) == ["claude:s:msg-b"])
+        #expect(second.events.map(\.output) == [90])
+
+        let third = readUsage(url, from: try #require(second.offset), settled: true)
+        #expect(third.events.map(\.id) == ["claude:s:msg-c"])
+        #expect(readUsage(url, from: try #require(third.offset), settled: true).events.isEmpty)
+    }
+}
+
+@Test("a half-written last line is read again once it is whole")
+func claudeUsageReaderWaitsForWholeLine() throws {
+    let line = claudeRecord("msg-b", output: 3)
+    try withTranscript(claudeRecord("msg-a", output: 1) + line.prefix(40)) { url in
+        let first = readUsage(url, settled: false)
+        try append(String(line.dropFirst(40)), to: url)
+        let second = readUsage(url, from: try #require(first.offset), settled: true)
+        #expect((first.events + second.events).map(\.id) == ["claude:s:msg-a", "claude:s:msg-b"])
+    }
+}
+
+@Test("a transcript shorter than the stored offset is read from its start")
+func claudeUsageReaderRestartsAfterTruncation() throws {
+    try withTranscript(claudeRecord("msg-a", output: 1)) { url in
+        #expect(readUsage(url, from: 1_000_000, settled: true).events.map(\.id) == ["claude:s:msg-a"])
+    }
+    #expect(readUsage(URL(fileURLWithPath: "/nonexistent.jsonl"), settled: true).offset == nil)
+}

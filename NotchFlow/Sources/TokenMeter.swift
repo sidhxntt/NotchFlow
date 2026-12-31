@@ -196,76 +196,113 @@ final class TokenMeter: @unchecked Sendable {
     /// its stream is being parsed on.
     func record(input: Int, output: Int, provider: String = "Chat",
                 recordedAt: Date = Date(), identifier: String? = nil, project: String? = nil) {
-        let sum = max(0, input) + max(0, output)
-        guard sum > 0 else { return }
+        add([.init(input: input, output: output, provider: provider, recordedAt: recordedAt,
+                   identifier: identifier, project: project)])
+    }
+
+    /// Adds a batch read from one session's transcript, with one write to disk
+    /// for all of it.
+    func record(_ events: [CodexTranscriptUsageEvent], provider: String, project: String?) {
+        add(events.map {
+            .init(input: $0.input, output: $0.output, provider: provider, recordedAt: $0.timestamp,
+                  identifier: $0.id, project: project)
+        })
+    }
+
+    private struct Report {
+        let input: Int
+        let output: Int
+        let provider: String
+        let recordedAt: Date
+        let identifier: String?
+        let project: String?
+    }
+
+    /// The most events kept. A heavy eight days with subagents is about 16,000.
+    private static let eventCapacity = 60_000
+
+    private func add(_ reports: [Report]) {
+        let reports = reports.filter { max(0, $0.input) + max(0, $0.output) > 0 }
+        guard !reports.isEmpty else { return }
         let now = Date()
+        var added: [UsageEvent] = []
+        var newIdentifiers: [Data] = []
+        var changedProject = false
         lock.lock()
-        if let identifier {
-            // An identified event is one an importer may offer again. Past the
-            // window its identifier could already be forgotten by the time it
-            // is, so it is not counted at all rather than possibly twice.
-            guard TokenUsageHorizon.acceptsIdentified(eventDate: recordedAt, now: now) else {
-                lock.unlock()
-                return
-            }
-            if counted.contains(identifier) {
-                // The transcript importer intentionally re-offers known events
-                // so a changed tail can fill any gap. A duplicate that adds no
-                // data is not a persistence event: rewriting the complete
-                // journal for each one turned an initial history import into
-                // sustained 100% CPU.
-                var changedProject = false
-                if project != nil, projectless.remove(identifier) != nil,
-                   let index = events.firstIndex(where: { $0.identifier == identifier }),
-                   events[index].project == nil {
-                    events[index].project = project
-                    changedProject = true
+        for report in reports {
+            if let identifier = report.identifier {
+                // An identified event is one an importer may offer again. Past the
+                // window its identifier could already be forgotten by the time it
+                // is, so it is not counted at all rather than possibly twice.
+                guard TokenUsageHorizon.acceptsIdentified(eventDate: report.recordedAt, now: now) else { continue }
+                if counted.contains(identifier) {
+                    // The transcript importer intentionally re-offers known events
+                    // so a changed tail can fill any gap. A duplicate that adds no
+                    // data is not a persistence event: rewriting the complete
+                    // journal for each one turned an initial history import into
+                    // sustained 100% CPU.
+                    if report.project != nil, projectless.remove(identifier) != nil,
+                       let index = events.firstIndex(where: { $0.identifier == identifier }),
+                       events[index].project == nil {
+                        events[index].project = report.project
+                        changedProject = true
+                    }
+                    continue
                 }
-                let savedEvents = events
-                lock.unlock()
-                if changedProject { persist(events: savedEvents) }
-                return
+                counted.insert(identifier, eventDate: report.recordedAt)
+                if report.project == nil { projectless.insert(identifier) }
+                if let record = CountedUsageIdentifiers.record(identifier: identifier, date: report.recordedAt) {
+                    newIdentifiers.append(record)
+                }
             }
-            counted.insert(identifier, eventDate: recordedAt)
-            if project == nil { projectless.insert(identifier) }
+            let event = UsageEvent(identifier: report.identifier, project: report.project, date: report.recordedAt,
+                                   provider: report.provider,
+                                   input: max(0, report.input), output: max(0, report.output))
+            total += event.input + event.output
+            events.append(event)
+            added.append(event)
         }
-        total += sum
+        guard !added.isEmpty else {
+            let savedEvents = events
+            lock.unlock()
+            if changedProject { persist(events: savedEvents) }
+            return
+        }
         let stampNeeded = since == nil
         if stampNeeded {
             since = Date()
             sinceVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
         }
-        let event = UsageEvent(identifier: identifier, project: project, date: recordedAt, provider: provider,
-                               input: max(0, input), output: max(0, output))
-        events.append(event)
         // A seven-day monitor needs one extra day of slack around a calendar
         // boundary — the same cutoff the importers offer from. The cap also
         // prevents an unusually chatty session from turning the journal into
         // an unbounded event archive. Neither cut forgets what was counted:
         // that is `counted`'s job, on its own longer window.
         let oldest = TokenUsageHorizon.oldestCountable(now: now)
-        let compacted = events.contains { $0.date < oldest } || events.count > 20_000
+        let before = events.count
         events.removeAll { $0.date < oldest }
-        if events.count > 20_000 { events.removeFirst(events.count - 20_000) }
+        if events.count > Self.eventCapacity {
+            // By date, not position: a backfill appends old events last. A tenth
+            // of slack, so a full list is not rewritten for every new event.
+            events.sort { $0.date < $1.date }
+            events.removeFirst(events.count - Self.eventCapacity * 9 / 10)
+        }
+        let rewrite = events.count != before || changedProject
         let (newTotal, stamp, version, savedEvents) = (total, since, sinceVersion, events)
 
         // The identifier journal: one appended line per new identifier, and an
         // hourly rewrite once some have aged out.
-        var identifierAppend: Data?
         var identifierSnapshot: [Data]?
         if now.timeIntervalSince(lastIdentifierPrune) > 60 * 60 {
             lastIdentifierPrune = now
             if counted.prune(now: now) { identifierSnapshot = counted.records() }
         }
-        if identifierSnapshot == nil, let identifier {
-            identifierAppend = CountedUsageIdentifiers.record(identifier: identifier, date: recordedAt)
-        }
         identifierIOLock.lock()
         lock.unlock()
         if let identifierSnapshot {
             try? identifierJournal?.replace(with: identifierSnapshot)
-        } else if let identifierAppend {
-            try? identifierJournal?.append(identifierAppend)
+        } else {
+            try? identifierJournal?.append(newIdentifiers)
         }
         identifierIOLock.unlock()
 
@@ -274,7 +311,7 @@ final class TokenMeter: @unchecked Sendable {
             defaults.set(stamp, forKey: Key.since)
             defaults.set(version, forKey: Key.sinceVersion)
         }
-        persist(appending: event, snapshot: savedEvents, compacted: compacted)
+        persist(appending: added, snapshot: savedEvents, compacted: rewrite)
     }
 
     /// Files every stored event of one session under `project`. An importer
@@ -388,7 +425,7 @@ final class TokenMeter: @unchecked Sendable {
         }
     }
 
-    private func persist(appending event: UsageEvent, snapshot: [UsageEvent], compacted: Bool) {
+    private func persist(appending added: [UsageEvent], snapshot: [UsageEvent], compacted: Bool) {
         guard let ledger else {
             persist(events: snapshot)
             return
@@ -397,7 +434,8 @@ final class TokenMeter: @unchecked Sendable {
             persist(events: snapshot)
             return
         }
-        guard let encoded = try? JSONEncoder().encode(event), (try? ledger.append(encoded)) != nil else {
+        guard let encoded = try? added.map({ try JSONEncoder().encode($0) }),
+              (try? ledger.append(encoded)) != nil else {
             // A full defaults snapshot is less efficient, but it is safer than
             // accepting a reported token count that disappears on restart.
             persist(events: snapshot)
