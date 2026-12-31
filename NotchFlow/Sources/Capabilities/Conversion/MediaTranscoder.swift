@@ -136,14 +136,14 @@ enum MediaTranscoder {
             group.enter()
             // The first lane is the picture when there is one, and the picture
             // is what takes the time.
-            lane.start(on: DispatchQueue(label: "app.notchflow.conversion.lane", qos: .userInitiated),
-                       progress: { seconds in
+            lane.start(progress: { seconds in
                            if index == 0, duration > 0 { job.report(seconds / duration) }
                        },
                        shouldStop: { job.isCancelled || session.hasFailed },
                        completion: { group.leave() })
         }
-        job.onCancel({ session.cancel() }) { group.wait() }
+        job.wait(for: group, hasFailed: { session.hasFailed }, stopLanes: { lanes.forEach { $0.stop() } })
+        if job.isCancelled { session.cancel() }
         try job.checkpoint()
 
         if reader.status == .failed || writer.status == .failed {
@@ -151,9 +151,7 @@ enum MediaTranscoder {
             session.cancel()
             throw error ?? ConversionError.failed("The file is damaged or in a format macOS can't read")
         }
-        let finished = DispatchSemaphore(value: 0)
-        writer.finishWriting { finished.signal() }
-        job.onCancel({ session.cancel() }) { finished.wait() }
+        job.finish(writer, cancel: { session.cancel() })
         try job.checkpoint()
         guard writer.status == .completed else {
             throw writer.error ?? ConversionError.failed("Couldn't save the converted file")
@@ -310,6 +308,8 @@ private final class MediaLane: @unchecked Sendable {
     private var nextFrameTime = -Double.infinity
     private var isFinished = false
     private(set) var didWrite = false
+    private var completion: (@Sendable () -> Void)?
+    private let queue = DispatchQueue(label: "app.notchflow.conversion.lane", qos: .userInitiated)
 
     init(source: AVAssetReaderOutput, sink: AVAssetWriterInput, frameRateLimit: Double?) {
         self.source = source
@@ -317,27 +317,39 @@ private final class MediaLane: @unchecked Sendable {
         self.frameRateLimit = frameRateLimit
     }
 
-    func start(on queue: DispatchQueue, progress: @escaping @Sendable (Double) -> Void,
+    func start(progress: @escaping @Sendable (Double) -> Void,
                shouldStop: @escaping @Sendable () -> Bool, completion: @escaping @Sendable () -> Void) {
+        queue.sync { self.completion = completion }
         sink.requestMediaDataWhenReady(on: queue) { [self] in
             guard !isFinished else { return }
             while sink.isReadyForMoreMediaData {
-                guard !shouldStop(), let buffer = source.copyNextSampleBuffer() else { return finish(completion) }
+                guard !shouldStop(), let buffer = source.copyNextSampleBuffer() else { return finish() }
                 // A buffer with no samples only marks a gap.
                 guard CMSampleBufferGetNumSamples(buffer) > 0 else { continue }
                 let time = CMSampleBufferGetPresentationTimeStamp(buffer).seconds
                 if time.isFinite { progress(time) }
                 guard isWanted(time) else { continue }
-                guard sink.append(buffer) else { return finish(completion) }
+                guard sink.append(buffer) else { return finish() }
                 didWrite = true
             }
         }
     }
 
-    private func finish(_ completion: () -> Void) {
-        isFinished = true
+    private func finish() {
         sink.markAsFinished()
-        completion()
+        end()
+    }
+
+    /// Ends the lane without the writer's help. Safe to call more than once.
+    func stop() {
+        queue.async { [self] in end() }
+    }
+
+    private func end() {
+        guard !isFinished else { return }
+        isFinished = true
+        completion?()
+        completion = nil
     }
 
     /// Drops frames that come faster than the limit, keeping an even beat.
@@ -352,8 +364,8 @@ private final class MediaLane: @unchecked Sendable {
     }
 }
 
-/// The reader and writer as a cancel sees them: both may be stopped from any
-/// thread, which the framework documents but does not declare.
+/// The reader and writer together. Cancel them only once every lane has
+/// stopped: neither may be cancelled while it is being read from or written to.
 private final class MediaSession: @unchecked Sendable {
     private let reader: AVAssetReader
     private let writer: AVAssetWriter

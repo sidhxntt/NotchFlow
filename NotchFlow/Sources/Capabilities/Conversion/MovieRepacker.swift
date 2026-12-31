@@ -65,15 +65,15 @@ enum MovieRepacker {
             group.enter()
             lane.start(shouldStop: { job.isCancelled || session.hasFailed }) { group.leave() }
         }
-        job.onCancel({ session.cancel() }) { group.wait() }
+        let started = lanes
+        job.wait(for: group, hasFailed: { session.hasFailed }, stopLanes: { started.forEach { $0.stop() } })
+        if job.isCancelled { session.cancel() }
         try job.checkpoint()
         if let failure = lanes.compactMap(\.failure).first {
             session.cancel()
             throw failure
         }
-        let finished = DispatchSemaphore(value: 0)
-        writer.finishWriting { finished.signal() }
-        finished.wait()
+        job.finish(writer, cancel: { session.cancel() })
         try job.checkpoint()
         guard writer.status == .completed else {
             throw writer.error ?? ConversionError.failed("The file is damaged or in a format macOS can't read")
@@ -125,7 +125,9 @@ private protocol SampleProducer: AnyObject {
 private final class RepackLane: @unchecked Sendable {
     private let producer: SampleProducer
     private let input: AVAssetWriterInput
+    private let queue = DispatchQueue(label: "app.notchflow.conversion.repack", qos: .userInitiated)
     private var isFinished = false
+    private var completion: (@Sendable () -> Void)?
     private(set) var failure: Error?
 
     init(producer: SampleProducer, input: AVAssetWriterInput) {
@@ -134,23 +136,35 @@ private final class RepackLane: @unchecked Sendable {
     }
 
     func start(shouldStop: @escaping @Sendable () -> Bool, completion: @escaping @Sendable () -> Void) {
-        input.requestMediaDataWhenReady(on: DispatchQueue(label: "app.notchflow.conversion.repack", qos: .userInitiated)) { [self] in
+        queue.sync { self.completion = completion }
+        input.requestMediaDataWhenReady(on: queue) { [self] in
             guard !isFinished else { return }
             while input.isReadyForMoreMediaData {
                 do {
-                    guard !shouldStop(), let sample = try producer.next(), input.append(sample) else { return finish(completion) }
+                    guard !shouldStop(), let sample = try producer.next(), input.append(sample) else { return finish() }
                 } catch {
                     failure = error
-                    return finish(completion)
+                    return finish()
                 }
             }
         }
     }
 
-    private func finish(_ completion: () -> Void) {
-        isFinished = true
+    private func finish() {
         input.markAsFinished()
-        completion()
+        end()
+    }
+
+    /// Ends the lane without the writer's help. Safe to call more than once.
+    func stop() {
+        queue.async { [self] in end() }
+    }
+
+    private func end() {
+        guard !isFinished else { return }
+        isFinished = true
+        completion?()
+        completion = nil
     }
 }
 

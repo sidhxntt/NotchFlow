@@ -338,7 +338,9 @@ final class ConversionMediaTests: ConversionTestCase {
     func testCancellingAVideoStopsAndLeavesNothing() throws {
         let clip = root.appendingPathComponent("long.mov")
         try MediaFixture.video(clip, width: 1920, height: 1080, seconds: 6, hasSound: true)
-        for target in ["gif", "ultra"] {
+        // Several times: a cancel that landed while the writer was busy used to
+        // leave the job waiting for ever, about every other run.
+        for target in ["gif"] + Array(repeating: "ultra", count: 8) {
             let action = try action(target, for: clip)
             let started = expectation(description: "under way")
             started.assertForOverFulfill = false
@@ -351,13 +353,32 @@ final class ConversionMediaTests: ConversionTestCase {
             }
             wait(for: [started], timeout: 30)
             job.cancel()
-            // Under a second on a Mac. A CI virtual machine has no video encoder
-            // of its own and takes many seconds to let go of a frame; what
-            // matters there is that it does stop.
-            wait(for: [finished], timeout: 60)
+            wait(for: [finished], timeout: 20)
             XCTAssertEqual(outcome.value?.message, "Cancelled", target)
         }
         XCTAssertEqual(names(in: ""), ["long.mov"], "no output, no partial file, no folder")
+    }
+
+    /// A cancel can land at any moment: before the first frame, while one is
+    /// being read, or while the file is being closed. Stopping macOS's reader
+    /// while a frame was being read from it crashed the app.
+    func testCancellingAtAnyMomentNeitherHangsNorCrashes() throws {
+        let clip = root.appendingPathComponent("clip.mov")
+        try MediaFixture.video(clip, width: 1280, height: 720, seconds: 3, hasSound: true)
+        for round in 0..<36 {
+            let action = try action(["ultra", "mp4", "gif", "m4a"][round % 4], for: clip)
+            let job = ConversionJob()
+            let finished = expectation(description: "round \(round)")
+            DispatchQueue.global().async {
+                _ = FileConversionService.execute(action: action, input: clip, job: job)
+                finished.fulfill()
+            }
+            usleep(UInt32(round) * 6_000)
+            job.cancel()
+            wait(for: [finished], timeout: 20)
+        }
+        let leftovers = (try? FileManager.default.subpathsOfDirectory(atPath: root.path)) ?? []
+        XCTAssertFalse(leftovers.contains { $0.contains("notchflow-partial") }, "\(leftovers)")
     }
 }
 

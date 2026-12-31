@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 
 /// How a conversion ends when it does not simply produce its file.
@@ -81,6 +82,35 @@ final class ConversionJob: @unchecked Sendable {
 
     func idleTime(now: Date = Date()) -> TimeInterval {
         lock.withLock { lastActivity }.map { now.timeIntervalSince($0) } ?? 0
+    }
+
+    /// Waits for `group`, the lanes feeding an `AVAssetWriter`, and ends them
+    /// early on a cancel or a failure.
+    ///
+    /// Two things the framework is strict about. A writer that has failed may
+    /// never call a lane back, and a lane waiting for that call would wait for
+    /// ever, so the lanes are ended from here. And a reader or writer must not
+    /// be cancelled while another thread is reading from it or appending to it
+    /// (it crashes), so the caller does that only after this returns, when
+    /// every lane has stopped.
+    func wait(for group: DispatchGroup, hasFailed: () -> Bool, stopLanes: @escaping @Sendable () -> Void) {
+        onCancel(stopLanes) {
+            while group.wait(timeout: .now() + 0.25) == .timedOut {
+                if isCancelled || hasFailed() { stopLanes() }
+            }
+        }
+    }
+
+    /// Finishes `writer`, or gives up on it soon after a cancel.
+    func finish(_ writer: AVAssetWriter, cancel: @escaping @Sendable () -> Void) {
+        let finished = DispatchSemaphore(value: 0)
+        writer.finishWriting { finished.signal() }
+        onCancel(cancel) {
+            var waits = 0
+            while finished.wait(timeout: .now() + 0.25) == .timedOut, waits < 20 {
+                if isCancelled { waits += 1 }
+            }
+        }
     }
 
     // MARK: Files to throw away
