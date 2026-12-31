@@ -655,51 +655,6 @@ public enum CodexTranscriptUsage {
     }
 }
 
-/// Extracts one real Claude usage reading per provider message. Claude writes
-/// multiple streaming snapshots with the same message id, so those snapshots
-/// are intentionally counted once, at the largest value any of them reported:
-/// the output count can still be growing in the earlier ones.
-public enum ClaudeTranscriptUsage {
-    public static func events(in data: Data, identifierPrefix: String) -> [CodexTranscriptUsageEvent] {
-        var order: [String] = []
-        var readings: [String: (timestamp: Date, input: Int, output: Int)] = [:]
-        for line in String(decoding: data, as: UTF8.self).split(separator: "\n") {
-            guard let item = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
-                  item["type"] as? String == "assistant",
-                  let message = item["message"] as? [String: Any],
-                  let usage = message["usage"] as? [String: Any],
-                  let identifier = (message["id"] as? String) ?? (item["uuid"] as? String)
-            else { continue }
-            let input = number(usage["input_tokens"]) + number(usage["cache_read_input_tokens"]) + number(usage["cache_creation_input_tokens"])
-            let output = number(usage["output_tokens"])
-            if let seen = readings[identifier] {
-                readings[identifier] = (seen.timestamp, max(seen.input, input), max(seen.output, output))
-                continue
-            }
-            guard let timestamp = date(item["timestamp"] as? String) else { continue }
-            order.append(identifier)
-            readings[identifier] = (timestamp, input, output)
-        }
-        return order.compactMap { identifier in
-            guard let reading = readings[identifier], reading.input + reading.output > 0 else { return nil }
-            return .init(id: "\(identifierPrefix):\(identifier)", timestamp: reading.timestamp,
-                         input: reading.input, output: reading.output)
-        }
-    }
-
-    private static func number(_ value: Any?) -> Int {
-        if let value = value as? Int { return value }
-        return (value as? NSNumber)?.intValue ?? 0
-    }
-
-    private static func date(_ value: String?) -> Date? {
-        guard let value else { return nil }
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return formatter.date(from: value) ?? ISO8601DateFormatter().date(from: value)
-    }
-}
-
 /// The latest model-window occupancy reported by a Codex transcript.
 public struct CodexTranscriptContext: Equatable, Sendable {
     public let used: Int

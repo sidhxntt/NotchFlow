@@ -59,7 +59,10 @@ final class ClaudeAgentStreamState: AgentEventParser {
                   let obj = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
                   let type = obj["type"] as? String
             else { continue }
-            if let session = obj["session_id"] as? String, !session.isEmpty { usageSession = session }
+            if let session = obj["session_id"] as? String, !session.isEmpty, session != usageSession {
+                usageSession = session
+                TokenMeter.shared.noteNotchFlowClaudeSession(session)
+            }
             switch type {
             case "stream_event":
                 // The token-level half of the stream (`--include-partial-messages`).

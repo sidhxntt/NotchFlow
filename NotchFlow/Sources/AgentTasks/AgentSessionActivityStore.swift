@@ -238,7 +238,9 @@ final class AgentSessionActivityStore: ObservableObject {
             // eight-day backfill, then keep that backfill out of the UI path.
             if shouldImportCodexUsage {
                 await Self.importRecentCodexUsage(now: now)
-                await Self.importRecentClaudeUsage(now: now)
+                await Self.importClaudeWork(now: now)
+                await Self.importCodexWork(now: now)
+                Self.finishWorkImport(now: now)
                 await MainActor.run { self?.usageImportInFlight = false }
             }
         }
@@ -467,114 +469,178 @@ final class AgentSessionActivityStore: ObservableObject {
     /// Counts every Claude transcript, the subagents' included: each subagent
     /// has a file of its own, and on a machine that uses them they are most of
     /// what is spent.
-    private nonisolated static func importRecentClaudeUsage(now: Date) async {
+    ///
+    /// One read feeds both the token meter and Stats' agent work. How far it
+    /// got is kept with the agent work, so a launch continues where the last
+    /// one stopped.
+    private nonisolated static func importClaudeWork(now: Date) async {
         let oldest = TokenUsageHorizon.oldestCountable(now: now)
-        for file in claudeTranscripts.recent(since: oldest, now: now)
+        // All of them, however old: the first pass is Stats' history.
+        for file in claudeTranscripts.recent(since: .distantPast, now: now)
         // A Workflow's journal repeats its agents' results, not their usage.
         where file.url.lastPathComponent != "journal.jsonl" {
             // An unchanged transcript has nothing new to offer, and a machine
             // with plugins has thousands of them.
-            guard let progress = pendingClaudeUsage(file, now: now) else { continue }
-            let counted = autoreleasepool { importClaudeUsage(file, progress: progress, oldest: oldest) }
-            try? await Task.sleep(for: .milliseconds(counted ? 250 : 5))
+            guard let source = pendingWorkSource(file, now: now, make: claudeWorkSource) else { continue }
+            autoreleasepool { importClaudeWork(file, source: source, oldest: oldest) }
+            await pauseImport()
         }
     }
 
-    /// False when the transcript is not one someone worked in.
-    private nonisolated static func importClaudeUsage(_ file: AgentTranscriptFiles.Entry, progress: ClaudeUsageProgress,
-                                                      oldest: Date) -> Bool {
-        var progress = progress
-        let url = file.url
-        if progress.session == nil {
-            guard let session = claudeUsageSession(url) else { return false }
-            progress.session = session
-        }
-        guard let session = progress.session, session.isUser else {
-            noteClaudeUsage(progress, for: url)
-            return false
-        }
-        let prefix = "claude:\(session.id)"
-        if !session.isSubagent, let project = session.project {
+    private nonisolated static func importClaudeWork(_ file: AgentTranscriptFiles.Entry,
+                                                     source: AgentWorkArchive.Source, oldest: Date) {
+        var source = source
+        let prefix = "claude:\(source.sessionID)"
+        // The meter keeps "No project" as no project at all.
+        let project = source.project == AIActivityProject.externalSessions ? nil : source.project
+        if !source.isSubagent, let project {
             TokenMeter.shared.assign(project: project, toEventsWithPrefix: prefix + ":")
         }
-        guard let offset = ClaudeUsageReader.read(url, from: progress.offset, settled: progress.settled,
-                                                  identifierPrefix: prefix, consume: { events in
-            // Up to this moment, not the pass's start: reading continues past
-            // these events next time, so one dropped here is never offered again.
-            let readAt = Date()
-            TokenMeter.shared.record(events.filter { $0.timestamp >= oldest && $0.timestamp <= readAt },
-                                     provider: "Claude", project: session.project)
-        }) else { return false }
-        progress.offset = offset
-        noteClaudeUsage(progress, for: url)
-        return true
+        var events: [AgentWorkEvent] = []
+        guard let offset = ClaudeTranscriptReader.read(file.url, from: source.offset, settled: source.settled,
+                                                       consume: { events += $0 }) else { return }
+        // Up to this moment, not the pass's start: reading continues past these
+        // events next time, so one dropped here is never offered again.
+        let readAt = Date()
+        TokenMeter.shared.record(events.compactMap { event in
+            guard case .usage(let id, let counts) = event.kind,
+                  event.date >= oldest, event.date <= readAt else { return nil }
+            return .init(id: "\(prefix):\(id)", timestamp: event.date, input: counts.input, output: counts.output)
+        }, provider: "Claude", project: project)
+        source.offset = offset
+        AgentWorkStore.shared.update { $0.add(events, from: file.url.path, source: source) }
     }
 
-    /// Whose usage a transcript holds. Its start says so, and that never
-    /// changes. Nil while the file is too new to say.
-    private nonisolated static func claudeUsageSession(_ url: URL) -> ClaudeUsageSession? {
-        guard let data = read(url, limit: 1024 * 1024, tail: false) else { return nil }
-        // Usage is shown per project, and only for sessions someone worked
-        // in: a plugin's background runs are not the user's projects.
-        if AgentSessionOrigin.isBackgroundClaude(transcript: data) {
-            return .init(id: "", project: nil, isUser: false, isSubagent: false)
+    /// Codex's side of Stats' agent work. Its tokens reach the meter through
+    /// `importRecentCodexUsage`.
+    private nonisolated static func importCodexWork(now: Date) async {
+        for file in recentCodexFiles(since: .distantPast, now: now) {
+            guard var source = pendingWorkSource(file, now: now, make: codexWorkSource) else { continue }
+            autoreleasepool {
+                var context = source.codex ?? .init()
+                var events: [AgentWorkEvent] = []
+                guard let offset = CodexTranscriptReader.read(file.url, from: source.offset, context: &context,
+                                                              consume: { events += $0 }) else { return }
+                source.offset = offset
+                source.codex = context
+                AgentWorkStore.shared.update { $0.add(events, from: file.url.path, source: source) }
+            }
+            await pauseImport()
         }
+    }
+
+    /// Ends a pass: forgets transcripts that are gone, and saves.
+    private nonisolated static func finishWorkImport(now: Date) {
+        let known = Set((claudeTranscripts.recent(since: .distantPast, now: now)
+            + recentCodexFiles(since: .distantPast, now: now)).map(\.url.path))
+        // An empty listing is a folder that could not be read, not a machine
+        // whose every session was deleted.
+        let exists: (String) -> Bool = { known.isEmpty || known.contains($0) }
+        let today = Calendar.current.startOfDay(for: now)
+        let (total, isMissingSome) = AgentWorkStore.shared.read { archive in
+            (archive.totalTokens, archive.sources.keys.contains { !exists($0) })
+        }
+        // Only when there is something to do: a change rewrites the file.
+        if isMissingSome || today != workTidiedOn {
+            AgentWorkStore.shared.update { $0.tidy(existing: exists, now: now) }
+            workTidiedOn = today
+        }
+        TokenMeter.shared.raiseTotal(toAtLeast: total)
+        AgentWorkStore.shared.save(finishedPass: true)
+    }
+
+    /// Between transcripts. A first pass can have gigabytes to read, so it
+    /// leaves room for the resting notch, and saves as it goes.
+    private nonisolated static func pauseImport() async {
+        workReadsSinceSave += 1
+        if workReadsSinceSave >= 40 {
+            workReadsSinceSave = 0
+            AgentWorkStore.shared.save()
+        }
+        try? await Task.sleep(for: .milliseconds(250))
+    }
+
+    /// Touched only by the one import pass that can run at a time.
+    private nonisolated(unsafe) static var workReadsSinceSave = 0
+    private nonisolated(unsafe) static var workTidiedOn: Date?
+
+    /// Where to continue reading `file`, or nil when it holds nothing new or is
+    /// not a session someone worked in. A transcript read while its last
+    /// message was still open is read once more after it settles, though the
+    /// file has not changed since.
+    private nonisolated static func pendingWorkSource(
+        _ file: AgentTranscriptFiles.Entry, now: Date,
+        make: (AgentTranscriptFiles.Entry) -> WorkSourceAnswer
+    ) -> AgentWorkArchive.Source? {
+        let path = file.url.path
+        let settled = now.timeIntervalSince(file.fileModifiedAt) >= ClaudeTranscriptReader.settledAfter
+        let (known, background) = AgentWorkStore.shared.read { ($0.sources[path], $0.isBackground(path)) }
+        guard !background else { return nil }
+        if var known {
+            // The archive's dates have been through JSON, which can cost the
+            // last digit.
+            if abs(known.modifiedAt.timeIntervalSince(file.fileModifiedAt)) < 0.001, known.settled || !settled { return nil }
+            known.modifiedAt = file.fileModifiedAt
+            known.settled = settled
+            return known
+        }
+        switch make(file) {
+        case .source(var source):
+            source.settled = settled
+            return source
+        case .background:
+            AgentWorkStore.shared.update { $0.noteBackground(path) }
+            return nil
+        case .unknown:
+            return nil
+        }
+    }
+
+    private enum WorkSourceAnswer {
+        case source(AgentWorkArchive.Source)
+        /// A plugin's or script's run, for good.
+        case background
+        /// Too new to say.
+        case unknown
+    }
+
+    /// Whose work a Claude transcript holds. Its start says so, and that never
+    /// changes.
+    private nonisolated static func claudeWorkSource(_ file: AgentTranscriptFiles.Entry) -> WorkSourceAnswer {
+        let url = file.url
+        guard let data = read(url, limit: 1024 * 1024, tail: false) else { return .unknown }
+        let subagents = url.path.range(of: "/subagents/")
+        let root = subagents.map { URL(fileURLWithPath: String(url.path[..<$0.lowerBound]) + ".jsonl") }
+        // Shown per project, and only for sessions someone worked in: a
+        // plugin's background runs are not the user's projects. NotchFlow's own
+        // agents run the same way, and are.
+        let fileSession = (root ?? url).deletingPathExtension().lastPathComponent
+        let launched = TokenMeter.shared.isNotchFlowClaudeSession(fileSession)
+        if !launched, AgentSessionOrigin.isBackgroundClaude(transcript: data) { return .background }
         let entries = lines(data)
-        guard let cwd = claudeLaunchFolder(url, entries: entries) else { return nil }
-        let isUser = AgentSessionOrigin.isUserClaude(
-            entrypoint: entries.lazy.compactMap { string($0["entrypoint"]) }.first, cwd: cwd)
-        let recordedID = entries.lazy.compactMap { string($0["sessionId"]) ?? string($0["session_id"]) }.first
-        guard let subagents = url.path.range(of: "/subagents/") else {
-            return .init(id: recordedID ?? url.deletingPathExtension().lastPathComponent,
-                         project: projectKey(for: cwd), isUser: isUser, isSubagent: false)
-        }
+        guard let cwd = claudeLaunchFolder(url, entries: entries) else { return .unknown }
+        guard launched || AgentSessionOrigin.isUserClaude(
+            entrypoint: entries.lazy.compactMap { string($0["entrypoint"]) }.first, cwd: cwd) else { return .background }
         // A subagent is its session's work, in its session's project, even in
         // a worktree or scratchpad of its own.
-        let root = URL(fileURLWithPath: String(url.path[..<subagents.lowerBound]) + ".jsonl")
-        let rootFolder = read(root, limit: 1024 * 1024, tail: false)
-            .flatMap { claudeLaunchFolder(root, entries: lines($0)) }
-        return .init(id: recordedID ?? root.deletingPathExtension().lastPathComponent,
-                     project: projectKey(for: rootFolder ?? cwd), isUser: isUser, isSubagent: true)
-    }
-
-    private struct ClaudeUsageSession {
-        let id: String
-        let project: String?
-        /// A session someone worked in, not a plugin's background run.
-        let isUser: Bool
-        let isSubagent: Bool
-    }
-
-    /// How far one transcript has been counted. Kept for this launch only: the
-    /// first pass after a launch reads each recent transcript whole, and the
-    /// meter ignores what it has already counted.
-    private struct ClaudeUsageProgress {
-        var modifiedAt: Date
-        var settled: Bool
-        var offset: UInt64 = 0
-        var session: ClaudeUsageSession?
-    }
-
-    private nonisolated(unsafe) static var claudeUsageProgress: [String: ClaudeUsageProgress] = [:]
-
-    /// Where to continue counting `file`, or nil when it holds nothing new. A
-    /// transcript read while its last message was still open is read once more
-    /// after it settles, though the file has not changed since.
-    private nonisolated static func pendingClaudeUsage(_ file: AgentTranscriptFiles.Entry, now: Date) -> ClaudeUsageProgress? {
-        let settled = now.timeIntervalSince(file.fileModifiedAt) >= ClaudeUsageReader.settledAfter
-        claudeFactsLock.lock(); defer { claudeFactsLock.unlock() }
-        guard var progress = claudeUsageProgress[file.url.path] else {
-            return .init(modifiedAt: file.fileModifiedAt, settled: settled)
+        let rootFolder = root.flatMap { root in
+            read(root, limit: 1024 * 1024, tail: false).flatMap { claudeLaunchFolder(root, entries: lines($0)) }
         }
-        if progress.modifiedAt == file.fileModifiedAt, progress.settled || !settled { return nil }
-        progress.modifiedAt = file.fileModifiedAt
-        progress.settled = settled
-        return progress
+        let sessionID = entries.lazy.compactMap { string($0["sessionId"]) ?? string($0["session_id"]) }.first ?? fileSession
+        return .source(.init(modifiedAt: file.fileModifiedAt, sessionID: sessionID,
+                             project: AIActivityProject.display(projectKey(for: rootFolder ?? cwd)),
+                             agent: "Claude", isSubagent: root != nil))
     }
 
-    private nonisolated static func noteClaudeUsage(_ progress: ClaudeUsageProgress, for url: URL) {
-        claudeFactsLock.lock(); defer { claudeFactsLock.unlock() }
-        claudeUsageProgress[url.path] = progress
+    private nonisolated static func codexWorkSource(_ file: AgentTranscriptFiles.Entry) -> WorkSourceAnswer {
+        guard let facts = codexFacts(file.url, modifiedAt: file.fileModifiedAt) else { return .unknown }
+        let launched = TokenMeter.shared.isNotchFlowCodexSession(facts.identity.id)
+            || TokenMeter.shared.isNotchFlowCodexSession(facts.identity.parentID)
+        guard AgentSessionOrigin.countsCodexUsage(background: facts.background, launchedByNotchFlow: launched,
+                                                  cwd: facts.cwd) else { return .background }
+        return .source(.init(modifiedAt: file.fileModifiedAt, sessionID: facts.identity.id,
+                             project: AIActivityProject.display(projectKey(for: facts.cwd)),
+                             agent: "Codex", isSubagent: facts.identity.parentID != nil))
     }
 
     private struct CodexRecord {

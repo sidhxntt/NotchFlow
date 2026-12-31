@@ -216,7 +216,11 @@ Claude Code's ordinary permission model in charge.
 `AgentTranscriptFiles` discovers recent Codex/Claude JSONL files and
 `AgentTranscriptStatus` derives structured activity, session, plan, and usage
 state. The manager merges that slower observation with callbacks;
-`AIActivityMonitorView` renders it. Queue, transcript, and bridge behavior is
+`AIActivityMonitorView` renders it. `AgentWork.swift` reads the same files for
+Settings → Stats: each transcript is read in full once, then from where the last
+read stopped; events are joined into stretches of work and kept, with token and
+line totals, in `AgentWork.json`, because the CLIs delete their own logs. The
+same read feeds `TokenMeter`. Queue, transcript, and bridge behavior is
 exercised by `CodexApprovalQueueTests`, `ClaudeApprovalQueueTests`,
 agent-session/transcript tests, and `Tests/verify_approval_bridges.sh`.
 

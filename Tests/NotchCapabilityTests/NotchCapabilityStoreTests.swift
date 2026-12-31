@@ -1231,18 +1231,4 @@ final class NotchCapabilityStoreTests: XCTestCase {
         XCTAssertEqual(context?.used, 214020)
         XCTAssertEqual(context?.window, 258400)
     }
-
-    func testClaudeTranscriptUsageDeduplicatesStreamingSnapshotsByMessageID() {
-        let transcript = Data("""
-        {"type":"assistant","uuid":"snapshot-1","sessionId":"claude-session","timestamp":"2026-08-30T08:00:00.000Z","message":{"id":"msg-one","usage":{"input_tokens":10,"cache_read_input_tokens":20,"cache_creation_input_tokens":30,"output_tokens":4}}}
-        {"type":"assistant","uuid":"snapshot-2","sessionId":"claude-session","timestamp":"2026-08-30T08:00:01.000Z","message":{"id":"msg-one","usage":{"input_tokens":10,"cache_read_input_tokens":20,"cache_creation_input_tokens":30,"output_tokens":4}}}
-        {"type":"assistant","uuid":"snapshot-3","sessionId":"claude-session","timestamp":"2026-08-30T08:01:00.000Z","message":{"id":"msg-two","usage":{"input_tokens":5,"cache_read_input_tokens":0,"cache_creation_input_tokens":0,"output_tokens":2}}}
-        """.utf8)
-
-        let events = ClaudeTranscriptUsage.events(in: transcript, identifierPrefix: "claude:claude-session")
-
-        XCTAssertEqual(events.map(\.id), ["claude:claude-session:msg-one", "claude:claude-session:msg-two"])
-        XCTAssertEqual(events.map(\.input), [60, 5])
-        XCTAssertEqual(events.map(\.output), [4, 2])
-    }
 }

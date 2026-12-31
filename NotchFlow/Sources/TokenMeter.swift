@@ -183,6 +183,18 @@ final class TokenMeter: @unchecked Sendable {
         return launchedCodex.contains(threadID)
     }
 
+    /// The same, for Claude: NotchFlow's agents run headless, exactly like the
+    /// plugin workers Stats leaves out.
+    func noteNotchFlowClaudeSession(_ sessionID: String) {
+        let key = "claude:" + sessionID
+        lock.lock()
+        let known = launchedCodex.contains(key)
+        lock.unlock()
+        if !known { noteNotchFlowCodexSession(key) }
+    }
+
+    func isNotchFlowClaudeSession(_ sessionID: String) -> Bool { isNotchFlowCodexSession("claude:" + sessionID) }
+
     /// Add one request's reported usage.
     ///
     /// `input` is everything the model read — prompt plus, on providers that
@@ -312,6 +324,21 @@ final class TokenMeter: @unchecked Sendable {
             defaults.set(version, forKey: Key.sinceVersion)
         }
         persist(appending: added, snapshot: savedEvents, compacted: rewrite)
+    }
+
+    /// Moves the lifetime total up to `known`, the tokens Stats' agent work holds
+    /// on its own. The logs it was first read from go back further than this
+    /// meter's eight days, so "all time" could be less than the last 30 days.
+    /// Never adds the two together: much of both is the same usage.
+    func raiseTotal(toAtLeast known: Int) {
+        lock.lock()
+        guard known > total else { lock.unlock(); return }
+        total = known
+        let stamp = since ?? Date()
+        since = stamp
+        lock.unlock()
+        defaults.set(known, forKey: Key.total)
+        defaults.set(stamp, forKey: Key.since)
     }
 
     /// Files every stored event of one session under `project`. An importer

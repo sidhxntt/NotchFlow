@@ -441,6 +441,10 @@ struct InlineSettingsView: View {
     @State var stats: StatsDigest?
     /// The token odometer's reading, refreshed alongside the digest.
     @State var statsTokens = TokenMeter.Reading(total: 0)
+    /// The agents' work per range, and whether the session logs are still
+    /// being read for the first time since launch.
+    @State var statsWork: [AgentWorkRange: AgentWorkSummary] = [:]
+    @State var statsReadingWork = false
 
     init(model: NotchModel, presentedInSettingsWindow: Bool = false) {
         _model = ObservedObject(wrappedValue: model)

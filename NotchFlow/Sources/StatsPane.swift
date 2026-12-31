@@ -21,13 +21,13 @@ struct StatsDigest: Equatable {
     /// Messages exchanged in agent runs, on the same footing as `chatMessages`.
     var agentMessages = 0
 
-    /// Days with at least one row of any kind.
+    /// Days with at least one row of any kind, or an agent at work.
     var activeDays = 0
     /// Consecutive active days ending today — or ending yesterday, so a streak
     /// doesn't read as broken just because the day is young.
     var currentStreak = 0
     var longestStreak = 0
-    /// The hour of the day (0…23) the notch is reached for most often — the one
+    /// The hour of the day (0…23) with the most messages and agent minutes — the one
     /// thing the rhythm card says about a *day* rather than about which days.
     /// Counted in the same currency as the totals — each message at its own
     /// hour, each capture at its — so one long thread weighs what it held.
@@ -52,7 +52,10 @@ struct StatsDigest: Equatable {
         var chatMessages = 0
         var captures = 0
         var agentMessages = 0
-        var total: Int { chatMessages + captures + agentMessages }
+        /// Minutes at least one agent was at work, from the session logs.
+        var agentMinutes = 0
+        /// The day's weight on the grid: a message and a minute count alike.
+        var total: Int { chatMessages + captures + agentMessages + agentMinutes }
     }
     /// Intensity level (1…4) for those same days. Kept beside the counts — not
     /// derived in the view — because the thresholds are a property of the whole
@@ -61,7 +64,7 @@ struct StatsDigest: Equatable {
     /// Every retained row, all kinds. The pane's one "is there anything at all"
     /// test — a user with only notes still has usage to show.
     var total = 0
-    var isEmpty: Bool { total == 0 }
+    var isEmpty: Bool { total == 0 && activeDays == 0 }
 
     // MARK: Computation
 
@@ -73,7 +76,12 @@ struct StatsDigest: Equatable {
     /// Rows still in flight (`pending`) are skipped: the question being answered
     /// right now is parked in `history` the moment it's submitted, and counting it
     /// would make the totals tick up before the answer exists.
+    ///
+    /// `agentDays` is the agents' own work (`AgentWorkArchive.days`). Someone
+    /// who works in the terminal all day has an almost empty archive, and their
+    /// grid, streaks and peak hour used to say they did nothing.
     static func make(from items: [NotchModel.HistoryItem],
+                     agentDays: [Date: AgentWorkDay] = [:],
                      now: Date = Date(),
                      calendar: Calendar = .current) -> StatsDigest {
         var digest = StatsDigest()
@@ -103,6 +111,13 @@ struct StatsDigest: Equatable {
                 }
                 perDayBuckets[day] = buckets
             }
+        }
+
+        for (day, work) in agentDays {
+            let minutes = Int((work.clock / 60).rounded(.up))
+            guard minutes > 0 else { continue }
+            perDayBuckets[day, default: DayCounts()].agentMinutes = minutes
+            for (hour, seconds) in work.hours.enumerated() where hour < 24 { perHour[hour] += Int(seconds / 60) }
         }
 
         let perDay = perDayBuckets.mapValues(\.total)
@@ -249,9 +264,8 @@ extension Font {
 /// headline numbers over one activity card — in the same recessed-card / token
 /// vocabulary the rest of Settings is built from.
 ///
-/// Everything here is derived from the local archive at display time; nothing is
-/// counted, stored or sent anywhere else, which is why there is no state to reset
-/// and no control on the pane.
+/// Everything here is derived from local files at display time and nothing is
+/// sent anywhere. The one control picks how far back the agents' work is summed.
 struct StatsPane: View {
     let digest: StatsDigest
     /// The token odometer's reading. Not part of the digest on purpose: every
@@ -262,6 +276,10 @@ struct StatsPane: View {
     /// panel header, beside the back pill, where there is room for it and nothing
     /// it can push around.
     @Binding var hovered: StatsHoverDay?
+    /// The agents' work per range, and whether it is still being read.
+    var work: [AgentWorkRange: AgentWorkSummary] = [:]
+    var readingWork = false
+    @State var workRange: AgentWorkRange = .week
     /// Whether the token figure follows the meter while the pane is open. Tokens
     /// keep arriving without the archive changing — the transcript importer
     /// backfills terminal sessions every few minutes, an agent run meters each
@@ -278,11 +296,12 @@ struct StatsPane: View {
     private static let blockGap: CGFloat = 12
 
     var body: some View {
-        if digest.isEmpty {
+        if digest.isEmpty, !readingWork {
             emptyState
         } else {
             VStack(alignment: .leading, spacing: Self.blockGap) {
                 privacyLine
+                StatsAgentWorkCard(summaries: work, isReading: readingWork, range: $workRange)
                 // What was done, over the grid it was done on; the streaks — which
                 // are a property of the grid, not of the archive — read below it as
                 // its caption.
@@ -527,7 +546,7 @@ private struct StatsActivityCard: View {
                 StatsTotal(icon: LucideIcons.hash,
                            value: tokens.total,
                            format: StatsFormat.compact,
-                           label: L("stats.tokens"),
+                           label: L("stats.tokens.all"),
                            note: StatsFormat.tokenNote(tokens))
                 pager
             }
@@ -1076,6 +1095,7 @@ enum StatsFormat {
             guard value > 0 else { return }
             parts.append(L(value == 1 ? key + ".one" : key, count(value)))
         }
+        if day.agentMinutes > 0 { parts.append(L("stats.dayTip.work", duration(Double(day.agentMinutes) * 60))) }
         add(day.chatMessages, "stats.dayTip.chat")
         add(day.captures, "stats.dayTip.notes")
         add(day.agentMessages, "stats.dayTip.agent")
@@ -1101,7 +1121,14 @@ enum StatsSnapshot {
         let env = ProcessInfo.processInfo.environment
         guard let path = env["NOTCH_STATS_SNAPSHOT"], !path.isEmpty else { return }
         let demo = env["NOTCH_STATS_SNAPSHOT_DEMO"] == "1"
-        let digest = demo ? demoDigest() : StatsDigest.make(from: history)
+        let archive = demo ? AgentWorkArchive() : AgentWorkStore.shared.snapshot()
+        let digest = demo ? demoDigest() : StatsDigest.make(from: history, agentDays: archive.days())
+        let work = Dictionary(uniqueKeysWithValues: AgentWorkRange.allCases.map { ($0, archive.summary($0)) })
+        let range: AgentWorkRange = switch env["NOTCH_STATS_SNAPSHOT_RANGE"] {
+        case "today": .today
+        case "month": .month
+        default: .week
+        }
         // The token figure is a meter reading, not a fold of the archive, so the
         // demo has to supply its own — a fresh install's meter is at zero, which
         // is exactly the case the demo exists to get past.
@@ -1118,7 +1145,8 @@ enum StatsSnapshot {
         // to see what is above the fold on open rather than the full scroll.
         let fit = env["NOTCH_STATS_SNAPSHOT_FIT"] == "1"
         let viewport: CGFloat = NotchBody.immersiveListHeight - (12 + 26 + 4 + 12)
-        let content = StatsPane(digest: digest, tokens: tokens, hovered: .constant(nil), followsMeter: false)
+        let content = StatsPane(digest: digest, tokens: tokens, hovered: .constant(nil), work: work,
+                                workRange: range, followsMeter: false)
             .frame(width: width, alignment: .topLeading)
             .padding(.top, fit ? 14 : 16)
             .padding(.bottom, fit ? 0 : 16)

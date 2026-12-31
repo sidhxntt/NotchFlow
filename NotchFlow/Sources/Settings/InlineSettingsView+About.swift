@@ -18,7 +18,8 @@ extension InlineSettingsView {
     var statsSection: some View {
         Group {
             if let stats {
-                StatsPane(digest: stats, tokens: statsTokens, hovered: $statsHover)
+                StatsPane(digest: stats, tokens: statsTokens, hovered: $statsHover,
+                          work: statsWork, readingWork: statsReadingWork)
             } else {
                 // Deliberately blank until the first fold lands: the archive
                 // decodes asynchronously at launch, and flashing "no activity
@@ -27,6 +28,10 @@ extension InlineSettingsView {
             }
         }
         .task(id: statsFingerprint) { await refreshStats() }
+        .onReceive(NotificationCenter.default.publisher(for: AgentWorkStore.didChange)
+            .receive(on: DispatchQueue.main)) { _ in
+            Task { await refreshStats() }
+        }
         // Days are bucketed by the calendar at fold time. Midnight moves
         // "today" (and the current streak with it) and a time-zone change moves
         // every day boundary, so either one folds again; otherwise a pane left
@@ -54,10 +59,16 @@ extension InlineSettingsView {
     /// ever gives — and the panel it would block is an animating one.
     private func refreshStats() async {
         let items = model.history
-        let digest = await Task.detached(priority: .userInitiated) {
-            StatsDigest.make(from: items)
+        let (digest, work, reading) = await Task.detached(priority: .userInitiated) {
+            let store = AgentWorkStore.shared
+            let archive = store.snapshot()
+            return (StatsDigest.make(from: items, agentDays: archive.days()),
+                    Dictionary(uniqueKeysWithValues: AgentWorkRange.allCases.map { ($0, archive.summary($0)) }),
+                    !store.hasFinishedPass)
         }.value
         stats = digest
+        statsWork = work
+        statsReadingWork = reading
         // The token figure is the one number on the pane that isn't folded from
         // the archive — it's the meter's own running total (see `TokenMeter`),
         // re-read on the same beat, since the answer that grew the archive is

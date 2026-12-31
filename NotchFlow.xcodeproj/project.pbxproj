@@ -7,6 +7,8 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		A6E47000000000000000002A /* StatsAgentWork.swift in Sources */ = {isa = PBXBuildFile; fileRef = A6E47000000000000000002B /* StatsAgentWork.swift */; };
+		A6E47000000000000000001A /* AgentWork.swift in Sources */ = {isa = PBXBuildFile; fileRef = A6E47000000000000000001B /* AgentWork.swift */; };
 		A1000010 /* NotchFlowApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000001 /* NotchFlowApp.swift */; };
 		A1000011 /* AppDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000002 /* AppDelegate.swift */; };
 		A1000012 /* NotchPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000003 /* NotchPanel.swift */; };
@@ -254,6 +256,8 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
+		A6E47000000000000000002B /* StatsAgentWork.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StatsAgentWork.swift; sourceTree = "<group>"; };
+		A6E47000000000000000001B /* AgentWork.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Capabilities/AgentWork.swift; sourceTree = "<group>"; };
 		A1000001 /* NotchFlowApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotchFlowApp.swift; sourceTree = "<group>"; };
 		A1000002 /* AppDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppDelegate.swift; sourceTree = "<group>"; };
 		A1000003 /* NotchPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotchPanel.swift; sourceTree = "<group>"; };
@@ -576,6 +580,7 @@
 				A100AC08 /* AnswerShortcutPolicy.swift */,
 				A100AC06 /* ComposePillFace.swift */,
 				57A75C0000000000000000A2 /* TokenUsageAccounting.swift */,
+				A6E47000000000000000001B /* AgentWork.swift */,
 				A100AA02 /* AgentTranscriptStatus.swift */,
 				A100AA32 /* AIActivityProject.swift */,
 				A1001805 /* ClaudeHookBridge.swift */,
@@ -646,6 +651,7 @@
 				A1000079 /* Localization.swift */,
 				A1000081 /* WhatsNewService.swift */,
 				A1000341 /* StatsPane.swift */,
+				A6E47000000000000000002B /* StatsAgentWork.swift */,
 				A1000343 /* TokenMeter.swift */,
 				A10000C1 /* OnboardingService.swift */,
 				A10000C3 /* IntroAnimation.swift */,
@@ -1065,6 +1071,7 @@
 				A100AC07 /* AnswerShortcutPolicy.swift in Sources */,
 				A100AC05 /* ComposePillFace.swift in Sources */,
 				57A75C0000000000000000A1 /* TokenUsageAccounting.swift in Sources */,
+				A6E47000000000000000001A /* AgentWork.swift in Sources */,
 				A100AA01 /* AgentTranscriptStatus.swift in Sources */,
 				A100AA31 /* AIActivityProject.swift in Sources */,
 				A1001804 /* ClaudeHookBridge.swift in Sources */,
@@ -1083,6 +1090,7 @@
 				A1000078 /* Localization.swift in Sources */,
 				A1000080 /* WhatsNewService.swift in Sources */,
 				A1000340 /* StatsPane.swift in Sources */,
+				A6E47000000000000000002A /* StatsAgentWork.swift in Sources */,
 				A1000342 /* TokenMeter.swift in Sources */,
 				A10000C0 /* OnboardingService.swift in Sources */,
 				A10000C2 /* IntroAnimation.swift in Sources */,
